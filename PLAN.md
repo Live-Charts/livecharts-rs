@@ -223,6 +223,14 @@ stress.
 and gauges (`gauge`, `gaugeBackground`, `gaugeValue` with live rings).
 Specs (18): `samples/Pies.Basic`, `samples/Pies.Doughnut`, `samples/Pies.AutoUpdate`, `samples/Pies.Custom`, `samples/Pies.Nested`, `samples/Pies.NightingaleRose`, `samples/Pies.OutLabels`, `samples/Pies.Pushout`, `samples/Pies.Gauge1`, `samples/Pies.Gauge2`, `samples/Pies.Gauge3`, `samples/Pies.Gauge4`, `samples/Pies.Gauge5`, `samples/Design.RadialGradients`, `samples/General.ChartToImage`, `dynamic/Pies.AutoUpdate`, `animation/Pies.AutoUpdate`, `animation/Pies.Gauge5`.
 
+Done, the first step on the architecture of 4b (ARCHITECTURE.md, "Chart kinds on the new architecture"): the pie
+chart (`PieChartEngine.Measure`, `FindHoveredPointsBy`, the pie tooltip location), `CorePieSeries` with
+`DoughnutGeometry` (the classic and the rounded paths, the push-out), `SemicircleHoverArea`, the outer labels'
+space, the polar label positions, the pie and gauge theme rules, `RadialGradientPaint`, the oracle's gauges (rings
+in their slots, a live `gaugeValue`) and the `update` operation. All 18 specs pass their settled, hover and
+animation suites, with and without GC stress; the leak test runs them and two more long-lived charts (`stream/pie`,
+`stream/gauge`), and every case returns to its baseline. Nothing was deferred.
+
 ### 6. Polar charts
 
 `PolarChart`, polar axes (angle and radius), `PolarLineSeries` with areas, rotated labels.

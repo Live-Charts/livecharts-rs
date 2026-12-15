@@ -78,6 +78,8 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/series` | a scatter series added, drawn, then removed |
 | `stream/hover` | the pointer moves over the chart (tooltips, hover states) |
 | `stream/delays` | a column series with per-point delays (`=index / count`) and an elastic easing, added with one more point each period, grown, then removed: every delay is new, so an easing table outside the visuals would grow |
+| `stream/pie` | a pie chart lives on: a slice added, its value updated in place, the pointer over the slices (hover push-out, tooltips), then the slice removed |
+| `stream/gauge` | a solid gauge lives on: the rings' values set in place, a ring added and removed (the rings re-slot, the background takes new values) |
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind

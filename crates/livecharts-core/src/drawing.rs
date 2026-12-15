@@ -39,6 +39,26 @@ pub enum Kind {
     Container,
     /// PopUpGeometry (the default tooltip's shape).
     PopUp,
+    /// DoughnutGeometry (a pie slice; its own motion properties in [`DoughnutState`]).
+    Doughnut,
+}
+
+/// BaseDoughnutGeometry's motion properties (indexes of [`DoughnutState::m`]), in their declaration order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DProp {
+    CenterX = 0,
+    CenterY = 1,
+    StartAngle = 2,
+    SweepAngle = 3,
+    PushOut = 4,
+    InnerRadius = 5,
+    CornerRadius = 6,
+}
+
+/// A DoughnutGeometry's own state: boxed in its geometry, so the other kinds do not grow.
+pub struct DoughnutState {
+    pub m: [Motion<f32>; 7],
+    pub inverted_corner_radius: bool,
 }
 
 /// ContainerOrientation.
@@ -207,6 +227,8 @@ pub struct Geom {
     pub relative: bool,
     /// Animatable._statesTracker: the visual states active on the element.
     pub states: Option<Box<crate::states::StatesTracker>>,
+    /// The Doughnut kind's own properties.
+    pub doughnut: Option<Box<DoughnutState>>,
 }
 
 impl Geom {
@@ -264,6 +286,14 @@ impl Geom {
             popup: PopUpState { wedge: 15.0, wedge_thickness: 2.0, border_radius: 10.0, placement: Placement::Bottom },
             relative: false,
             states: None,
+            doughnut: if kind == Kind::Doughnut {
+                Some(Box::new(DoughnutState {
+                    m: std::array::from_fn(|_| Motion::new(0.0)),
+                    inverted_corner_radius: false,
+                }))
+            } else {
+                None
+            },
         }
     }
 
@@ -445,6 +475,9 @@ impl Geom {
         if let Some(m) = self.drop_shadow.as_mut() {
             m.set_anim(a);
         }
+        if let Some(d) = self.doughnut.as_deref_mut() {
+            d.m.iter_mut().for_each(|m| m.set_anim(a));
+        }
     }
 
     /// The transitions the properties use, as [`Transitions::index`] marks them.
@@ -470,6 +503,11 @@ impl Geom {
         if let Some(m) = &self.drop_shadow {
             used |= 1 << m.anim();
         }
+        if let Some(d) = self.doughnut.as_deref() {
+            for m in d.m.iter() {
+                used |= 1 << m.anim();
+            }
+        }
         used
     }
 
@@ -491,6 +529,40 @@ impl Geom {
         self.padding.finish();
         if let Some(m) = self.drop_shadow.as_mut() {
             m.finish();
+        }
+        if let Some(d) = self.doughnut.as_deref_mut() {
+            d.m.iter_mut().for_each(|m| m.finish());
+        }
+    }
+
+    /// A doughnut property's value (Doughnut kind only).
+    pub fn dget(&mut self, p: DProp) -> f32 {
+        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        d.m[p as usize].get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a doughnut property (Doughnut kind only).
+    pub fn dset(&mut self, p: DProp, v: f32) {
+        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        d.m[p as usize].set(v, self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// A doughnut property's motion target (ToValue).
+    pub fn dtarget(&self, p: DProp) -> f32 {
+        self.doughnut.as_deref().expect("a doughnut geometry").m[p as usize].to_value()
+    }
+
+    /// Animate(animation, StartAngle, SweepAngle): a gauge's slices.
+    pub fn animate_angles(&mut self, a: Anim) {
+        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        for i in [DProp::StartAngle as usize, DProp::SweepAngle as usize] {
+            d.m[i].set_anim(0);
+        }
+        let a = self.transition(a);
+        let d = self.doughnut.as_deref_mut().unwrap();
+        for i in [DProp::StartAngle as usize, DProp::SweepAngle as usize] {
+            d.m[i].set_anim(a);
+            d.m[i].finish();
         }
     }
 
@@ -1166,13 +1238,21 @@ impl crate::motion::Lerp for Option<Shadow> {
     }
 }
 
-/// LinearGradientPaint's stops and points (relative to the clip bounds).
+/// LinearGradientPaint's or RadialGradientPaint's stops and geometry (relative to the clip bounds).
 pub struct Gradient {
     pub stops: Vec<Color>,
-    pub start: (f32, f32),
-    pub end: (f32, f32),
+    pub shape: GradientShape,
     /// SKShaderTileMode.
     pub tile: u8,
+}
+
+/// Where a gradient goes, in fractions of the canvas' local clip bounds.
+#[derive(Clone, Copy)]
+pub enum GradientShape {
+    /// LinearGradientPaint: from start to end.
+    Linear { start: (f32, f32), end: (f32, f32) },
+    /// RadialGradientPaint: the center, and the radius in fractions of the clip's smaller side.
+    Radial { center: (f32, f32), radius: f32 },
 }
 
 /// DashEffect (SkiaSharpView's PathEffect): the dash intervals and the phase.
@@ -1263,7 +1343,14 @@ impl Paint {
     /// LinearGradientPaint(stops, start, end): the SKPaint's color is the default black.
     pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Paint {
         let mut p = Paint::base(Color::rgba(0, 0, 0, 255), 1.0);
-        p.gradient = Some(Gradient { stops, start, end, tile });
+        p.gradient = Some(Gradient { stops, shape: GradientShape::Linear { start, end }, tile });
+        p
+    }
+
+    /// RadialGradientPaint(stops, center, radius): the SKPaint's color is the default black.
+    pub fn radial_gradient(stops: Vec<Color>, center: (f32, f32), radius: f32, tile: u8) -> Paint {
+        let mut p = Paint::base(Color::rgba(0, 0, 0, 255), 1.0);
+        p.gradient = Some(Gradient { stops, shape: GradientShape::Radial { center, radius }, tile });
         p
     }
 
@@ -1353,11 +1440,23 @@ impl Paint {
             let shader = match self.shader {
                 Some((key, built, start, end)) if built == clip => (key, start, end),
                 _ => {
-                    let (xf, yf) = (clip[0], clip[1]);
-                    let xt = xf + (clip[2] - clip[0]);
-                    let yt = yf + (clip[3] - clip[1]);
-                    let start = (xf + (xt - xf) * g.start.0, yf + (yt - yf) * g.start.1);
-                    let end = (xf + (xt - xf) * g.end.0, yf + (yt - yf) * g.end.1);
+                    let (start, end) = match g.shape {
+                        GradientShape::Linear { start, end } => {
+                            let (xf, yf) = (clip[0], clip[1]);
+                            let xt = xf + (clip[2] - clip[0]);
+                            let yt = yf + (clip[3] - clip[1]);
+                            (
+                                (xf + (xt - xf) * start.0, yf + (yt - yf) * start.1),
+                                (xf + (xt - xf) * end.0, yf + (yt - yf) * end.1),
+                            )
+                        }
+                        // RadialGradientPaint.GetShader: (center, (radius, 0))
+                        GradientShape::Radial { center, radius } => {
+                            let (w, h) = (clip[2] - clip[0], clip[3] - clip[1]);
+                            let c = (clip[0] + center.0 * w, clip[1] + center.1 * h);
+                            (c, ((if w < h { w } else { h }) * radius, 0.0))
+                        }
+                    };
                     let key = keys.take();
                     self.shader = Some((key, clip, start, end));
                     (key, start, end)
@@ -1441,7 +1540,10 @@ impl Paint {
         let s = self.skia.unwrap();
         // CommandBuffer.UsePaint: the shader, the color filter, the image filter, the path effect
         let shader = match (s.shader, &self.gradient) {
-            (Some((key, start, end)), Some(g)) => rec.linear_gradient(key, start, end, &g.stops, g.tile),
+            (Some((key, a, b)), Some(g)) => match g.shape {
+                GradientShape::Linear { .. } => rec.linear_gradient(key, a, b, &g.stops, g.tile),
+                GradientShape::Radial { .. } => rec.radial_gradient(key, a, b.0, &g.stops, g.tile),
+            },
             _ => -1,
         };
         let color_filter = match s.color_filter {
@@ -1750,6 +1852,134 @@ impl Ctx<'_> {
             Kind::Table => self.draw_table(g),
             Kind::Container => self.draw_container(g),
             Kind::PopUp => self.draw_popup(g),
+            Kind::Doughnut => self.draw_doughnut(g),
+        }
+    }
+
+    /// DoughnutGeometry.Draw: ClassicDraw, or RoundedDraw with a corner radius; a pushed out slice is drawn
+    /// translated along its middle angle.
+    fn draw_doughnut(&mut self, g: GeomId) {
+        let (x, y) = self.sc.xy(g);
+        let gm = &mut self.sc.geoms[g];
+        let (w, h) = (gm.width(), gm.height());
+        let cx = gm.dget(DProp::CenterX);
+        let cy = gm.dget(DProp::CenterY);
+        let start_angle = gm.dget(DProp::StartAngle);
+        let sweep_angle = gm.dget(DProp::SweepAngle);
+        let pushout = gm.dget(DProp::PushOut);
+        let inner_radius = gm.dget(DProp::InnerRadius);
+        let corner_radius = gm.dget(DProp::CornerRadius);
+        let inverted = gm.doughnut.as_deref().unwrap().inverted_corner_radius;
+        const TO_RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
+        let r = w * 0.5;
+        // (float)(c + Math.Cos(angle) * radius): the angle in float, the rest in double
+        let at = |c: f32, cos: bool, angle: f64, radius: f64| -> f32 {
+            (c as f64 + if cos { angle.cos() } else { angle.sin() } * radius) as f32
+        };
+        let mut c: Vec<f32> = Vec::with_capacity(48);
+        let draw = if corner_radius == 0.0 {
+            // ClassicDraw
+            let wedge = inner_radius;
+            let a0 = (start_angle * TO_RADIANS) as f64;
+            let a1 = ((sweep_angle + start_angle) * TO_RADIANS) as f64;
+            let (wx, wy) = (at(cx, true, a0, wedge as f64), at(cy, false, a0, wedge as f64));
+            c.extend_from_slice(&[verb::MOVE, wx, wy]);
+            c.extend_from_slice(&[verb::LINE, at(cx, true, a0, r as f64), at(cy, false, a0, r as f64)]);
+            c.extend_from_slice(&[verb::ARC_TO_OVAL, x, y, x + w, y + h, start_angle, sweep_angle, 0.0]);
+            c.extend_from_slice(&[verb::LINE, at(cx, true, a1, wedge as f64), at(cy, false, a1, wedge as f64)]);
+            let large = if sweep_angle > 180.0 { 1.0 } else { 0.0 };
+            // SKPathDirection.CounterClockwise = 1
+            c.extend_from_slice(&[verb::ARC_TO_SVG, wedge, wedge, 0.0, large, 1.0, wx, wy]);
+            c.push(verb::CLOSE);
+            true
+        } else {
+            // RoundedDraw
+            let mut cr = corner_radius;
+            let mut cr_dir: f64 = if inverted { -1.0 } else { 1.0 };
+            let h_max = (r + pushout - inner_radius) * 0.5;
+            if cr > h_max {
+                cr = h_max;
+            }
+            let sa = (start_angle * TO_RADIANS) as f64;
+            let ea = ((start_angle + sweep_angle) * TO_RADIANS) as f64;
+            let ea2 = ((sweep_angle + start_angle) * TO_RADIANS) as f64;
+            let ir_ = inner_radius as f64;
+            let px1 = at(cx, true, sa, ir_);
+            let py1 = at(cy, false, sa, ir_);
+            let px2 = at(cx, true, sa, r as f64);
+            let py2 = at(cy, false, sa, r as f64);
+            let or = (((cx - px2) as f64).powf(2.0) + ((cy - py2) as f64).powf(2.0)).sqrt();
+            let mut coa = cr_dir * (cr as f64 / (or - cr as f64)).atan();
+            if ((sweep_angle * TO_RADIANS) as f64) < (2.0 * coa).abs() {
+                cr = 0.01;
+                coa = cr_dir * (cr as f64 / (or - cr as f64)).atan();
+                cr_dir = 1.0;
+            }
+            let a1 = (start_angle * TO_RADIANS) as f64 + coa;
+            let xic1 = at(cx, true, sa, (r - cr) as f64);
+            let yic1 = at(cy, false, sa, (r - cr) as f64);
+            let xjc1 = at(cx, true, a1, r as f64);
+            let yjc1 = at(cy, false, a1, r as f64);
+            let xmc2 = at(cx, true, ea, r as f64);
+            let ymc2 = at(cy, false, ea, r as f64);
+            let xjc2 = at(cx, true, ea, (r - cr) as f64);
+            let yjc2 = at(cy, false, ea, (r - cr) as f64);
+            let px3 = at(cx, true, ea2, ir_);
+            let py3 = at(cy, false, ea2, ir_);
+            let ir = (((cx - px3) as f64).powf(2.0) + ((cy - py3) as f64).powf(2.0)).sqrt();
+            let cia = cr_dir * (cr as f64 / (ir + cr as f64)).atan();
+            let a3 = ((start_angle + sweep_angle) * TO_RADIANS) as f64 - cia;
+            let xic3 = at(cx, true, ea, (inner_radius + cr) as f64);
+            let yic3 = at(cy, false, ea, (inner_radius + cr) as f64);
+            let xjc3 = at(cx, true, a3, ir_);
+            let yjc3 = at(cy, false, a3, ir_);
+            let a4 = (start_angle * TO_RADIANS) as f64 + cia;
+            let xic4 = at(cx, true, a4, ir_);
+            let yic4 = at(cy, false, a4, ir_);
+            let xjc4 = at(cx, true, sa, (inner_radius + cr) as f64);
+            let yjc4 = at(cy, false, sa, (inner_radius + cr) as f64);
+            let to_r = TO_RADIANS as f64;
+            c.extend_from_slice(&[verb::MOVE, xjc4, yjc4]);
+            c.extend_from_slice(&[verb::LINE, xic1, yic1]);
+            c.extend_from_slice(&[verb::ARC_TO_TANGENT, px2, py2, xjc1, yjc1, cr]);
+            c.extend_from_slice(&[
+                verb::ARC_TO_OVAL,
+                x,
+                y,
+                x + w,
+                y + h,
+                (a1 / to_r) as f32,
+                sweep_angle - 2.0 * ((coa / to_r) as f32),
+                0.0,
+            ]);
+            c.extend_from_slice(&[verb::ARC_TO_TANGENT, xmc2, ymc2, xjc2, yjc2, cr]);
+            c.extend_from_slice(&[verb::LINE, xic3, yic3]);
+            if cr < inner_radius {
+                c.extend_from_slice(&[verb::ARC_TO_TANGENT, px3, py3, xjc3, yjc3, cr]);
+                let large = if sweep_angle as f64 - 2.0 * cia / to_r > 180.0 { 1.0 } else { 0.0 };
+                c.extend_from_slice(&[verb::ARC_TO_SVG, inner_radius, inner_radius, 0.0, large, 1.0, xic4, yic4]);
+                c.extend_from_slice(&[verb::ARC_TO_TANGENT, px1, py1, xjc4, yjc4, cr]);
+            } else {
+                c.extend_from_slice(&[verb::ARC_TO_TANGENT, cx, cy, xjc4, yjc4, inner_radius]);
+            }
+            c.push(verb::CLOSE);
+            sweep_angle as f64 > 0.01
+        };
+        let pushed = pushout > 0.0;
+        if pushed {
+            let pushout_angle = start_angle + 0.5 * sweep_angle;
+            let tx = pushout * ((pushout_angle * TO_RADIANS) as f64).cos() as f32;
+            let ty = pushout * ((pushout_angle * TO_RADIANS) as f64).sin() as f32;
+            self.rec.save();
+            self.rec.translate(tx, ty);
+        }
+        if draw {
+            let id = self.rec.path(&c);
+            let p = self.skia_state();
+            self.rec.draw_path(&p, id);
+        }
+        if pushed {
+            self.rec.restore();
         }
     }
 

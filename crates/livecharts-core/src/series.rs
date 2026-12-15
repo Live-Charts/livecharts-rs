@@ -20,6 +20,8 @@ pub enum SeriesKind {
     StepLine,
     Column,
     Scatter,
+    /// PieSeries (gauges and gauge backgrounds too: see [`crate::pie::PieProps`]).
+    Pie,
 }
 
 /// The data model of a series' values (oracle Data.ModelType): plain numbers, or chart entities.
@@ -158,7 +160,7 @@ pub struct Point {
     pub visual_low: Option<GeomId>,
     pub segment_low: Option<SegmentId>,
     /// ChartPointContext.HoverArea (a RectangleHoverArea once measured; reused, so it keeps what it was set to).
-    pub hover_area: Option<crate::hover::HoverArea>,
+    pub hover_area: Option<crate::hover::Area>,
     /// ChartPoint.HoverKey: (primary, secondary) when the pointer entered it.
     pub hover_key: (f64, f64),
     /// ChartPoint.StackedValue (set when the stack of a stacked point is read; boxed: few points are stacked).
@@ -300,7 +302,7 @@ impl Stacker {
     }
 
     /// Stacker.StackPoint: the point's stacked end (its total for the sign of its value).
-    fn stack_point(&mut self, p: &Point, pos: usize) -> f64 {
+    pub(crate) fn stack_point(&mut self, p: &Point, pos: usize) -> f64 {
         let index = dkey(p.x);
         let value = p.y;
         let (mut positive_start, mut negative_start, mut cumulative_start) = (0.0, 0.0, 0.0);
@@ -363,6 +365,10 @@ impl Stacker {
     }
 }
 
+/// A stacker's key: `$"{SeriesProperties}.{stackGroup}"` (the kind, horizontal, the stack group and the gauge
+/// flags of a pie series).
+pub(crate) type StackKey = (SeriesKind, bool, i32, u8);
+
 /// Kernel.SeriesContext (cartesian): bar positions over the visible series, the stackers and the scatter weights.
 #[derive(Default)]
 pub struct SeriesContext {
@@ -374,7 +380,7 @@ pub struct SeriesContext {
     rows_count: usize,
     stacked_row_positions: Vec<(i32, usize)>,
     stacked_rows_count: usize,
-    stackers: Vec<((SeriesKind, bool, i32), Stacker)>,
+    stackers: Vec<(StackKey, Stacker)>,
     weight_bounds: Vec<(i32, (f64, f64))>,
 }
 
@@ -433,7 +439,7 @@ impl SeriesContext {
 
     /// GetStackPosition: the series' stacker (keyed by its properties and stack group) and its position in it.
     pub fn stack_position(&mut self, index: usize, s: &Series) -> usize {
-        let key = (s.kind, s.horizontal, s.stack_group());
+        let key = s.stack_key();
         let i = match self.stackers.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
             None => {
@@ -445,13 +451,19 @@ impl SeriesContext {
     }
 
     fn stacker(&self, s: &Series) -> Option<&Stacker> {
-        let key = (s.kind, s.horizontal, s.stack_group());
+        let key = s.stack_key();
         self.stackers.iter().find(|(k, _)| *k == key).map(|(_, st)| st)
     }
 
-    fn stacker_mut(&mut self, kind: SeriesKind, horizontal: bool, stack_group: i32) -> &mut Stacker {
-        let key = (kind, horizontal, stack_group);
+    pub(crate) fn stacker_mut(&mut self, key: StackKey) -> &mut Stacker {
         &mut self.stackers.iter_mut().find(|(k, _)| *k == key).unwrap().1
+    }
+
+    /// The (stacker, position) of a series registered by [`SeriesContext::stack_position`].
+    pub(crate) fn stacker_at(&self, index: usize, s: &Series) -> Option<(&Stacker, usize)> {
+        let st = self.stacker(s)?;
+        let pos = st.positions.iter().find(|(i, _)| *i == index)?.1;
+        Some((st, pos))
     }
 
     /// (stacker, position) of a stacked series, after stack_position registered it.
@@ -568,16 +580,18 @@ pub struct Series {
     /// Paints replaced since the last measure (ChartElement._deletingTasks), removed after the next Invalidate.
     pub deleting: Vec<PaintId>,
     // state
-    ever_fetched: NetMap<u32, PointId>,
+    pub(crate) ever_fetched: NetMap<u32, PointId>,
     /// The buffers a measure fills and drops (the fetched points, their runs, the spline): kept between measures,
     /// so a measure that does not grow the series allocates none of them.
-    scratch: LineScratch,
+    pub(crate) scratch: LineScratch,
     /// The next point's id (0 is ChartPoint.Empty).
     next_point_id: u32,
     fill_paths: Vec<GeomId>,
     stroke_paths: Vec<GeomId>,
     /// A range line's low stroke paths (`stroke_paths` are the high ones, `fill_paths` the bands).
     low_stroke_paths: Vec<GeomId>,
+    /// A pie series' properties.
+    pub pie: crate::pie::PieProps,
 }
 
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
@@ -665,8 +679,8 @@ struct SplinePoint {
 
 /// A line series' measure buffers (see `Series::scratch`).
 #[derive(Default)]
-struct LineScratch {
-    fetched: Vec<PointId>,
+pub(crate) struct LineScratch {
+    pub(crate) fetched: Vec<PointId>,
     /// SplitByNullGaps' runs (the first ones are this measure's, see `split_by_null_gaps`).
     runs: Vec<Vec<PointId>>,
     points: Vec<SplinePoint>,
@@ -685,18 +699,18 @@ struct BezierData {
 }
 
 /// ChartPointCleanupContext: every point fetched before is marked; what is not measured again goes.
-struct Cleanup {
-    to_delete: i32,
+pub(crate) struct Cleanup {
+    pub(crate) to_delete: i32,
 }
 
 impl Cleanup {
-    fn for_points(ever_fetched: &NetMap<u32, PointId>, points: &mut Arena<Point>) -> Cleanup {
+    pub(crate) fn for_points(ever_fetched: &NetMap<u32, PointId>, points: &mut Arena<Point>) -> Cleanup {
         for &p in ever_fetched.values() {
             points[p].remove_on_completed = true;
         }
         Cleanup { to_delete: ever_fetched.len() as i32 }
     }
-    fn clean(&mut self, p: &mut Point) {
+    pub(crate) fn clean(&mut self, p: &mut Point) {
         if !p.remove_on_completed {
             return;
         }
@@ -721,6 +735,8 @@ impl Series {
             "stackedStepArea" => (SeriesKind::StepLine, true, false, false),
             "stackedColumn" => (SeriesKind::Column, true, false, false),
             "stackedRow" => (SeriesKind::Column, true, true, false),
+            // CorePieSeries: SeriesProperties.Stacked
+            "pie" | "gauge" | "gaugeBackground" => (SeriesKind::Pie, true, false, false),
             _ => return None,
         };
         let mut s = Series {
@@ -777,6 +793,7 @@ impl Series {
                 SeriesKind::Column if horizontal => (1.0, 0.0),
                 SeriesKind::Column => (0.0, 1.0),
                 SeriesKind::Scatter => (1.0, 1.0),
+                SeriesKind::Pie => (0.0, 0.0),
             },
             rx: 0.0,
             ry: 0.0,
@@ -795,8 +812,12 @@ impl Series {
             fill_paths: Vec::new(),
             stroke_paths: Vec::new(),
             low_stroke_paths: Vec::new(),
+            pie: crate::pie::PieProps::default(),
         };
-        if stacked && kind != SeriesKind::Column {
+        if kind == SeriesKind::Pie {
+            s.data_labels_position = LabelsPosition::Middle;
+            s.pie_init(type_name);
+        } else if stacked && kind != SeriesKind::Column {
             // CoreStackedAreaSeries / CoreStackedStepAreaSeries constructors: user-level sets (the theme keeps them)
             s.geometry_fill = None;
             s.geometry_stroke = None;
@@ -804,6 +825,12 @@ impl Series {
             s.user_set.extend(["geometryFill", "geometryStroke", "geometrySize"]);
         }
         Some(s)
+    }
+
+    /// The key of the series' stacker.
+    pub(crate) fn stack_key(&self) -> StackKey {
+        let flags = if self.kind == SeriesKind::Pie { self.pie.flags() } else { 0 };
+        (self.kind, self.horizontal, self.stack_group(), flags)
     }
 
     /// GetStackGroup(): StackGroup for stacked columns, 0 for the rest.
@@ -815,7 +842,7 @@ impl Series {
         }
     }
 
-    fn can_set(&self, p: &str) -> bool {
+    pub(crate) fn can_set(&self, p: &str) -> bool {
         !self.user_set.contains(&p)
     }
 
@@ -848,6 +875,9 @@ impl Series {
             if let Item::Entity(e) = item {
                 crate::scene::mark(&mut marked, *e);
             }
+        }
+        if let Some(e) = self.pie.ring {
+            crate::scene::mark(&mut marked, e);
         }
         self.entities.sweep(&marked);
     }
@@ -948,6 +978,7 @@ impl Series {
                     self.fill = Some(crate::axis::fill_paint(sc, Color::rgba(palette.r, palette.g, palette.b, 200)));
                 }
             }
+            SeriesKind::Pie => self.apply_pie_theme(sc, palette),
         }
     }
 
@@ -988,7 +1019,7 @@ impl Series {
                 )
             }
             SeriesKind::Column => (Kind::RoundRect, v_fill.or(self.fill), v_stroke.or(self.stroke)),
-            SeriesKind::Scatter => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
+            SeriesKind::Scatter | SeriesKind::Pie => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
         };
         let g = sc.geom(kind);
         sc.set_fill(g, fill);
@@ -997,7 +1028,7 @@ impl Series {
         gm.set_stroke_thickness(thickness);
         gm.set_width(size);
         gm.set_height(size);
-        if self.kind != SeriesKind::Column {
+        if !matches!(self.kind, SeriesKind::Column | SeriesKind::Pie) {
             gm.set_rotate(v_rotate);
         }
         g
@@ -1009,7 +1040,7 @@ impl Series {
             SeriesKind::Line | SeriesKind::StepLine => (true, false),
             SeriesKind::Column if self.horizontal => (false, true),
             SeriesKind::Column => (true, false),
-            SeriesKind::Scatter => (false, false),
+            SeriesKind::Scatter | SeriesKind::Pie => (false, false),
         }
     }
 
@@ -1074,7 +1105,7 @@ impl Series {
     }
 
     /// [`Series::fetch`] into `out` (cleared first).
-    fn fetch_into(&mut self, points: &mut Arena<Point>, now: i64, out: &mut Vec<PointId>) {
+    pub(crate) fn fetch_into(&mut self, points: &mut Arena<Point>, now: i64, out: &mut Vec<PointId>) {
         out.clear();
         out.reserve(self.values.len());
         for (index, item) in self.values.iter().enumerate() {
@@ -1130,7 +1161,7 @@ impl Series {
     }
 
     /// DataFactory.DisposePoint: a plain value's point is forgotten (a new one is created at that index).
-    fn dispose_point(&mut self, p: &Point) {
+    pub(crate) fn dispose_point(&mut self, p: &Point) {
         if p.is_entity {
             return;
         }
@@ -1191,7 +1222,7 @@ impl Series {
             }
             let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
             if let Some(pos) = stack {
-                primary = ctx.stacker_mut(self.kind, self.horizontal, self.stack_group()).stack_point(p, pos);
+                primary = ctx.stacker_mut(self.stack_key()).stack_point(p, pos);
             }
             pri.append_value(primary);
             sec.append_value(secondary);
@@ -1269,7 +1300,7 @@ impl Series {
 
     /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
     /// visual takes the point's transition).
-    fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
+    pub(crate) fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
         if !self.point_style.is_empty() {
             self.apply_point_style(sc, point);
         }
@@ -1639,14 +1670,14 @@ impl Series {
     /// The line and step line points' hover area: a unit wide, a geometry tall, the tooltip at its top (its
     /// bottom below the pivot).
     fn line_hover_area(point: &mut Point, x: f32, y: f32, uwx: f32, gs: f32) {
-        let mut ha = point.hover_area.unwrap_or_default();
+        let mut ha = crate::hover::Area::rect(point.hover_area);
         ha.set_dimensions(x - uwx * 0.5, y - gs / 2.0, uwx, gs).center_x_tooltip();
         if point.y >= 0.0 {
             ha.start_y_tooltip();
         } else {
             ha.end_y_tooltip().is_less_than_pivot();
         }
-        point.hover_area = Some(ha);
+        point.hover_area = Some(crate::hover::Area::Rect(ha));
     }
 
     /// The geometry paints join the canvas after every segment.
@@ -1680,6 +1711,7 @@ impl Series {
             SeriesKind::Line | SeriesKind::StepLine => self.soft_delete_line_point(sc, p, primary, secondary),
             SeriesKind::Column => self.soft_delete_bar_point(sc, p, primary, secondary),
             SeriesKind::Scatter => self.soft_delete_scatter_point(sc, p, primary, secondary),
+            SeriesKind::Pie => self.soft_delete_pie_point(sc, p),
         }
     }
 
@@ -1946,9 +1978,9 @@ impl Series {
                 let min_y = high_y.min(low_y);
                 let band_h = (high_y - low_y).abs();
                 let point = &mut sc.points[pid];
-                let mut ha = point.hover_area.unwrap_or_default();
+                let mut ha = crate::hover::Area::rect(point.hover_area);
                 ha.set_dimensions(x - uwx * 0.5, min_y, uwx, band_h).center_x_tooltip().start_y_tooltip();
-                point.hover_area = Some(ha);
+                point.hover_area = Some(crate::hover::Area::Rect(ha));
                 cleanup.clean(point);
                 self.on_point_measured(sc, pid);
             }
@@ -2449,7 +2481,7 @@ impl Series {
             // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
             let auw = secondary_scale.measure_in_pixels(secondary_axis.unit_width);
             let point = &mut sc.points[pid];
-            let mut ha = point.hover_area.unwrap_or_default();
+            let mut ha = crate::hover::Area::rect(point.hover_area);
             if horizontal {
                 ha.set_dimensions(lx, secondary - auw * 0.5, lw, auw).center_x_tooltip();
             } else {
@@ -2462,7 +2494,7 @@ impl Series {
             if value < pivot {
                 ha.is_less_than_pivot();
             }
-            point.hover_area = Some(ha);
+            point.hover_area = Some(crate::hover::Area::Rect(ha));
             cleanup.clean(point);
             // MeasureDataLabel
             if let Some(paint) = labels_paint {
@@ -2513,7 +2545,7 @@ impl Series {
     }
 
     /// InitializePaints of a bar or scatter series: the fill and the stroke join the canvas.
-    fn initialize_fill_and_stroke(&self, st: &mut ChartState, actual_zindex: f64) {
+    pub(crate) fn initialize_fill_and_stroke(&self, st: &mut ChartState, actual_zindex: f64) {
         if let Some(f) = self.fill {
             st.scene.paints[f].zindex = actual_zindex + 0.1;
             st.canvas.add_task(f, ZONE_DRAW_MARGIN);
@@ -2525,7 +2557,7 @@ impl Series {
     }
 
     /// The data label of a point: DataLabelsFormatter, by default the primary value's ToString().
-    fn data_label_text(&self, point: &Point, now: i64) -> String {
+    pub(crate) fn data_label_text(&self, point: &Point, now: i64) -> String {
         match &self.data_labels_formatter {
             None => crate::expr::Val::Num(point.y).text().unwrap_or_default(),
             Some(t) => t.eval(&|h, m| self.point_name(point, h, m), now).unwrap_or_default(),
@@ -2540,6 +2572,8 @@ impl Series {
             "tertiary" => Val::Num(point.w),
             "quaternary" | "quinary" => Val::Num(0.0),
             "index" => Val::Num(point.entity_index as f64),
+            // ChartPoint.Empty (a null value's point) has no series
+            "series" if point.id == 0 => Val::Null,
             "series" => self.name.as_deref().map(Val::str).unwrap_or(Val::Null),
             "model" => return self.model_member(point, member),
             "stacked" => {
@@ -2699,9 +2733,9 @@ impl Series {
             vm.set_height(gs);
             vm.remove_on_completed = false;
             let point = &mut sc.points[pid];
-            let mut ha = point.hover_area.unwrap_or_default();
+            let mut ha = crate::hover::Area::rect(point.hover_area);
             ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
-            point.hover_area = Some(ha);
+            point.hover_area = Some(crate::hover::Area::Rect(ha));
             cleanup.clean(point);
             self.on_point_measured(sc, pid);
         }

@@ -19,6 +19,7 @@ pub mod op {
     pub const CLEAR: f32 = 12.0;
     pub const PAINT: f32 = 20.0;
     pub const LINEAR_GRADIENT: f32 = 30.0;
+    pub const RADIAL_GRADIENT: f32 = 31.0;
     pub const BLEND_COLOR_FILTER: f32 = 32.0;
     pub const DROP_SHADOW_FILTER: f32 = 33.0;
     pub const DASH_EFFECT: f32 = 36.0;
@@ -38,6 +39,10 @@ pub mod verb {
     pub const LINE: f32 = 2.0;
     pub const CUBIC: f32 = 5.0;
     pub const ARC_TO_OVAL: f32 = 7.0;
+    /// ArcTo(p1, p2, radius): x1 y1 x2 y2 radius.
+    pub const ARC_TO_TANGENT: f32 = 8.0;
+    /// ArcTo(r, xAxisRotate, largeArc, sweep, xy): rx ry rotate large direction x y.
+    pub const ARC_TO_SVG: f32 = 9.0;
     pub const CLOSE: f32 = 6.0;
     pub const SVG: f32 = 14.0;
 }
@@ -497,6 +502,22 @@ impl Recorder {
         self.next_id += 1;
         self.objects.insert(key, id);
         self.add(&[op::LINEAR_GRADIENT, id as f32, start.0, start.1, end.0, end.1, tile as f32, colors.len() as f32]);
+        for c in colors {
+            self.add(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+        }
+        self.data.push(0.0); // no positions
+        id as i32
+    }
+
+    /// SKShader.CreateRadialGradient (no positions): defined once per frame by the shader object (`key`).
+    pub fn radial_gradient(&mut self, key: u32, center: (f32, f32), radius: f32, colors: &[Color], tile: u8) -> i32 {
+        if let Some(&id) = self.objects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.insert(key, id);
+        self.add(&[op::RADIAL_GRADIENT, id as f32, center.0, center.1, radius, tile as f32, colors.len() as f32]);
         for c in colors {
             self.add(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
         }

@@ -4,7 +4,7 @@
 
 use crate::chart::ChartState;
 use crate::drawing::{Align, Kind, Orientation, Paint, Placement, ZONE_OVERLAY};
-use crate::hover::{HoverArea, PlacementContext, TooltipPosition};
+use crate::hover::{Area, PlacementContext, TooltipPosition};
 use crate::motion::{Anim, Easing, Padding, Pt};
 use crate::scene::{GeomId, Marker, PaintId, Scene};
 
@@ -21,7 +21,7 @@ pub struct TooltipRow {
     pub name: Option<String>,
     /// GetMiniatureGeometry(point).
     pub miniature: GeomId,
-    pub hover_area: Option<HoverArea>,
+    pub hover_area: Option<Area>,
 }
 
 /// What Show reads from the chart.
@@ -33,6 +33,8 @@ pub struct TooltipInput {
     pub view_background: Option<PaintId>,
     pub theme_background: PaintId,
     pub position: TooltipPosition,
+    /// A pie chart (the pie tooltip location).
+    pub pie: bool,
 }
 
 pub struct Tooltip {
@@ -177,14 +179,19 @@ impl Tooltip {
     }
 }
 
-/// Extensions.GetTooltipLocation (cartesian): the hover areas' extremes, the position, then kept in the control.
+/// Extensions.GetTooltipLocation: the hover areas' extremes (cartesian) or the furthest slice (pie), then kept in
+/// the control.
 fn tooltip_location(
     input: &TooltipInput,
     size: (f32, f32),
     control: (f32, f32),
     placement: &mut Placement,
 ) -> (f32, f32) {
-    let mut location = cartesian_location(input, size, control, placement);
+    let mut location = if input.pie {
+        pie_location(input, size, placement)
+    } else {
+        cartesian_location(input, size, control, placement)
+    };
     if location.1 < 0.0 {
         location.1 = 0.0;
     }
@@ -266,4 +273,20 @@ fn cartesian_location(
         *placement = Placement::Top;
     }
     (x, y)
+}
+
+/// _getPieTooltipLocation: above the furthest slice's anchor, or below it when there is no room.
+fn pie_location(input: &TooltipInput, size: (f32, f32), placement: &mut Placement) -> (f32, f32) {
+    let mut ctx = PlacementContext::new();
+    for row in input.rows.iter() {
+        let Some(ha) = &row.hover_area else { continue };
+        ha.suggest_tooltip_placement(&mut ctx, size);
+    }
+    *placement = Placement::Top;
+    let p = (ctx.pie_x - size.0 * 0.5, ctx.pie_y - size.1);
+    if p.1 < 0.0 {
+        *placement = Placement::Bottom;
+        return (ctx.pie_x - size.0 * 0.5, ctx.pie_y);
+    }
+    p
 }

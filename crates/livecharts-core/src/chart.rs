@@ -185,6 +185,8 @@ impl DrawMarginFrame {
 pub struct Chart {
     pub spec_id: String,
     pub st: ChartState,
+    /// A pie chart's view (PieChartEngine); a cartesian chart has none.
+    pub pie: Option<crate::pie::PieView>,
     pub x_axes: Vec<Axis>,
     pub y_axes: Vec<Axis>,
     pub series: Vec<Series>,
@@ -270,6 +272,7 @@ impl Chart {
                 draw_margin_size: (0.0, 0.0),
                 finding_strategy: crate::hover::FindingStrategy::Automatic,
             },
+            pie: None,
             x_axes: Vec::new(),
             y_axes: Vec::new(),
             series: Vec::new(),
@@ -316,9 +319,13 @@ impl Chart {
         self.st.draw_margin_location = (m.l, m.t);
     }
 
-    /// CartesianChartEngine.Measure.
+    /// CartesianChartEngine.Measure (or PieChartEngine.Measure).
     pub fn measure(&mut self) {
         if !self.loaded {
+            return;
+        }
+        if self.pie.is_some() {
+            self.measure_pie();
             return;
         }
         self.measures += 1; // Measuring
@@ -503,31 +510,7 @@ impl Chart {
             return; // HidePlotZones (not ported: the slice never gets here at 900x600)
         }
 
-        // AddTitleToChart
-        if let Some(t) = self.title.as_mut() {
-            let sc = &mut self.st.scene;
-            t.apply_theme(sc);
-            let size = t.hit_box_size(sc);
-            let l = sc.geoms[t.label].label_ref();
-            let (h_align, v_align) = (l.h_align, l.v_align);
-            let f = |a: Align| match a {
-                Align::Start => 0.0,
-                Align::Middle => 0.5,
-                Align::End => 1.0,
-            };
-            let label = &mut sc.geoms[t.label];
-            label.set_x(cw * 0.5 - size.0 * 0.5 + size.0 * f(h_align));
-            label.set_y(size.1 * f(v_align));
-            // Visual.Invalidate: a new drawn task is animated with the chart animation and added to NoClip
-            let empty = t.task.map(|p| sc.paints[p].geometries.is_empty()).unwrap_or(true);
-            if empty {
-                sc.animate_all(t.label, self.st.animation);
-                let task = sc.add_paint(Paint::drawn_task(t.label));
-                self.st.canvas.add_task(task, ZONE_NO_CLIP);
-                t.task = Some(task);
-            }
-            sc.paints[t.task.unwrap()].zindex = 0.0;
-        }
+        self.add_title_to_chart();
 
         let n_x = self.x_axes.len();
         for i in 0..(n_x + self.y_axes.len()) {
@@ -614,6 +597,7 @@ impl Chart {
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
+                SeriesKind::Pie => unreachable!("a pie series in a cartesian chart"),
             }
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
@@ -632,6 +616,129 @@ impl Chart {
             let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
             // _everMeasuredElements.Remove(visual)
+            self.drawn_series.retain(|&id| id != s.series_id);
+        }
+
+        if self.is_tooltip_open {
+            let _ = self.draw_tooltip();
+        }
+        self.st.canvas.invalidate();
+    }
+
+    /// Chart.AddTitleToChart: the title centered at the top, its drawn task added once.
+    fn add_title_to_chart(&mut self) {
+        let cw = self.st.control_size.0;
+        if let Some(t) = self.title.as_mut() {
+            let sc = &mut self.st.scene;
+            t.apply_theme(sc);
+            let size = t.hit_box_size(sc);
+            let l = sc.geoms[t.label].label_ref();
+            let (h_align, v_align) = (l.h_align, l.v_align);
+            let f = |a: Align| match a {
+                Align::Start => 0.0,
+                Align::Middle => 0.5,
+                Align::End => 1.0,
+            };
+            let label = &mut sc.geoms[t.label];
+            label.set_x(cw * 0.5 - size.0 * 0.5 + size.0 * f(h_align));
+            label.set_y(size.1 * f(v_align));
+            // Visual.Invalidate: a new drawn task is animated with the chart animation and added to NoClip
+            let empty = t.task.map(|p| sc.paints[p].geometries.is_empty()).unwrap_or(true);
+            if empty {
+                sc.animate_all(t.label, self.st.animation);
+                let task = sc.add_paint(Paint::drawn_task(t.label));
+                self.st.canvas.add_task(task, ZONE_NO_CLIP);
+                t.task = Some(task);
+            }
+            sc.paints[t.task.unwrap()].zindex = 0.0;
+        }
+    }
+
+    /// PieChartEngine.Measure.
+    fn measure_pie(&mut self) {
+        self.measures += 1; // Measuring
+        self.st.control_size = (self.width, self.height);
+        // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
+        self.st.animation = Anim::new(800, Easing::ExponentialOut);
+        let mut ctx = SeriesContext::new(&self.series);
+        let mut view = self.pie.take().unwrap();
+        view.value_bounds = Bounds::new();
+        view.index_bounds = Bounds::new();
+        view.pushout_bounds = Bounds::new();
+        // every series takes the theme (the legend shows the invisible ones too)
+        for (i, s) in self.series.iter_mut().enumerate() {
+            if s.series_id == -1 {
+                s.series_id = self.next_series_id;
+                self.next_series_id += 1;
+            }
+            if !s.themed {
+                s.apply_theme(&mut self.st.scene);
+                s.themed = true;
+            }
+            if !s.is_visible {
+                continue;
+            }
+            let (p, sec, ter) = s.get_pie_bounds(&mut self.st, &mut ctx, i);
+            view.value_bounds.append_value(p.max);
+            view.value_bounds.append_value(p.min);
+            view.index_bounds.append_value(sec.max);
+            view.index_bounds.append_value(sec.min);
+            view.pushout_bounds.append_value(ter.max);
+            view.pushout_bounds.append_value(ter.min);
+        }
+
+        let mut m = Padding::all(0.0);
+        let (mut ts, mut bs, mut ls, mut rs) = (0f32, 0f32, 0f32, 0f32);
+        if let Some(t) = self.title.as_mut() {
+            t.apply_theme(&mut self.st.scene);
+            let size = t.hit_box_size(&mut self.st.scene);
+            m.t = size.1;
+            ts = size.1;
+            self.title_height = size.1;
+        }
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+        m.t = ts;
+        m.b = bs;
+        m.l = ls;
+        m.r = rs;
+        self.set_draw_margin(m);
+        if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
+            self.pie = Some(view);
+            self.st.canvas.invalidate();
+            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+        }
+        // ResetPlotZoneClips: a pie does not clip
+        for z in [ZONE_DRAW_MARGIN, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR] {
+            self.st.canvas.zones[z].clip = None;
+        }
+        self.add_title_to_chart();
+
+        // SeriesContext.GetPieOuterLabelsSpace: measured by the first series' Invalidate, over the visible ones
+        let mut outer_labels_space = 0f32;
+        if !self.series.is_empty() {
+            for (i, s) in self.series.iter_mut().enumerate() {
+                if s.is_visible {
+                    outer_labels_space = s.pie_outer_label_space(&mut self.st, &ctx, i, outer_labels_space);
+                }
+            }
+        }
+        // series: AddVisual (Invalidate) and mark drawn, the invisible ones too (they animate when hidden)
+        for i in 0..self.series.len() {
+            let id = self.series[i].series_id;
+            let first = !self.drawn_series.contains(&id);
+            let s = &mut self.series[i];
+            s.invalidate_pie(&mut self.st, &ctx, i, &view, outer_labels_space, first);
+            s.remove_old_paints(&mut self.st);
+            if !self.drawn_series.contains(&id) {
+                self.drawn_series.push(id);
+            }
+        }
+        self.pie = Some(view);
+
+        // CollectVisuals: series no longer in the chart
+        let removed = std::mem::take(&mut self.removed_series);
+        for mut s in removed {
+            s.soft_delete_or_dispose(&mut self.st, None, None);
             self.drawn_series.retain(|&id| id != s.series_id);
         }
 
@@ -694,6 +801,7 @@ impl Chart {
                 view_background: self.tooltip_background_paint,
                 theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
+                pie: self.pie.is_some(),
             };
             self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
             self.is_tooltip_open = true;
@@ -720,6 +828,22 @@ impl Chart {
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
     fn find_hovered_points(&mut self) -> Vec<(usize, PointId)> {
+        if self.pie.is_some() {
+            // PieChartEngine.FindHoveredPointsBy: the visible, hoverable series but the fill ones, CompareAll
+            let pointer = self.pointer_position;
+            let now = self.st.scene.time.now_ticks();
+            let mut out = Vec::new();
+            for (i, s) in self.series.iter_mut().enumerate() {
+                if !s.is_visible || s.pie.is_fill_series || !s.is_hoverable {
+                    continue;
+                }
+                for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)
+                {
+                    out.push((i, p));
+                }
+            }
+            return out;
+        }
         let mut strategy = self.st.finding_strategy;
         if strategy == FindingStrategy::Automatic {
             // GetFindingStrategy over the visible series
@@ -787,6 +911,9 @@ impl Chart {
     /// range row reads its X axis).
     fn primary_tooltip_text(&self, s: &Series, p: &Point) -> String {
         let now = self.st.scene.time.now_ticks();
+        if s.kind == SeriesKind::Pie {
+            return s.pie_tooltip_text(p, now);
+        }
         if let Some(t) = &s.y_tooltip_formatter {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
@@ -807,6 +934,9 @@ impl Chart {
     /// default labeler; a range row reads its Y axis' named labels).
     fn secondary_tooltip_text(&self, s: &Series, p: &Point) -> String {
         let now = self.st.scene.time.now_ticks();
+        if s.kind == SeriesKind::Pie {
+            return IGNORE_TOOLTIP_LABEL.to_string();
+        }
         if let Some(t) = &s.x_tooltip_formatter {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
