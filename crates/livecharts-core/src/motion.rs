@@ -190,10 +190,7 @@ impl Easing {
     pub fn apply(&self, t: f32) -> f32 {
         match *self {
             // ExponentialEasingFunction.Out: 1 - Tpmt(t), Tpmt(x) = (float)((Math.Pow(2, -10 * x) - 0.0009765625) * 1.0009775171065494)
-            Easing::ExponentialOut => {
-                let x = -10.0f32 * t; // float
-                1.0 - ((2f64.powf(x as f64) - 0.0009765625) * 1.0009775171065494) as f32
-            }
+            Easing::ExponentialOut => exponential_out(t),
             // QuadraticEasingFunction.Out: t * (2 - t)
             Easing::QuadraticOut => t * (2.0 - t),
             _ => self.custom(t),
@@ -248,6 +245,25 @@ impl Easing {
             delayed => unreachable!("{delayed:?} is not a base easing"),
         }
     }
+}
+
+/// The last ExponentialOut computed: its input's bits (high half) and its value's bits (low half). The animations
+/// started by one measure share their progress, so a frame computes the same `t` once per property; the power is
+/// the costly part. One word, so a reader sees a whole pair; the function is pure, so any pair it holds is right.
+static LAST_EXPONENTIAL_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// ExponentialEasingFunction.Out: 1 - Tpmt(t), Tpmt(x) = (float)((Math.Pow(2, -10 * x) - 0.0009765625) * 1.0009775171065494)
+#[inline]
+fn exponential_out(t: f32) -> f32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let last = LAST_EXPONENTIAL_OUT.load(Relaxed);
+    if (last >> 32) as u32 == t.to_bits() && last != u64::MAX {
+        return f32::from_bits(last as u32);
+    }
+    let x = -10.0f32 * t; // float
+    let v = 1.0 - ((2f64.powf(x as f64) - 0.0009765625) * 1.0009775171065494) as f32;
+    LAST_EXPONENTIAL_OUT.store(((t.to_bits() as u64) << 32) | v.to_bits() as u64, Relaxed);
+    v
 }
 
 /// ElasticEasingFunction's tau: (float)(2 * Math.PI).
