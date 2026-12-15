@@ -6,6 +6,7 @@
 
 use crate::axis::Axis;
 use crate::chart::{Chart, DrawMarginFrame, Title};
+use crate::drawing::DashEffect;
 use crate::expr::{Expr, Val};
 use crate::json::{self, Json};
 use crate::motion::{Color, Easing, Padding};
@@ -41,18 +42,19 @@ pub fn parse_color(s: &str) -> R<Color> {
     }
 }
 
-/// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness"}.
+/// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
+/// "pathEffect"} (the path effect a {"type": "dash", "array", "phase"}).
 fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
     let (color, thickness) = match v {
         Json::Null => return Ok(None),
         Json::Str(s) => (parse_color(s)?, 1.0),
         Json::Obj(_) => {
             if v.get("type").and_then(|t| t.as_str()).unwrap_or("solid") != "solid" {
-                return Err(format!("'{what}': only solid paints are in the Rust slice"));
+                return Err(format!("'{what}': only solid paints are in the Rust port yet"));
             }
             for (k, _) in obj(v)? {
-                if !["type", "color", "strokeThickness"].contains(&k.as_str()) {
-                    return Err(format!("'{what}': paint property '{k}' is not in the Rust slice"));
+                if !["type", "color", "strokeThickness", "strokeCap", "pathEffect"].contains(&k.as_str()) {
+                    return Err(format!("'{what}': paint property '{k}' is not in the Rust port yet"));
                 }
             }
             let c = match v.get("color") {
@@ -69,6 +71,35 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
     };
     let p = crate::drawing::Paint::solid(color, thickness);
     p.style.set(style);
+    if let Some(cap) = v.get("strokeCap") {
+        // SKStrokeCap (Enum.Parse, case-insensitive)
+        p.stroke_cap.set(match cap.as_str().map(|c| c.to_ascii_lowercase()).as_deref() {
+            Some("butt") => 0,
+            Some("round") => 1,
+            Some("square") => 2,
+            _ => return Err("'strokeCap' must be butt, round or square".into()),
+        });
+    }
+    match v.get("pathEffect") {
+        None | Some(Json::Null) => {}
+        Some(e) => {
+            if e.get("type").and_then(|t| t.as_str()) != Some("dash") {
+                return Err(format!("'{what}': only dash path effects are in the Rust port yet"));
+            }
+            for (k, _) in obj(e)? {
+                if !["type", "array", "phase"].contains(&k.as_str()) {
+                    return Err(format!("dash property '{k}' is not in the Rust port yet"));
+                }
+            }
+            let arr = e.get("array").and_then(|a| a.as_arr()).ok_or("a dash needs an \"array\"")?;
+            let intervals = arr.iter().map(|x| num(x, "array").map(|n| n as f32)).collect::<R<Vec<f32>>>()?;
+            let phase = match e.get("phase") {
+                Some(x) => num(x, "phase")? as f32,
+                None => 0.0,
+            };
+            *p.path_effect.borrow_mut() = Some(Rc::new(DashEffect { intervals, phase }));
+        }
+    }
     Ok(Some(p))
 }
 

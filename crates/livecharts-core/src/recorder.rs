@@ -1,8 +1,8 @@
 //! Buffer v2 (spec/BUFFER.md): the recording SKCanvas of spec/Shim/SkiaSharp.Recording (CommandBuffer +
 //! SKCanvas), reduced to the ops this slice draws. Same rules: Save returns the count before saving,
 //! RestoreToCount only writes when it restores something, Translate/Scale skip identities, Concat skips the
-//! identity matrix, the paint state is written only when it changed, resources (paths, typefaces, fonts) take
-//! ids from one per-frame counter, a path is written again only when it changed.
+//! identity matrix, the paint state is written only when it changed, resources (paths, typefaces, fonts, path
+//! effects) take ids from one per-frame counter, a path is written again only when it changed.
 
 use crate::motion::Color;
 use crate::netset::FastMap;
@@ -18,6 +18,7 @@ pub mod op {
     pub const CLIP_RECT: f32 = 10.0;
     pub const CLEAR: f32 = 12.0;
     pub const PAINT: f32 = 20.0;
+    pub const DASH_EFFECT: f32 = 36.0;
     pub const TYPEFACE: f32 = 38.0;
     pub const FONT: f32 = 39.0;
     pub const PATH: f32 = 40.0;
@@ -39,7 +40,8 @@ pub mod verb {
 
 pub const BUFFER_VERSION: f32 = 2.0;
 
-/// The SKPaint fields the recorder writes (CommandBuffer.PaintState); shader/filters/effects are always none here.
+/// The SKPaint fields the recorder writes (CommandBuffer.PaintState); the shader and the filters are always none
+/// here, the path effect is a resource id of the frame ([`Recorder::dash_effect`]) or -1.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PaintState {
     pub style: u8, // SKPaintStyle: 0 fill, 1 stroke
@@ -49,6 +51,7 @@ pub struct PaintState {
     pub join: u8,
     pub miter: f32,
     pub antialias: bool,
+    pub path_effect: i32,
 }
 
 /// A font as SKFont.ToData() describes it (the typeface by its backend id).
@@ -66,6 +69,7 @@ pub struct Recorder {
     fonts: Vec<(u32, u32)>, // (size bits, typeface) per id, linear: a frame has a handful
     font_ids: Vec<u32>,
     static_paths: FastMap<u32, u32>,
+    effects: FastMap<u32, u32>,
     save_count: i32,
 }
 
@@ -79,6 +83,7 @@ impl Default for Recorder {
             fonts: Vec::new(),
             font_ids: Vec::new(),
             static_paths: FastMap::default(),
+            effects: FastMap::default(),
             save_count: 1,
         }
     }
@@ -94,6 +99,7 @@ impl Recorder {
         self.fonts.clear();
         self.font_ids.clear();
         self.static_paths.clear();
+        self.effects.clear();
         self.save_count = 1;
         self.data.extend_from_slice(&[op::BEGIN, BUFFER_VERSION, width as f32, height as f32]);
     }
@@ -190,7 +196,7 @@ impl Recorder {
             -1.0,
             -1.0,
             -1.0,
-            -1.0,
+            p.path_effect as f32,
             0.0, // dither
         ]);
     }
@@ -244,6 +250,21 @@ impl Recorder {
         let id = self.path(commands);
         self.static_paths.insert(key, id);
         id
+    }
+
+    /// The native dash effect of a paint (SKPathEffect.CreateDash): defined once per frame, at its first use, and
+    /// identified by its owner (`key`: a SkiaPaint keeps one native effect for its PathEffect).
+    pub fn dash_effect(&mut self, key: u32, intervals: &[f32], phase: f32) -> i32 {
+        if let Some(&id) = self.effects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.effects.insert(key, id);
+        self.add(&[op::DASH_EFFECT, id as f32, intervals.len() as f32]);
+        self.data.extend_from_slice(intervals);
+        self.data.push(phase);
+        id as i32
     }
 
     // ---------------------------------------------------------------- draws
