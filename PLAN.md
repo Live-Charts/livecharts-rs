@@ -133,7 +133,7 @@ quirks stay as long as the oracle encodes them: the output does not change, only
 - **Messages in, state out.** Hosts send messages (load, apply, pointer, resize, clock) and read state (frames,
   events, results); nothing calls back into the engine while it runs.
 - **Fewer allocations per frame.** Reuse the buffers a frame needs (the paths, the text blobs, the recorder's
-  scratch space). The `perf/Lines.10k` benchmark shows the per-frame allocations as the cost to cut.
+  scratch space). The Lines.10k benchmark (perf folder) shows the per-frame allocations as the cost to cut.
 
 It also absorbs three safety items:
 - the **re-entrancy guard** (step 3 adds the first one: an engine call from inside a host function returns "the
