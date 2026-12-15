@@ -196,12 +196,19 @@ jobs:
             artifacts/references/png artifacts/png --report png-report.md --diffs artifacts/png-diffs --max-diff-images 40
           { echo "### The painter vs the oracle's PNGs ($RUNNER_OS)"; echo; cat png-report.md; echo; } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: A static link (liblvc.a and the system libraries the README lists)
+      - name: The system libraries of a static link, with and without the painter
+        run: |
+          for features in "" "--features skia"; do
+            libs=$(cargo rustc --profile native -p livecharts-native $features --crate-type staticlib -- --print native-static-libs 2>&1 \
+              | sed -n 's/.*native-static-libs: //p' | tail -1)
+            echo "system libraries (${features:-no painter}): $libs"
+            echo "$libs" > "static-libs${features:+-skia}.txt"
+          done
+
+      - name: A static link (liblvc.a and those system libraries)
         if: runner.os == 'Linux'
         run: |
-          libs=$(cargo rustc --profile native -p livecharts-native --features skia --crate-type staticlib -- --print native-static-libs 2>&1 \
-            | sed -n 's/.*native-static-libs: //p' | tail -1)
-          echo "system libraries: $libs"
+          libs=$(cat static-libs-skia.txt)
           cc -std=c99 -O2 -DLVC_STATIC -Ispec/include crates/livecharts-native/tests/c/api.c target/native/liblvc.a $libs -o bin/api-static
           ./bin/api-static | tail -1
           echo "static executable: $(wc -c < bin/api-static) bytes"
