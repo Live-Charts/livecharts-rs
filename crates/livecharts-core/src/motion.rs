@@ -69,9 +69,14 @@ enum BaseEasing {
 
 thread_local! {
     static CUSTOM_EASINGS: std::cell::RefCell<Vec<CustomEasing>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The index of each interned easing, by its bits: a delayed series interns one per point on every measure.
+    static CUSTOM_INDEX: std::cell::RefCell<std::collections::HashMap<EasingKey, u32>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-fn bits(c: &CustomEasing) -> (u8, u32, u32, Option<u32>) {
+type EasingKey = (u8, u32, u32, Option<u32>);
+
+fn bits(c: &CustomEasing) -> EasingKey {
     let (k, a, p) = match c.base {
         BaseEasing::ExponentialOut => (0, 0, 0),
         BaseEasing::QuadraticOut => (1, 0, 0),
@@ -81,18 +86,16 @@ fn bits(c: &CustomEasing) -> (u8, u32, u32, Option<u32>) {
 }
 
 fn intern(c: CustomEasing) -> Easing {
-    CUSTOM_EASINGS.with(|t| {
-        let mut t = t.borrow_mut();
-        let key = bits(&c);
-        let i = match t.iter().rposition(|x| bits(x) == key) {
-            Some(i) => i,
-            None => {
+    let i = CUSTOM_INDEX.with(|m| {
+        *m.borrow_mut().entry(bits(&c)).or_insert_with(|| {
+            CUSTOM_EASINGS.with(|t| {
+                let mut t = t.borrow_mut();
                 t.push(c);
-                t.len() - 1
-            }
-        };
-        Easing::Custom(i as u32)
-    })
+                (t.len() - 1) as u32
+            })
+        })
+    });
+    Easing::Custom(i)
 }
 
 impl Easing {
