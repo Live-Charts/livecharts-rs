@@ -297,4 +297,37 @@ mod tests {
         assert_eq!(api::charts(doc).unwrap(), vec![h]);
         api::reset().unwrap();
     }
+
+    /// The pointer path calls host code too (a tooltip formatter): a call back into the engine from there is an
+    /// error, and the tooltip it interrupted still shows.
+    #[test]
+    fn tooltip_host_function_reentry_is_an_error() {
+        let spec = r#"{"series": [{"type": "column", "values": [1, 2, 3], "yToolTipLabelFormatter": "@reenterTip"}]}"#;
+        api::reset().unwrap();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        let log = errors.clone();
+        functions::register_function("reenterTip", move |_| {
+            let mut log = log.borrow_mut();
+            log.push(api::pointer(0, 0, 300.0, 200.0, 0.0).unwrap_err().message);
+            log.push(api::measure(0).unwrap_err().message);
+            Ok(Val::Str("tip".into()))
+        })
+        .unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        api::measure(h).unwrap();
+        api::frame(h, |_| ()).unwrap();
+        api::pointer(h, 0, 300.0, 200.0, 0.0).unwrap();
+        let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
+        functions::unregister_function("reenterTip");
+
+        let errors = errors.borrow();
+        assert!(!errors.is_empty(), "the tooltip formatter was not called");
+        assert!(errors.iter().all(|e| e.contains("the engine is busy")), "{errors:?}");
+        let text: Vec<f32> = std::iter::once(3.0).chain("tip".encode_utf16().map(|c| c as f32)).collect();
+        assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "the tooltip was not drawn");
+        assert_eq!(api::charts(doc).unwrap(), vec![h]);
+        api::reset().unwrap();
+    }
 }
