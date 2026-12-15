@@ -16,6 +16,8 @@ pub enum Prop {
     Paint,
     TextSize,
     DropShadow,
+    /// DoughnutGeometry.PushOut (the pie theme's hover state).
+    PushOut,
 }
 
 impl Prop {
@@ -29,6 +31,7 @@ impl Prop {
             ("stroke", false) => Prop::Stroke,
             ("paint", true) => Prop::Paint,
             ("textsize", true) => Prop::TextSize,
+            ("pushout", false) => Prop::PushOut,
             _ => return None,
         })
     }
@@ -100,6 +103,7 @@ fn get(sc: &Scene, g: GeomId, p: Prop) -> Value {
         Prop::Fill => Value::Paint(g.fill),
         Prop::Stroke => Value::Paint(g.stroke),
         Prop::Paint => Value::Paint(g.label_ref().paint),
+        Prop::PushOut => Value::F32(g.dtarget(crate::drawing::DProp::PushOut)),
     }
 }
 
@@ -111,6 +115,7 @@ fn set(sc: &mut Scene, g: GeomId, p: Prop, v: &Value) {
         (Prop::DropShadow, Value::Shadow(x)) => sc.geoms[g].set_drop_shadow(*x),
         (Prop::Fill | Prop::Paint, Value::Paint(x)) => sc.set_fill(g, *x),
         (Prop::Stroke, Value::Paint(x)) => sc.set_stroke(g, *x),
+        (Prop::PushOut, Value::F32(x)) => sc.geoms[g].dset(crate::drawing::DProp::PushOut, *x),
         _ => {}
     }
 }

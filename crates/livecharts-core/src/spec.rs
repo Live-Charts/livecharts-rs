@@ -985,7 +985,7 @@ fn visual_states_from(sc: &mut Scene, v: &Json) -> R<Vec<crate::series::SpecStat
                     Json::Null => None,
                     _ => Some(shadow_from(x)?),
                 }),
-                Prop::ScaleTransform => {
+                Prop::ScaleTransform | Prop::PushOut => {
                     return Err(format!("the visual state property '{k}' is not in the Rust port yet"))
                 }
             };

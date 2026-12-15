@@ -39,6 +39,10 @@ pub mod verb {
     pub const LINE: f32 = 2.0;
     pub const CUBIC: f32 = 5.0;
     pub const ARC_TO_OVAL: f32 = 7.0;
+    /// ArcTo(p1, p2, radius): x1 y1 x2 y2 radius.
+    pub const ARC_TO_TANGENT: f32 = 8.0;
+    /// ArcTo(r, xAxisRotate, largeArc, sweep, xy): rx ry rotate large direction x y.
+    pub const ARC_TO_SVG: f32 = 9.0;
     pub const CLOSE: f32 = 6.0;
     pub const SVG: f32 = 14.0;
 }
