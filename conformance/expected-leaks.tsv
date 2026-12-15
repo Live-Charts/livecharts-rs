@@ -91,4 +91,3 @@ samples/StepLines.Zoom	removing the document leaks its charts (Rc cycles between
 samples/VisualTest.DataTemplate	removing the document leaks its charts (Rc cycles between paints and geometries; a table slot per load)
 samples/VisualTest.Tabs	removing the document leaks its charts (Rc cycles between paints and geometries; a table slot per load)
 samples/VisualTest.TwoChartsOneSeries	removing the document leaks its charts (Rc cycles between paints and geometries; a table slot per load)
-stream/series	the chart keeps the id of every removed series (its ever-measured set never forgets one)
