@@ -81,6 +81,8 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/pie` | a pie chart lives on: a slice added, its value updated in place, the pointer over the slices (hover push-out, tooltips), then the slice removed |
 | `stream/gauge` | a solid gauge lives on: the rings' values set in place, a ring added and removed (the rings re-slot, the background takes new values) |
 | `stream/polar` | a polar chart lives on with default axes (new on every measure, the old ones collected): a value appended to and the oldest removed from a polar line and a line of polar points with data labels, a polar line added and removed, the pointer around the center |
+| `stream/financial` | candlesticks and a column series with error bars live on: a candle and an error column appended a day later and the oldest removed while the pointer is over them (the date axis scrolls), a box series on its own axis added and removed |
+| `stream/heat` | a heat series with the heat legend lives on: a cell appended and the oldest removed while the pointer is over the cells (new weight bounds, a new legend layout on every measure) |
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind
