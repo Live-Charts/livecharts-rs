@@ -41,6 +41,8 @@ pub enum Kind {
     Vector,
     /// StepLineAreaGeometry.
     StepVector,
+    /// CubicBezierBandGeometry (a range line's band: the high curve, then the low curve backwards).
+    Band,
     /// StackLayout (CoreStackLayout).
     Stack,
     /// TableLayout (CoreTableLayout).
@@ -190,6 +192,8 @@ pub struct Geom {
     pub padding: Motion<Padding>,
     pub label: RefCell<Option<LabelState>>,
     pub commands: RefCell<Vec<Rc<Segment>>>,
+    /// IBandVectorGeometry.LowCommands.
+    pub low_commands: RefCell<Vec<Rc<Segment>>>,
     pub closing: Cell<Closing>,
     /// IDrawnElement.Parent: X and Y are relative to it (the layouts set it when they draw).
     parent: RefCell<Option<std::rc::Weak<Geom>>>,
@@ -248,6 +252,7 @@ impl Geom {
                 None
             }),
             commands: RefCell::new(Vec::new()),
+            low_commands: RefCell::new(Vec::new()),
             closing: Cell::new(Closing::NotClosed),
             parent: RefCell::new(None),
             has_parent: Cell::new(false),
@@ -369,7 +374,7 @@ impl Geom {
     }
 
     pub fn is_vector(&self) -> bool {
-        matches!(self.kind, Kind::Vector | Kind::StepVector)
+        matches!(self.kind, Kind::Vector | Kind::StepVector | Kind::Band)
     }
 
     // ---- motion accessors (getter/setter pairs of the generated properties)
@@ -591,7 +596,7 @@ impl Geom {
                 rotated_size(b.width, b.height, self.rotate())
             }
             Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
-            Kind::Vector | Kind::StepVector => (0.0, 0.0),
+            Kind::Vector | Kind::StepVector | Kind::Band => (0.0, 0.0),
             Kind::Stack => self.measure_stack(),
             Kind::Table => self.measure_table(),
             Kind::Container => {
@@ -825,15 +830,31 @@ impl Segment {
 pub struct VectorManager {
     pub geom: Rc<Geom>,
     last: Option<usize>,
+    /// Over the band's LowCommands instead of its Commands.
+    low: bool,
 }
 
 impl VectorManager {
     pub fn new(geom: Rc<Geom>) -> VectorManager {
-        VectorManager { geom, last: None }
+        VectorManager { geom, last: None, low: false }
+    }
+
+    /// new VectorManager(band.LowCommands).
+    pub fn new_low(geom: Rc<Geom>) -> VectorManager {
+        VectorManager { geom, last: None, low: true }
+    }
+
+    fn list(&self) -> std::cell::RefMut<'_, Vec<Rc<Segment>>> {
+        if self.low {
+            self.geom.low_commands.borrow_mut()
+        } else {
+            self.geom.commands.borrow_mut()
+        }
     }
 
     pub fn add_consecutive_segment(&mut self, segment: &Rc<Segment>, is_new: bool) {
-        let mut list = self.geom.commands.borrow_mut();
+        let geom = self.geom.clone();
+        let mut list = if self.low { geom.low_commands.borrow_mut() } else { geom.commands.borrow_mut() };
         let cur = match self.last {
             None => 0,
             Some(i) => i + 1,
@@ -876,7 +897,7 @@ impl VectorManager {
 
     pub fn trim_tail(&mut self) {
         if let Some(i) = self.last {
-            self.geom.commands.borrow_mut().truncate(i + 1);
+            self.list().truncate(i + 1);
         }
         self.last = None;
     }
@@ -1438,6 +1459,7 @@ impl Ctx<'_> {
             Kind::Star => self.draw_svg(g),
             Kind::Vector => self.draw_vector(g),
             Kind::StepVector => self.draw_step_vector(g),
+            Kind::Band => self.draw_band(g),
             Kind::Label => self.draw_label(g),
             Kind::Stack => self.draw_stack(g),
             Kind::Table => self.draw_table(g),
@@ -1637,6 +1659,67 @@ impl Ctx<'_> {
             let xj = last.get(&last.xj);
             let pivot = g.pivot.get(&g.valid);
             cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
+        }
+        let id = self.rec.path(&cmds);
+        let p = self.skia_state();
+        self.rec.draw_path(&p, id);
+        if !is_valid {
+            g.valid.set(false);
+        }
+    }
+
+    /// CubicBezierBandGeometry.Draw: the high curve, a line to the low curve's end, the low curve backwards, closed.
+    fn draw_band(&mut self, g: &Rc<Geom>) {
+        let high: Vec<Rc<Segment>> = g.commands.borrow().clone();
+        let low: Vec<Rc<Segment>> = g.low_commands.borrow().clone();
+        if high.is_empty() || low.is_empty() {
+            return;
+        }
+        let mut cmds: Vec<f32> = Vec::with_capacity((high.len() + low.len()) * 7 + 8);
+        let mut is_valid = true;
+        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
+        for (i, s) in high.iter().enumerate() {
+            s.valid.set(true);
+            let (xi, yi, xm, ym, xj, yj) =
+                (s.get(&s.xi), s.get(&s.yi), s.get(&s.xm), s.get(&s.ym), s.get(&s.xj), s.get(&s.yj));
+            if i == 0 {
+                cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
+            }
+            cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
+            is_valid = is_valid && s.valid.get();
+            if s.valid.get() && s.remove_on_completed.get() {
+                to_remove.push(s.clone());
+            }
+        }
+        let last_low = low.last().unwrap();
+        let (lx, ly) = (last_low.get(&last_low.xj), last_low.get(&last_low.yj));
+        cmds.extend_from_slice(&[verb::LINE, lx, ly]);
+        for k in (0..low.len()).rev() {
+            let s = &low[k];
+            s.valid.set(true);
+            let (end_x, end_y) = match k {
+                0 => (s.get(&s.xi), s.get(&s.yi)),
+                _ => {
+                    let prev = &low[k - 1];
+                    (prev.get(&prev.xj), prev.get(&prev.yj))
+                }
+            };
+            let (xm, ym, xi, yi) = (s.get(&s.xm), s.get(&s.ym), s.get(&s.xi), s.get(&s.yi));
+            cmds.extend_from_slice(&[verb::CUBIC, xm, ym, xi, yi, end_x, end_y]);
+            is_valid = is_valid && s.valid.get();
+            if s.valid.get() && s.remove_on_completed.get() {
+                to_remove.push(s.clone());
+            }
+        }
+        cmds.push(verb::CLOSE);
+        for s in to_remove {
+            for list in [&g.commands, &g.low_commands] {
+                let mut list = list.borrow_mut();
+                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
+                    list.remove(i);
+                }
+            }
+            is_valid = false;
         }
         let id = self.rec.path(&cmds);
         let p = self.skia_state();

@@ -137,6 +137,9 @@ pub struct Point {
     /// ChartPointContext.Label: the data label.
     pub label: RefCell<Option<Rc<Geom>>>,
     pub segment: RefCell<Option<Rc<Segment>>>,
+    /// RangeCubicSegmentVisualPoint's LowGeometry and LowSegment (`visual` and `segment` are the high ones).
+    pub visual_low: RefCell<Option<Rc<Geom>>>,
+    pub segment_low: RefCell<Option<Rc<Segment>>>,
     pub is_entity: bool,
 }
 
@@ -153,6 +156,8 @@ impl Point {
             visual: RefCell::new(None),
             label: RefCell::new(None),
             segment: RefCell::new(None),
+            visual_low: RefCell::new(None),
+            segment_low: RefCell::new(None),
             is_entity,
         })
     }
@@ -169,6 +174,8 @@ impl Point {
             visual: RefCell::new(None),
             label: RefCell::new(None),
             segment: RefCell::new(None),
+            visual_low: RefCell::new(None),
+            segment_low: RefCell::new(None),
             is_entity: false,
         })
     }
@@ -481,6 +488,8 @@ pub struct Series {
     ever_fetched: NetMap<u32, Rc<Point>>,
     fill_paths: Vec<Rc<Geom>>,
     stroke_paths: Vec<Rc<Geom>>,
+    /// A range line's low stroke paths (`stroke_paths` are the high ones, `fill_paths` the bands).
+    low_stroke_paths: Vec<Rc<Geom>>,
 }
 
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
@@ -590,6 +599,7 @@ impl Series {
             "row" => (SeriesKind::Column, false, true, false),
             "rangeColumn" => (SeriesKind::Column, false, false, true),
             "rangeRow" => (SeriesKind::Column, false, true, true),
+            "rangeLine" => (SeriesKind::Line, false, false, true),
             "scatter" => (SeriesKind::Scatter, false, false, false),
             "stackedArea" => (SeriesKind::Line, true, false, false),
             "stackedStepArea" => (SeriesKind::StepLine, true, false, false),
@@ -658,6 +668,7 @@ impl Series {
             ever_fetched: NetMap::new(),
             fill_paths: Vec::new(),
             stroke_paths: Vec::new(),
+            low_stroke_paths: Vec::new(),
         };
         if stacked && kind != SeriesKind::Column {
             // CoreStackedAreaSeries / CoreStackedStepAreaSeries constructors: user-level sets (the theme keeps them)
@@ -779,6 +790,12 @@ impl Series {
         let v_stroke = v.as_ref().and_then(|v| v.stroke.borrow().clone());
         let v_rotate = v.as_ref().map(|v| v.rotate()).unwrap_or(0.0);
         let (kind, fill, stroke) = match self.kind {
+            // CoreRangeLineSeries.GetMiniatureGeometry: always the marker
+            SeriesKind::Line if self.range => (
+                if self.star { Kind::Star } else { Kind::Circle },
+                v_fill.or_else(|| self.geometry_fill.clone()).or_else(|| self.fill.clone()),
+                v_stroke.or_else(|| self.geometry_stroke.clone()).or_else(|| self.stroke.clone()),
+            ),
             SeriesKind::Line | SeriesKind::StepLine => {
                 let no_geometry_paint = self.geometry_stroke.is_none() && self.geometry_fill.is_none();
                 let uses_line = (self.geometry_size < 1.0 || no_geometry_paint) && self.stroke.is_some();
@@ -1084,6 +1101,16 @@ impl Series {
 
     /// AsSplineData + GetSpline over a segment's points; `cs` is a point's stacked CumulativeStart (0 unstacked).
     fn spline(points: &[Rc<Point>], smoothness: f32, cs: &dyn Fn(&Point) -> f64) -> Vec<BezierData> {
+        Self::spline_of(points, smoothness, cs, &|p: &Point| p.y.get())
+    }
+
+    /// GetSpline over the values `yv` reads (a range line's low curve reads the tertiary values: ToLowCoordinate).
+    fn spline_of(
+        points: &[Rc<Point>],
+        smoothness: f32,
+        cs: &dyn Fn(&Point) -> f64,
+        yv: &dyn Fn(&Point) -> f64,
+    ) -> Vec<BezierData> {
         let pts: Vec<&Rc<Point>> = points.iter().filter(|p| !p.empty.get()).collect();
         let mut out = Vec::new();
         if pts.is_empty() {
@@ -1092,7 +1119,7 @@ impl Series {
         // LineSplineMath.SeedFirstSegment(data, Current, sc), target Next
         let seed = |target: &Rc<Point>, current: &Rc<Point>| {
             let sc = cs(current);
-            let (x, y) = (current.x.get(), current.y.get() + sc);
+            let (x, y) = (current.x.get(), yv(current) + sc);
             BezierData { target: target.clone(), x0: x, y0: y, x1: x, y1: y, x2: x, y2: y }
         };
         if pts.len() == 1 {
@@ -1107,7 +1134,7 @@ impl Series {
                 out.push(seed(pts[s[2]], pts[s[1]]));
             } else {
                 let (p, c, n, a) = (pts[s[0]], pts[s[1]], pts[s[2]], pts[s[3]]);
-                out.push(compute_segment(p, cs(p), c, cs(c), n, cs(n), a, cs(a), smoothness));
+                out.push(compute_segment(p, cs(p), c, cs(c), n, cs(n), a, cs(a), smoothness, yv));
             }
         };
         let go_next = |s: &mut [usize; 4], k: usize| {
@@ -1281,6 +1308,7 @@ impl Series {
 
     fn soft_delete_point(&mut self, p: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
         match self.kind {
+            SeriesKind::Line if self.range => self.soft_delete_range_line_point(p, primary, secondary),
             SeriesKind::Line | SeriesKind::StepLine => self.soft_delete_line_point(p, primary, secondary),
             SeriesKind::Column => self.soft_delete_bar_point(p, primary, secondary),
             SeriesKind::Scatter => self.soft_delete_scatter_point(p, primary, secondary),
@@ -1383,6 +1411,280 @@ impl Series {
                     cmds.remove(i);
                 }
             }
+        }
+        self.dispose_point(point);
+    }
+
+    // ------------------------------------------------------------------------------------------ range line
+
+    /// CoreRangeLineSeries.Invalidate: a high and a low curve (stroked), the band between them (filled) and a
+    /// marker at both ends of every point.
+    pub fn invalidate_range_line(&mut self, st: &mut ChartState, x: &Axis, y: &Axis, is_first_draw: bool) {
+        let animation = st.animation;
+        let secondary_scale = x.next_scaler(st);
+        let primary_scale = y.next_scaler(st);
+        let _ = x.actual_scaler(st);
+        let _ = y.actual_scaler(st);
+        let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
+        let gs = self.geometry_size;
+        let hgs = gs / 2.0;
+        let no_stack = |_: &Point| 0.0;
+
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
+        let segments = Self::split_by_null_gaps(self.fetch());
+
+        let mut segment_i = 0usize;
+        for segment in segments.iter() {
+            let mut has_paths = false;
+            let mut is_segment_empty = true;
+            let mut vectors: Option<[VectorManager; 4]> = None;
+            let highs = Self::spline_of(segment, self.line_smoothness, &no_stack, &|p: &Point| p.y.get());
+            let lows = Self::spline_of(segment, self.line_smoothness, &no_stack, &|p: &Point| p.w.get());
+            for (high, low) in highs.iter().zip(lows.iter()) {
+                if !has_paths {
+                    has_paths = true;
+                    vectors = Some(self.attach_range_segment_paths(segment_i, st, actual_zindex, animation));
+                }
+                is_segment_empty = false;
+                let point = high.target.clone();
+                let is_visual_new = point.visual.borrow().is_none();
+                let px = |v: f64| secondary_scale.to_pixels(v);
+                let py = |v: f64| primary_scale.to_pixels(v);
+                let set_segment = |sg: &Segment, d: &BezierData, ys: Option<f32>| {
+                    sg.set(&sg.xi, px(d.x0));
+                    sg.set(&sg.xm, px(d.x1));
+                    sg.set(&sg.xj, px(d.x2));
+                    sg.set(&sg.yi, ys.unwrap_or_else(|| py(d.y0)));
+                    sg.set(&sg.ym, ys.unwrap_or_else(|| py(d.y1)));
+                    sg.set(&sg.yj, ys.unwrap_or_else(|| py(d.y2)));
+                };
+                if !self.is_visible {
+                    // CollapseInvisibleLinePoint
+                    let hg = point.visual.borrow_mut().take();
+                    if let Some(hg) = hg {
+                        let lg = point.visual_low.borrow_mut().take().unwrap();
+                        let hs = point.segment.borrow_mut().take().unwrap();
+                        let ls = point.segment_low.borrow_mut().take().unwrap();
+                        let high_y = py(point.y.get());
+                        let low_y = py(point.w.get());
+                        let mid_y = (high_y + low_y) * 0.5;
+                        let x = px(point.x.get());
+                        for g in [&hg, &lg] {
+                            g.set_x(x);
+                            g.set_y(mid_y);
+                            g.set_opacity(0.0);
+                            g.remove_on_completed.set(true);
+                        }
+                        set_segment(&hs, high, Some(mid_y));
+                        set_segment(&ls, low, Some(mid_y));
+                    }
+                    cleanup.clean(&point);
+                    continue;
+                }
+                if is_visual_new {
+                    // EnsureVisualForPoint: both markers and segments start at the band's middle
+                    let x = px(point.x.get());
+                    let high_y = py(point.y.get());
+                    let low_y = py(point.w.get());
+                    let mid_y = (high_y + low_y) * 0.5;
+                    let kind = if self.star { Kind::Star } else { Kind::Circle };
+                    let hg = Geom::new(kind);
+                    let lg = Geom::new(kind);
+                    let hs = Segment::new();
+                    let ls = Segment::new();
+                    for g in [&hg, &lg] {
+                        g.set_x(x);
+                        g.set_y(mid_y);
+                        g.set_width(0.0);
+                        g.set_height(0.0);
+                    }
+                    set_segment(&hs, high, Some(mid_y));
+                    set_segment(&ls, low, Some(mid_y));
+                    // OnPointCreated -> SetDefaultPointTransitions
+                    hg.animate_all(animation);
+                    lg.animate_all(animation);
+                    hs.animate_all(animation);
+                    ls.animate_all(animation);
+                    *point.visual.borrow_mut() = Some(hg);
+                    *point.visual_low.borrow_mut() = Some(lg);
+                    *point.segment.borrow_mut() = Some(hs);
+                    *point.segment_low.borrow_mut() = Some(ls);
+                }
+                let hg = point.visual.borrow().clone().unwrap();
+                let lg = point.visual_low.borrow().clone().unwrap();
+                let hs = point.segment.borrow().clone().unwrap();
+                let ls = point.segment_low.borrow().clone().unwrap();
+                hg.set_opacity(1.0);
+                lg.set_opacity(1.0);
+                self.ever_fetched.add(point.id, point.clone());
+                if let Some(p) = &self.geometry_fill {
+                    p.add_geometry(&hg);
+                    p.add_geometry(&lg);
+                }
+                if let Some(p) = &self.geometry_stroke {
+                    p.add_geometry(&hg);
+                    p.add_geometry(&lg);
+                }
+                let segment_id = point.entity_index.get();
+                hs.id.set(segment_id);
+                ls.id.set(segment_id);
+                let animated_as_new = is_visual_new && !is_first_draw;
+                let v = vectors.as_mut().unwrap();
+                if self.stroke.is_some() {
+                    v[0].add_consecutive_segment(&hs, animated_as_new);
+                    v[1].add_consecutive_segment(&ls, animated_as_new);
+                }
+                if self.fill.is_some() {
+                    v[2].add_consecutive_segment(&hs, animated_as_new);
+                    v[3].add_consecutive_segment(&ls, animated_as_new);
+                }
+                set_segment(&hs, high, None);
+                set_segment(&ls, low, None);
+                hg.x.copy_from(&hs.xj);
+                hg.y.copy_from(&hs.yj);
+                lg.x.copy_from(&ls.xj);
+                lg.y.copy_from(&ls.yj);
+                for g in [&hg, &lg] {
+                    g.set_translate(Pt::new(-hgs, -hgs));
+                    g.set_width(gs);
+                    g.set_height(gs);
+                    g.remove_on_completed.set(false);
+                }
+                cleanup.clean(&point);
+                self.on_point_measured(&point);
+            }
+            self.add_geometry_tasks(st, actual_zindex);
+            if !is_segment_empty {
+                segment_i += 1;
+            }
+            if let Some(v) = vectors.as_mut() {
+                for m in v.iter_mut() {
+                    m.trim_tail();
+                }
+            }
+        }
+        self.cleanup_orphan_range_paths(segment_i);
+        self.collect_points(cleanup, &primary_scale, &secondary_scale);
+    }
+
+    /// CoreRangeLineSeries.AttachSegmentPaths: the vector managers of the high stroke, the low stroke, the band's
+    /// high commands and the band's low commands.
+    fn attach_range_segment_paths(
+        &mut self,
+        segment_i: usize,
+        st: &mut ChartState,
+        actual_zindex: f64,
+        animation: Anim,
+    ) -> [VectorManager; 4] {
+        let mut is_new = false;
+        for (list, kind) in [
+            (&mut self.stroke_paths, Kind::Vector),
+            (&mut self.low_stroke_paths, Kind::Vector),
+            (&mut self.fill_paths, Kind::Band),
+        ] {
+            if segment_i >= list.len() {
+                is_new = true;
+                let g = Geom::new(kind);
+                g.closing.set(Closing::NotClosed);
+                list.push(g);
+            }
+            list[segment_i].valid.set(false);
+        }
+        let high = self.stroke_paths[segment_i].clone();
+        let low = self.low_stroke_paths[segment_i].clone();
+        let band = self.fill_paths[segment_i].clone();
+        if let Some(fill) = &self.fill {
+            fill.add_geometry(&band);
+            st.canvas.add_task(fill, ZONE_DRAW_MARGIN);
+            fill.zindex.set(actual_zindex + 0.1);
+            if is_new {
+                band.animate_all(animation);
+            }
+        }
+        if let Some(stroke) = &self.stroke {
+            stroke.add_geometry(&high);
+            stroke.add_geometry(&low);
+            st.canvas.add_task(stroke, ZONE_DRAW_MARGIN);
+            stroke.zindex.set(actual_zindex + 0.2);
+            if is_new {
+                high.animate_all(animation);
+                low.animate_all(animation);
+            }
+        }
+        let opacity = if self.is_visible { 1.0 } else { 0.0 };
+        high.set_opacity(opacity);
+        low.set_opacity(opacity);
+        band.set_opacity(opacity);
+        [
+            VectorManager::new(high),
+            VectorManager::new(low),
+            VectorManager::new(band.clone()),
+            VectorManager::new_low(band),
+        ]
+    }
+
+    fn cleanup_orphan_range_paths(&mut self, segment_i: usize) {
+        let max_segment = self.stroke_paths.len().max(self.low_stroke_paths.len()).max(self.fill_paths.len());
+        let mut i = max_segment as i64 - 1;
+        while i >= segment_i as i64 {
+            let iu = i as usize;
+            for low in [false, true] {
+                let list = if low { &mut self.low_stroke_paths } else { &mut self.stroke_paths };
+                if iu < list.len() {
+                    let p = list.remove(iu);
+                    if let Some(s) = &self.stroke {
+                        s.remove_geometry(&p);
+                    }
+                    p.commands.borrow_mut().clear();
+                }
+            }
+            if iu < self.fill_paths.len() {
+                let p = self.fill_paths.remove(iu);
+                if let Some(f) = &self.fill {
+                    f.remove_geometry(&p);
+                }
+                p.commands.borrow_mut().clear();
+                p.low_commands.borrow_mut().clear();
+            }
+            i -= 1;
+        }
+    }
+
+    /// CoreRangeLineSeries.SoftDeleteOrDisposePoint: both markers collapse to the band's middle.
+    fn soft_delete_range_line_point(&mut self, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
+        let Some(hg) = point.visual.borrow().clone() else { return };
+        let lg = point.visual_low.borrow().clone().unwrap();
+        let x = secondary.to_pixels(point.x.get());
+        let high_y = primary.to_pixels(point.y.get());
+        let low_y = primary.to_pixels(point.w.get());
+        let mid_y = (high_y + low_y) * 0.5;
+        for g in [&hg, &lg] {
+            let w = g.width();
+            g.set_x(x + w * 0.5);
+            let h = g.height();
+            g.set_y(mid_y + h * 0.5);
+            g.set_height(0.0);
+            g.set_width(0.0);
+            g.set_opacity(0.0);
+            g.remove_on_completed.set(true);
+        }
+        let hs = point.segment.borrow().clone().unwrap();
+        let ls = point.segment_low.borrow().clone().unwrap();
+        let remove = |list: &RefCell<Vec<Rc<Segment>>>, s: &Rc<Segment>| {
+            let mut cmds = list.borrow_mut();
+            if let Some(i) = cmds.iter().position(|c| Rc::ptr_eq(c, s)) {
+                cmds.remove(i);
+            }
+        };
+        for path in self.stroke_paths.iter() {
+            remove(&path.commands, &hs);
+        }
+        for path in self.low_stroke_paths.iter() {
+            remove(&path.commands, &ls);
+        }
+        for path in self.fill_paths.iter() {
+            remove(&path.commands, &hs);
+            remove(&path.low_commands, &ls);
         }
         self.dispose_point(point);
     }
@@ -1981,12 +2283,13 @@ fn compute_segment(
     after_next: &Point,
     nnys: f64,
     smoothness: f32,
+    yv: &dyn Fn(&Point) -> f64,
 ) -> BezierData {
     let next: &Point = next_rc;
-    let (px, py) = (previous.x.get(), previous.y.get());
-    let (cx, cy) = (current.x.get(), current.y.get());
-    let (nx, ny) = (next.x.get(), next.y.get());
-    let (ax, ay) = (after_next.x.get(), after_next.y.get());
+    let (px, py) = (previous.x.get(), yv(previous));
+    let (cx, cy) = (current.x.get(), yv(current));
+    let (nx, ny) = (next.x.get(), yv(next));
+    let (ax, ay) = (after_next.x.get(), yv(after_next));
     let two = 2.0f32 as f64;
     let xc1 = (px + cx) / two;
     let yc1 = (py + pys + cy + cys) / two;

@@ -539,6 +539,7 @@ impl Chart {
             let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
             let (xa, ya) = (&self.x_axes[xi], &self.y_axes[yi]);
             match s.kind {
+                SeriesKind::Line if s.range => s.invalidate_range_line(&mut self.st, xa, ya, first),
                 SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
