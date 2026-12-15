@@ -784,6 +784,11 @@ fn call(f: Func, args: &[Expr], names: &dyn Fn(&str, Option<&str>) -> R<Val>) ->
             None => Val::Null,
         },
         Func::IsNull => Val::Bool(arg(0)? == Val::Null),
+        // under a controlled clock (lvc_set_clock): the Unix epoch plus the clock's milliseconds; else the host's
+        // local wall clock
+        Func::Now if crate::motion::clock_frozen() => {
+            Val::Date(621_355_968_000_000_000 + crate::motion::now() * 10_000)
+        }
         Func::Now => Val::Date(crate::host::now_ticks()),
         Func::Date => match arg(0)? {
             Val::Date(t) => Val::Date(t),
