@@ -298,13 +298,30 @@ pub extern "C" fn lvc_text_length() -> i32 {
 
 // ------------------------------------------------------------------------------------------------ documents
 
+/// Makes a GeoJSON map available to the specs loaded from now on, under the path a spec's activeMap "source" names
+/// it by; "world" is the map a map chart shows when it names none (the glue fetches it, web/lvc-rust-glue.js).
+/// Registering a path again replaces the map (charts already loaded keep theirs). 0, or -1 when the file is not a
+/// GeoJSON feature collection (lvc_text has the error).
+///
 /// # Safety
 /// The strings are lvc_alloc'ed UTF-16.
 #[no_mangle]
-pub unsafe extern "C" fn lvc_file(_p: *const u16, _pn: i32, _c: *const u16, _cn: i32) -> i32 {
+pub unsafe extern "C" fn lvc_file(p: *const u16, pn: i32, c: *const u16, cn: i32) -> i32 {
     guard(panicked, || {
-        0 // GeoJSON files: maps are PLAN.md step 10
+        let (path, content) = (read_utf16(p, pn), read_utf16(c, cn));
+        match api::register_map(&path, &content) {
+            Ok(()) => 0,
+            Err(e) => fail(e),
+        }
     })
+}
+
+/// A forced update (Update with Throttling = false: a globe's rotateTo, then every frame that leaves the canvas
+/// valid while the globe still rotates) measures at once instead of after the throttle.
+fn run_forced(h: usize) {
+    if api::forced(h).unwrap_or(false) {
+        let _ = api::measure(h);
+    }
 }
 
 /// # Safety
@@ -367,7 +384,10 @@ pub extern "C" fn lvc_frame(h: i32) -> i32 {
                 f.len() as i32
             })
         }) {
-            Ok(Some(n)) => n,
+            Ok(Some(n)) => {
+                run_forced(h as usize);
+                n
+            }
             Ok(None) => 0,
             Err(e) => fail(e),
         }
@@ -406,7 +426,11 @@ pub unsafe extern "C" fn lvc_apply(d: i32, p: *const u16, n: i32) -> i32 {
         |m| set_text(&apply_error(&format!("the engine panicked: {m}"))),
         || {
             let json = read_utf16(p, n);
-            let out = match api::apply_result(d as usize, &json) {
+            let result = api::apply_result(d as usize, &json);
+            for h in api::charts(d as usize).unwrap_or_default() {
+                run_forced(h);
+            }
+            let out = match result {
                 Ok(r) => {
                     let mut s = String::from("{\"ok\":true,\"result\":");
                     r.write(&mut s);
