@@ -46,6 +46,8 @@ pub struct LegendInput<'a> {
     pub theme: &'a crate::elements::ThemePaints,
     /// Chart.DrawMarginSize when the legend measures (the control's: the margin is not known yet).
     pub draw_margin_size: (f32, f32),
+    /// Chart.EnumerateHeatLegendSources (a heat legend reads the first one shown at the legend).
+    pub heat_source: Option<crate::heat::HeatSource<'a>>,
 }
 
 /// The spec's legend ({"type": "legend", "layout", "item"}, oracle SpecLegend): with an item template, the layout
@@ -79,7 +81,7 @@ impl Legend {
     pub fn measure(&mut self, sc: &mut Scene, input: &LegendInput) -> ((f32, f32), bool) {
         if let Some(heat) = self.heat.as_deref() {
             let vertical = matches!(input.position, LegendPosition::Left | LegendPosition::Right);
-            let (layout, found) = heat.layout(sc, input.series, vertical, input.text_size, input.draw_margin_size);
+            let (layout, found) = heat.layout(sc, input.heat_source, vertical, input.text_size, input.draw_margin_size);
             sc.geoms[self.container].set_content(Some(layout));
             return (sc.measure(self.container), !found);
         }

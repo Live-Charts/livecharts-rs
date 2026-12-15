@@ -374,13 +374,31 @@ fn contrasting_color(c: Color) -> Color {
     }
 }
 
+/// IHeatLegendSource: what a heat legend reads from the first heat source shown at the legend (a heat series, or a
+/// map's heat land series).
+#[derive(Clone, Copy)]
+pub struct HeatSource<'a> {
+    pub heat_map: &'a [Color],
+    /// WeightBounds (min, max).
+    pub weight_bounds: (f64, f64),
+}
+
+/// Chart.EnumerateHeatLegendSources().FirstOrDefault(x => x.IsVisibleAtLegend) of a chart's series.
+pub fn heat_source(series: &[Series]) -> Option<HeatSource<'_>> {
+    series
+        .iter()
+        .find(|s| s.kind == crate::series::SeriesKind::Heat && s.is_visible_at_legend)
+        .map(|s| s.heat())
+        .map(|h| HeatSource { heat_map: &h.heat_map, weight_bounds: h.weight_bounds })
+}
+
 impl HeatLegend {
     /// SKHeatLegend.GetLayout: a stack (the badge padding) holding an absolute layout with the gradient bar and
     /// the min and max labels; None when no heat series shows at the legend (the legend hides).
     pub fn layout(
         &self,
         sc: &mut Scene,
-        series: &[Series],
+        source: Option<HeatSource>,
         vertical: bool,
         text_size: f32,
         draw_margin_size: (f32, f32),
@@ -388,11 +406,10 @@ impl HeatLegend {
         let bp = self.badge_padding;
         let absolute = sc.absolute();
         sc.geoms[absolute].set_padding(bp);
-        let heat = series.iter().find(|s| s.kind == crate::series::SeriesKind::Heat && s.is_visible_at_legend);
-        let Some(heat) = heat.map(|s| s.heat()).filter(|h| !h.heat_map.is_empty()) else {
+        let Some(heat) = source.filter(|h| !h.heat_map.is_empty()) else {
             return (absolute, false);
         };
-        let gradient = &heat.heat_map;
+        let gradient = heat.heat_map;
         let label = |sc: &mut Scene, v: f64, c: Color| {
             let l = sc.geom(Kind::Label);
             let p = sc.add_paint(Paint::solid(contrasting_color(c), 1.0));
@@ -420,7 +437,7 @@ impl HeatLegend {
         let s = if vertical { bp.t + bp.b } else { bp.l + bp.r };
         let rect = sc.geom(Kind::Rect);
         let fill = sc.add_paint(Paint::linear_gradient(
-            gradient.clone(),
+            gradient.to_vec(),
             if vertical { (0.5, 0.0) } else { (0.0, 0.5) },
             if vertical { (0.5, 1.0) } else { (1.0, 0.5) },
             0,

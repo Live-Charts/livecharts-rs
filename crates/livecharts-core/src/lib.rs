@@ -36,6 +36,7 @@ pub mod host;
 pub mod hover;
 pub mod json;
 pub mod legend;
+pub mod map;
 pub mod motion;
 pub mod netset;
 pub mod netsort;
@@ -163,6 +164,16 @@ pub mod api {
     /// [`Engine::pending`].
     pub fn pending(h: usize) -> Result<bool, Error> {
         with(|e| e.pending(h))?
+    }
+
+    /// [`Engine::forced`].
+    pub fn forced(h: usize) -> Result<bool, Error> {
+        with(|e| e.forced(h))?
+    }
+
+    /// [`Engine::register_map`].
+    pub fn register_map(name: &str, geojson: &str) -> Result<(), Error> {
+        with(|e| e.register_map(name, geojson))?
     }
 
     /// [`Engine::frame`].

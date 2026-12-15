@@ -151,7 +151,7 @@ impl Title {
         }
         sc.geoms[self.label].label_mut().paint = p;
     }
-    fn apply_theme(&mut self, sc: &mut Scene) {
+    pub(crate) fn apply_theme(&mut self, sc: &mut Scene) {
         if self.themed {
             return;
         }
@@ -161,7 +161,7 @@ impl Title {
             self.set_paint(sc, Some(p));
         }
     }
-    fn hit_box_size(&self, sc: &mut Scene) -> (f32, f32) {
+    pub(crate) fn hit_box_size(&self, sc: &mut Scene) -> (f32, f32) {
         sc.measure(self.label)
     }
     fn trace(&self, m: &mut Marker) {
@@ -244,6 +244,8 @@ pub enum ChartKind {
     Treemap,
     /// SankeyChartEngine.
     Sankey,
+    /// GeoMapChart (boxed: the map's state is large and few charts are maps).
+    Map(Box<crate::map::MapView>),
 }
 
 impl Default for ChartKind {
@@ -276,9 +278,9 @@ pub struct Chart {
     /// TooltipTextSize: the theme's (16) when negative.
     pub tooltip_text_size: f64,
     pub tooltip_background_paint: Option<PaintId>,
-    pointer_position: (f32, f32),
-    is_pointer_in: bool,
-    is_tooltip_open: bool,
+    pub(crate) pointer_position: (f32, f32),
+    pub(crate) is_pointer_in: bool,
+    pub(crate) is_tooltip_open: bool,
     /// _activePoints: (series index, point), in the set's order.
     active_points: Vec<(usize, PointId)>,
     /// AutoToolTipsInfo.ToolTipPlacement.
@@ -286,8 +288,8 @@ pub struct Chart {
     /// ZoomMode (ZoomAndPanMode flags, [`ZOOM_PAN_X`]...).
     pub zoom_mode: u8,
     /// _isPointerDown, _isPanning and _pointerPreviousPanningPosition.
-    pointer_down: bool,
-    panning: bool,
+    pub(crate) pointer_down: bool,
+    pub(crate) panning: bool,
     pan_start: (f32, f32),
     /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
     crosshair_ready: bool,
@@ -295,7 +297,7 @@ pub struct Chart {
     /// and UpdateStarted, and the spec's pointer events; spec/SPEC.md 5b): the engine moves them to the document's
     /// outbox and runs the spec's behaviors after the call that raised them.
     pub events: Vec<Event>,
-    title_height: f32,
+    pub(crate) title_height: f32,
     legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
     pub defaults: Vec<(String, crate::json::Json)>,
@@ -309,6 +311,9 @@ pub struct Chart {
     pub measure_count: i32,
     pub measures: i32,
     pub pending: bool,
+    /// The pending update is a forced one (Update with Throttling = false: a map's RotateTo, and a validated frame
+    /// while its globe still rotates): a host measures it at once, not after the throttle.
+    pub forced: bool,
 }
 
 impl Chart {
@@ -388,10 +393,11 @@ impl Chart {
             measure_count: 0,
             measures: 0,
             pending: false,
+            forced: false,
         }
     }
 
-    fn set_draw_margin(&mut self, m: Padding) {
+    pub(crate) fn set_draw_margin(&mut self, m: Padding) {
         let (w, h) = self.st.control_size;
         self.st.draw_margin_size = (w - m.l - m.r, h - m.t - m.b);
         self.st.draw_margin_location = (m.l, m.t);
@@ -447,6 +453,7 @@ impl Chart {
             ChartKind::Polar(v) => self.measure_polar(v),
             ChartKind::Treemap => self.measure_hierarchy(true),
             ChartKind::Sankey => self.measure_hierarchy(false),
+            ChartKind::Map(v) => self.measure_map(v),
         };
         self.kind = kind;
         drawn
@@ -468,12 +475,48 @@ impl Chart {
 
     /// _isToolTipOpen.
     pub fn tooltip_open(&self) -> bool {
-        self.is_tooltip_open
+        // a map shows its hovered land again in its own measure
+        self.is_tooltip_open && !self.is_map()
+    }
+
+    /// Runs `f` with a map's state out of the chart (nothing for the other kinds).
+    pub(crate) fn with_map(&mut self, f: impl FnOnce(&mut Chart, &mut crate::map::MapView)) {
+        if !self.is_map() {
+            return;
+        }
+        let mut kind = std::mem::take(&mut self.kind);
+        if let ChartKind::Map(v) = &mut kind {
+            f(self, v);
+        }
+        self.kind = kind;
+    }
+
+    /// The hover pipeline runs after a pointer handler: a map's runs on a move without the button down (its
+    /// tooltip throttler), the other charts' after a move or a press.
+    pub fn hovers_after(&self, kind: i32) -> bool {
+        if self.is_map() {
+            kind == 0 && !self.pointer_down && !self.panning
+        } else {
+            kind <= 1
+        }
+    }
+
+    pub fn is_map(&self) -> bool {
+        matches!(self.kind, ChartKind::Map(_))
+    }
+
+    /// A map's state (None for the other kinds).
+    pub fn map_view(&mut self) -> Option<&mut crate::map::MapView> {
+        match &mut self.kind {
+            ChartKind::Map(v) => Some(v),
+            _ => None,
+        }
     }
 
     /// The end of a measure: UpdateStarted (when it drew) and the canvas invalidation.
     pub fn measured(&mut self, drawn: bool) {
-        if drawn {
+        // GeoMapChart.Measure raises no UpdateStarted
+        if drawn && !self.is_map() {
             self.raise("updateStarted", Vec::new()); // InvokeOnUpdateStarted
         }
         self.st.canvas.invalidate();
@@ -576,7 +619,7 @@ impl Chart {
             ts = size.1;
             self.title_height = size.1;
         }
-        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs, None);
         m.t = ts;
         m.b = bs;
         m.l = ls;
@@ -784,7 +827,7 @@ impl Chart {
     }
 
     /// Chart.AddTitleToChart: the title centered at the top, its drawn task added once.
-    fn add_title_to_chart(&mut self) {
+    pub(crate) fn add_title_to_chart(&mut self) {
         let cw = self.st.control_size.0;
         if let Some(t) = self.title.as_mut() {
             let sc = &mut self.st.scene;
@@ -853,7 +896,7 @@ impl Chart {
             ts = size.1;
             self.title_height = size.1;
         }
-        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs, None);
         m.t = ts;
         m.b = bs;
         m.l = ls;
@@ -924,7 +967,7 @@ impl Chart {
             ts = size.1;
             self.title_height = size.1;
         }
-        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs, None);
         m.t = ts;
         m.b = bs;
         m.l = ls;
@@ -1097,7 +1140,7 @@ impl Chart {
                 ts = size.1;
                 self.title_height = size.1;
             }
-            self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+            self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs, None);
             m.t = ts;
             m.b = bs;
             m.l = ls;
@@ -1305,6 +1348,7 @@ impl Chart {
         }
         self.pointer_position = (x, y);
         self.is_pointer_in = true;
+        self.with_map(|c, v| c.map_pointer_move(v, (x, y)));
         if self.pointer_down && !self.panning && self.pan_enabled() {
             let (dx, dy) = (x - self.pan_start.0, y - self.pan_start.1);
             if dx * dx + dy * dy > 25.0 {
@@ -1320,6 +1364,7 @@ impl Chart {
         if matches!(self.kind, ChartKind::Cartesian(_)) && self.zoom_mode & ZOOM_INVERT_PANNING_TRIGGER != 0 {
             return Err("a zooming section (zoomMode invertPanningPointerTrigger) is step 12".into());
         }
+        self.with_map(|c, v| c.map_pointer_down(v, (x, y)));
         self.pointer_down = true;
         self.pan_start = (x, y);
         self.pointer_position = (x, y);
@@ -1356,6 +1401,7 @@ impl Chart {
         if self.panning {
             return Err("panning is step 12".into());
         }
+        self.with_map(|c, v| c.map_pointer_up(v, (_x, _y)));
         Ok(())
     }
 
@@ -1371,6 +1417,8 @@ impl Chart {
 
     /// InvokePointerLeft, after its event: the hovered points leave, the tooltip closes and the crosshairs clear.
     pub fn pointer_left(&mut self) {
+        // GeoMapChart.InvokePointerLeft, after the base's: its own tooltip and hovered land
+        self.with_map(|c, v| c.map_pointer_left(v));
         let _ = self.clean_hovered_points(&[]);
         // CloseTooltip
         self.is_tooltip_open = false;
@@ -1404,6 +1452,9 @@ impl Chart {
     /// IChartView.GetPointsAt (the Automatic strategy): every series' points at a position (not only the visible
     /// series'), as the event payload's "points".
     pub fn points_at(&mut self, x: f32, y: f32) -> crate::json::Json {
+        if let ChartKind::Map(v) = &self.kind {
+            return self.map_points_at(v, (x, y)); // GeoMap.GetPointsAt: the land there
+        }
         let strategy = Self::strategy_of(self.series.iter());
         let now = self.st.scene.time.now_ticks();
         let mut points = Vec::new();
@@ -1451,7 +1502,7 @@ impl Chart {
     }
 
     /// Raises a chart event (its JSON, {"event", "chart", ...payload}, is built when a behavior or the host reads it).
-    fn raise(&mut self, name: &'static str, payload: Vec<(String, crate::json::Json)>) {
+    pub(crate) fn raise(&mut self, name: &'static str, payload: Vec<(String, crate::json::Json)>) {
         self.events.push(Event { name, payload });
     }
 
@@ -1553,6 +1604,13 @@ impl Chart {
             }
             ChartKind::Pie(_) | ChartKind::Treemap | ChartKind::Sankey => {}
             ChartKind::Polar(v) => v.ever_measured.clear(),
+            ChartKind::Map(_) => {
+                let mut kind = std::mem::take(&mut self.kind);
+                if let ChartKind::Map(v) = &mut kind {
+                    self.map_unload(v);
+                }
+                self.kind = kind;
+            }
         }
         self.st.canvas.dispose(&mut self.st.scene);
     }
@@ -1831,8 +1889,17 @@ impl Chart {
     }
 
     /// Chart.DrawLegend: the legend's size goes to the side it is at.
-    fn draw_legend(&mut self, ts: &mut f32, bs: &mut f32, ls: &mut f32, rs: &mut f32) {
-        if self.legend_position == LegendPosition::Hidden {
+    pub(crate) fn draw_legend(
+        &mut self,
+        ts: &mut f32,
+        bs: &mut f32,
+        ls: &mut f32,
+        rs: &mut f32,
+        map: Option<&crate::map::MapView>,
+    ) {
+        // a map's Legend is null unless the spec sets one
+        let no_legend = map.is_some() && self.legend.heat.is_none() && self.legend.template.is_none();
+        if self.legend_position == LegendPosition::Hidden || no_legend {
             self.legend.hide(&mut self.st);
             return;
         }
@@ -1845,6 +1912,10 @@ impl Chart {
             text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
             theme: &self.theme,
             draw_margin_size: self.st.draw_margin_size,
+            heat_source: match map {
+                Some(m) => m.heat_source(),
+                None => crate::heat::heat_source(&self.series),
+            },
         };
         let (size, hidden) = self.legend.measure(&mut self.st.scene, &input);
         self.legend_size = size;
@@ -1882,8 +1953,19 @@ impl Chart {
             return false;
         }
         rec.reset(self.width.ceil() as i32, self.height.ceil() as i32, self.st.scene.gradients > 0);
-        let bg = self.background.unwrap_or(Color::rgb(255, 255, 255));
+        // a map's background is transparent (its view's default), the other charts' white
+        let default = if self.is_map() { Color::rgba(0, 0, 0, 0) } else { Color::rgb(255, 255, 255) };
+        let bg = self.background.unwrap_or(default);
         self.st.canvas.draw_frame(&mut self.st.scene, rec, bg);
+        // GeoMapChart.OnCanvasValidatedForRotation: a validated frame while the globe rotates asks for a forced update
+        if self.st.canvas.valid && self.loaded {
+            if let ChartKind::Map(v) = &self.kind {
+                if v.rotating() {
+                    self.pending = true;
+                    self.forced = true;
+                }
+            }
+        }
         true
     }
 
@@ -1904,6 +1986,7 @@ impl Chart {
             }
             ChartKind::Pie(_) | ChartKind::Treemap | ChartKind::Sankey => {}
             ChartKind::Polar(v) => v.trace(m),
+            ChartKind::Map(v) => v.trace(m),
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {
             s.trace(m);
