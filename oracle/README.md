@@ -58,7 +58,11 @@ Three suites per spec, and a fourth for the specs with `test.steps`, each a fres
 
 Both engines make exactly these calls, in this order (`Oracle/Conformance.cs`, `crates/conformance/src/drive.rs`).
 Every step is synchronous. LiveCharts' update throttle (50 ms of real time, then a measure on a pool thread) is
-pushed out to a day so it never runs, and the driver measures where a live control's throttled update would. The
+pushed out to a day so it never runs, and the driver measures where a live control's throttled update would. A
+map's forced updates (`Update` with `Throttling = false`: `CenterLongitude`, `CenterLatitude`, `RotateTo`, and a
+validated frame while the globe rotates) skip the throttle and measure at once on a pool thread; the oracle gives
+each map an update throttler whose action does nothing (`Internals.DropForcedUpdates`, before the spec is applied),
+so a map measures only where the driver measures it. The
 oracle checks that every measure was one it asked for: a measure from anywhere else would run at an arbitrary clock
 time, and the suite fails instead.
 
@@ -141,6 +145,5 @@ manifest differs from the committed one, and uploads the new manifest and the re
 - The references are produced by the JIT build. The NativeAOT build (`-p:OracleAot=true -r linux-x64`, used for
   the benchmark) gives the same manifest except one suite: `animation/General.DrawOnCanvas` anim, where 11 frames of
   a bounce easing differ in the last bits.
-- `skip.tsv` lists the suites that LiveCharts cannot produce deterministically yet: a tooltip that reads the wall
-  clock, and globes whose rotation measures on a pool thread. They are recorded as skipped and reported as oracle
-  errors, never as passes.
+- `skip.tsv` lists the suites the driver cannot produce deterministically yet (a drag meant for a chart other than
+  the first). They are recorded as skipped and reported as oracle errors, never as passes.

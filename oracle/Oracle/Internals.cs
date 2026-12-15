@@ -80,6 +80,23 @@ internal static class Internals
     [DynamicDependency("_isPanning", typeof(Chart))]
     public static bool IsPanning(Chart chart) => (bool)s_isPanning.GetValue(chart)!;
 
+    /// <summary>
+    /// A map's forced updates (Update with Throttling = false: CenterLongitude, CenterLatitude, ZoomLevel, RotateTo,
+    /// and a validated frame while the globe still rotates) skip the throttle: ActionThrottler.ForceCall measures at
+    /// once on a pool thread, at whatever the controlled clock is then. The map gets an update throttler whose
+    /// action does nothing, so a map measures only when the driver measures it: once after the load, once per
+    /// event, and once after every validated frame while a RotateTo is in flight (what OnCanvasValidatedForRotation
+    /// asks for). The driver measures through the view (SourceGenDrawnView.MeasureNow), not the throttler.
+    /// </summary>
+    [DynamicDependency("_updateThrottler", typeof(Chart))]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the members are kept by DynamicDependency")]
+    public static void DropForcedUpdates(Chart chart)
+    {
+        if (chart is not GeoMapChart) return;
+        typeof(Chart).GetField("_updateThrottler", Any)!
+            .SetValue(chart, new ActionThrottler(() => Task.CompletedTask, TimeSpan.FromDays(1)));
+    }
+
     /// <summary>A globe's RotateTo is still in flight: a live control measures again after every validated frame.</summary>
     [DynamicDependency("_rotation", typeof(GeoMapChart))]
     public static bool RotationInFlight(Chart chart) =>

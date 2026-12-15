@@ -135,7 +135,10 @@ public static class Conformance
         {
             if (view is IChartView chart) chart.UpdaterThrottler = TimeSpan.FromDays(1);
             Internals.PushOutPointerThrottlers(view.CoreEngine);
-        });
+        },
+        // a map forces its updates (center, rotateTo, a validated frame while the globe rotates): they skip the
+        // throttle and measure at once on a pool thread; with them dropped, the driver measures where they would
+        view => Internals.DropForcedUpdates(view.CoreEngine));
     }
 
     private static readonly Dictionary<ChartHost, int> s_measures = [];
