@@ -304,8 +304,12 @@ impl Engine {
             4 => Err("the wheel (zooming) is step 12".to_string()),
             _ => return Err(Error::other(format!("unknown pointer kind {kind}"))),
         };
-        // the handler's own events first (DataPointerDown, a leave's HoveredPointsChanged)
+        // the handler's own events first (DataPointerDown, a leave's HoveredPointsChanged, which LiveCharts raises
+        // before the points leave and the tooltip closes)
         let mut d = self.dispatch_chart(h);
+        if kind == 3 {
+            self.chart(h)?.pointer_left();
+        }
         if r.is_ok() && kind <= 1 {
             // the pipeline the handler asked its tooltip throttler for
             d = d.and(self.run_hover(h));

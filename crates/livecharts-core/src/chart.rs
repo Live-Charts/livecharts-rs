@@ -1277,14 +1277,18 @@ impl Chart {
         Ok(())
     }
 
-    /// InvokePointerLeft: the hovered points leave (HoveredPointsChanged with them as the previous ones), the tooltip
-    /// closes and the crosshairs clear.
+    /// InvokePointerLeft, up to its event: HoveredPointsChanged with the hovered points as the previous ones (raised
+    /// even when there are none). The engine runs its behaviors, then [`Chart::pointer_left`].
     pub fn pointer_leave(&mut self) {
         let previous = self.points_json(&self.active_points.clone());
         self.raise(
             "hoveredPointsChanged",
             vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
         );
+    }
+
+    /// InvokePointerLeft, after its event: the hovered points leave, the tooltip closes and the crosshairs clear.
+    pub fn pointer_left(&mut self) {
         let _ = self.clean_hovered_points(&[]);
         // CloseTooltip
         self.is_tooltip_open = false;
