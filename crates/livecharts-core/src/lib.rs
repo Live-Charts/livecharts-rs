@@ -274,6 +274,54 @@ mod tests {
 
     /// A host function as an axis labeler ("@name", SPEC.md 4a tier 3): the load fails until the host registers it,
     /// then the engine calls it per label with the label's value and draws the text it returns.
+    /// The kinds of step 7, a heat legend and error bars under GC stress: their paints and visuals stay alive while
+    /// drawn, and hovering and removing the series draw the same frames with and without collections.
+    #[test]
+    fn financial_box_heat_and_error_series_survive_collections() {
+        let specs = [
+            r#"{"id": "chart", "series": [{"type": "candlesticks", "id": "s", "values": [
+                {"date": "2021-01-01", "high": 5, "open": 4, "close": 2, "low": 1},
+                {"date": "2021-01-02", "high": 6, "open": 2, "close": 5, "low": 1}]}],
+                "xAxes": [{"type": "dateTimeAxis", "interval": "1.00:00:00", "dateFormatter": "{value:MMM dd}"}]}"#,
+            r#"{"id": "chart", "series": [{"type": "box", "id": "s", "values": [
+                {"max": 9, "thirdQuartile": 7, "firstQuartile": 3, "min": 1, "median": 5}]}]}"#,
+            r#"{"id": "chart", "legendPosition": "right", "legend": {"type": "heatLegend"}, "series": [{"type": "heat", "id": "s",
+                "values": [[0, 0, 1], [0, 1, 5], [1, 0, 9], [1, 1, 3]]}]}"#,
+            r#"{"id": "chart", "series": [{"type": "line", "id": "s", "modelType": "errorValue", "showError": true, "values": [
+                {"y": 3, "yError": 1}, {"y": 5, "yErrorI": 2, "yErrorJ": 1}]},
+                {"type": "scatter", "modelType": "errorPoint", "showError": true, "values": [
+                {"x": 1, "y": 2, "xError": 0.5, "yError": 1}]}]}"#,
+        ];
+        for spec in specs {
+            let run = |stress: bool| {
+                api::reset().unwrap();
+                api::set_gc_stress(stress).unwrap();
+                api::set_clock(0.0).unwrap();
+                let doc = api::load(spec, true).unwrap();
+                let h = api::charts(doc).unwrap()[0];
+                api::resize(h, 600.0, 400.0).unwrap();
+                let mut frames = Vec::new();
+                api::measure(h).unwrap();
+                frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                api::pointer(h, 0, 300.0, 200.0, 0.0).unwrap();
+                for t in [100.0, 2000.0] {
+                    api::set_clock(t).unwrap();
+                    frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                }
+                api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "s"}"#).unwrap();
+                api::measure(h).unwrap();
+                for t in [2100.0, 4000.0] {
+                    api::set_clock(t).unwrap();
+                    frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                }
+                api::set_gc_stress(false).unwrap();
+                api::reset().unwrap();
+                frames
+            };
+            assert_eq!(run(false), run(true), "{spec}");
+        }
+    }
+
     #[test]
     fn host_function_labeler() {
         let spec = r#"{"series": [{"type": "line", "values": [1, 2, 3]}],
