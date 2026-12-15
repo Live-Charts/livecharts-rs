@@ -6,6 +6,12 @@
 // The update throttler lives here (LiveCharts' ActionThrottler, 50 ms of real time): after a load, a resize or an
 // apply, each chart the engine marks pending gets one timer; when it fires the engine measures (lvc_run_update).
 //
+// The world map (the map a spec's map chart shows when it names none) is not in the wasm: it is a file next to it,
+// world.geojson, which the glue fetches in the background once the engine is ready and registers as "world"
+// (lvc_file). A map spec loaded before it arrives fails with "the world map is not registered": a page that shows
+// a map right away awaits Module.lvcWorldMap() first (it resolves once the map is registered). Set
+// Module.lvcWorldMapUrl to another URL, or to null to not fetch it (a page without world maps).
+//
 // A panic in the engine traps the instance (wasm cannot unwind; spec/CAPI.md). Every export is called through
 // `guard`: a WebAssembly.RuntimeError becomes the export's error status, with the message the engine's panic hook
 // recorded (lvc_panic_text) as lvc_text, and the instance is dead: every later call returns the same error
@@ -138,6 +144,27 @@
         ? (...args) => { const r = fn(...args); schedule(); return r; }
         : fn;
     }
+    // the world map: fetched once, in the background, and registered as "world"
+    let world = null;
+    M.lvcWorldMap = () => world ??= (async () => {
+      const r = await fetch(M.lvcWorldMapUrl ?? M.locateFile('world.geojson'));
+      if (!r.ok) throw new Error('world.geojson: HTTP ' + r.status);
+      const text = await r.text();
+      const alloc = s => {
+        const p = M._lvc_alloc(s.length * 2);
+        const h = heap().u16;
+        for (let i = 0; i < s.length; i++) h[(p >> 1) + i] = s.charCodeAt(i);
+        return p;
+      };
+      const name = 'world';
+      const [pn, pt] = [alloc(name), alloc(text)];
+      const status = M._lvc_file(pn, name.length, pt, text.length);
+      M._lvc_free(pn);
+      M._lvc_free(pt);
+      if (status !== 0) throw new Error('world.geojson: ' + str(M._lvc_text(), M._lvc_text_length()));
+    })();
+    if (M.lvcWorldMapUrl !== null)
+      M.lvcWorldMap().catch(e => M.printErr?.('lvc-rust-glue: ' + (e?.message ?? e)));
     Object.defineProperty(M, 'HEAPU16', { get: () => heap().u16 });
     Object.defineProperty(M, 'HEAPF32', { get: () => heap().f32 });
     Object.defineProperty(M, 'HEAP32', { get: () => heap().i32 });

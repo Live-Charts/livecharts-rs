@@ -33,6 +33,8 @@ pub enum Target {
     Series(usize),
     XAxis(usize),
     YAxis(usize),
+    /// A map's heat land series.
+    MapSeries(usize),
 }
 
 fn num(v: &Json, what: &str) -> R<f64> {
@@ -1978,11 +1980,13 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
     let (host, fx) = (&e.host, &e.functions);
     let chart_type = v.get("chart").and_then(|t| t.as_str());
     let (is_pie, is_polar) = match chart_type {
-        None | Some("cartesian") | Some("treemap") | Some("sankey") => (false, false),
+        None | Some("cartesian") | Some("treemap") | Some("sankey") | Some("map") => (false, false),
         Some("pie") => (true, false),
         Some("polar") => (false, true),
         Some(t) => {
-            return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie, polar, treemap, sankey)"))
+            return Err(format!(
+                "chart type '{t}' is not in the Rust slice (cartesian, pie, polar, treemap, sankey, map)"
+            ))
         }
     };
     let is_cartesian = !is_pie && !is_polar && matches!(chart_type, None | Some("cartesian"));
@@ -2000,6 +2004,13 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
         _ => {}
     }
     c.st.scene.set_time(e.time);
+    if chart_type == Some("map") {
+        let map = active_map(v, e)?;
+        c.kind = crate::chart::ChartKind::Map(Box::new(crate::map::MapView::new(map, &mut c.st.scene)));
+        // GeoMap's TooltipTextSize
+        c.tooltip_text_size = 14.0;
+        map_chart_from(&mut c, v, fx)?;
+    }
     if let Some(d) = v.get("defaults") {
         c.defaults = obj(d)?.clone();
         if let Some((k, _)) = c.defaults.iter().find(|(k, _)| !DEFAULT_KEYS.contains(&k.as_str())) {
@@ -2067,6 +2078,8 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 }
                 c.legend.template = Some(t);
             }
+            k if chart_type == Some("map") && MAP_KEYS.contains(&k) => {}
+            "series" if chart_type == Some("map") => {}
             "sections" | "drawMarginFrame" | "xAxes" | "yAxes" if !is_cartesian => {
                 return Err(format!("'{k}' is not a {} chart property", chart_type.unwrap_or("cartesian")))
             }
@@ -2140,6 +2153,7 @@ fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
         crate::chart::ChartKind::Treemap => SeriesKind::Treemap,
         crate::chart::ChartKind::Sankey => SeriesKind::Sankey,
         crate::chart::ChartKind::Cartesian(_) => SeriesKind::Line,
+        crate::chart::ChartKind::Map(_) => return Err("a map's series must be \"heatLand\" series".into()),
     };
     let series = match s.kind {
         SeriesKind::Pie | SeriesKind::PolarLine | SeriesKind::Treemap | SeriesKind::Sankey => s.kind,
@@ -2287,6 +2301,13 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
                 doc.ids.push((id.clone(), h, Target::Series(si)));
             }
         }
+        if let crate::chart::ChartKind::Map(v) = &c.kind {
+            for (si, s) in v.series.iter().enumerate() {
+                if let Some(id) = &s.spec_id {
+                    doc.ids.push((id.clone(), h, Target::MapSeries(si)));
+                }
+            }
+        }
         let axes = match &c.kind {
             crate::chart::ChartKind::Cartesian(v) => (&v.x_axes[..], &v.y_axes[..]),
             _ => (&[][..], &[][..]),
@@ -2313,10 +2334,17 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
 fn reindex(e: &mut Engine, d: usize, h: usize) {
     let c = e.charts.get(h).unwrap();
     let doc = e.documents.get_mut(d).unwrap();
-    doc.ids.retain(|(_, ch, t)| !(*ch == h && matches!(t, Target::Series(_))));
+    doc.ids.retain(|(_, ch, t)| !(*ch == h && matches!(t, Target::Series(_) | Target::MapSeries(_))));
     for (si, s) in c.series.iter().enumerate() {
         if let Some(id) = &s.spec_id {
             doc.ids.push((id.clone(), h, Target::Series(si)));
+        }
+    }
+    if let crate::chart::ChartKind::Map(v) = &c.kind {
+        for (si, s) in v.series.iter().enumerate() {
+            if let Some(id) = &s.spec_id {
+                doc.ids.push((id.clone(), h, Target::MapSeries(si)));
+            }
         }
     }
 }
@@ -2336,6 +2364,16 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
         .find(|(id, _, _)| id == target)
         .map(|(_, h, t)| (*h, *t))
         .ok_or_else(|| format!("no object with id '{target}'"))?;
+    if e.charts.get(h).is_some_and(|c| c.is_map()) {
+        let r = apply_map(e, h, t, name, op)?;
+        if name == "set" && op.get("path").and_then(|x| x.as_str()) == Some("series") {
+            reindex(e, d, h);
+        }
+        return match r {
+            Some(r) => Ok(r),
+            None => Err(format!("operation '{name}' on '{target}' (a map) is not in the Rust port yet")),
+        };
+    }
     let si = match t {
         Target::Series(i) => Some(i),
         _ => None,
@@ -2690,5 +2728,260 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             Ok(Json::Null)
         }
         _ => Err(format!("operation '{name}' on '{target}' is not in the Rust slice")),
+    }
+}
+
+// ---- maps (GeoMap, oracle Ext.Maps.cs) ----
+
+/// The map a "map" chart shows: its "activeMap" ({"type": "geoJson", "source": name} names a map the host
+/// registered, "data" holds the GeoJSON itself), else the world map the host registered.
+fn active_map(v: &Json, e: &Engine) -> R<std::rc::Rc<crate::geo::GeoMap>> {
+    let Some(m) = v.get("activeMap") else {
+        return e.map(crate::map::WORLD_MAP).ok_or_else(|| {
+            "the world map is not registered (the host registers it as \"world\": lvc_register_map)".to_string()
+        });
+    };
+    if m.get("type").and_then(|t| t.as_str()) != Some("geoJson") {
+        return Err("'activeMap' must be a \"geoJson\"".into());
+    }
+    for (k, _) in obj(m)? {
+        if !matches!(k.as_str(), "type" | "id" | "$comment" | "source" | "data") {
+            return Err(format!("geoJson: unknown key '{k}'"));
+        }
+    }
+    if let Some(data) = m.get("data") {
+        return crate::geo::GeoMap::from_json(data).map(std::rc::Rc::new);
+    }
+    let source = m.get("source").and_then(|s| s.as_str()).ok_or("a geoJson needs \"source\" or \"data\"")?;
+    e.map(source).ok_or_else(|| format!("the map '{source}' is not registered (lvc_register_map)"))
+}
+
+/// A "map" chart's own keys (GeoMap's properties); the others are the chart properties every kind has.
+fn map_chart_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<()> {
+    let crate::chart::ChartKind::Map(view) = &mut c.kind else { unreachable!() };
+    let sc = &mut c.st.scene;
+    let now = sc.time.elapsed;
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "mapProjection" => {
+                view.projection = x
+                    .as_str()
+                    .and_then(crate::geo::Projection::parse)
+                    .ok_or("'mapProjection' must be default, mercator or orthographic")?
+            }
+            "minLatitude" => view.bounds[0] = num(x, k)?,
+            "maxLatitude" => view.bounds[1] = num(x, k)?,
+            "minLongitude" => view.bounds[2] = num(x, k)?,
+            "maxLongitude" => view.bounds[3] = num(x, k)?,
+            "stroke" => view.stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?,
+            "fill" => view.fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
+            "center" => {
+                let a = x.as_arr().filter(|a| a.len() == 2).ok_or("'center' must be [longitude, latitude]")?;
+                view.set_center(num(&a[0], "longitude")?, num(&a[1], "latitude")?, now);
+            }
+            "series" => {
+                for s in x.as_arr().ok_or("'series' must be an array")? {
+                    view.series.push(heat_land_from(s)?);
+                }
+            }
+            "visualElements" => {
+                for g in x.as_arr().ok_or("'visualElements' must be an array")? {
+                    let gv = geo_visual_from(sc, g, &c.theme, fx)?;
+                    view.visuals.push(gv);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The keys [`map_chart_from`] reads.
+const MAP_KEYS: [&str; 10] = [
+    "mapProjection",
+    "minLatitude",
+    "maxLatitude",
+    "minLongitude",
+    "maxLongitude",
+    "stroke",
+    "fill",
+    "center",
+    "visualElements",
+    "activeMap",
+];
+
+/// {"type": "heatLand", "lands": [{"name", "value"}], ...}: a HeatLandSeries.
+fn heat_land_from(v: &Json) -> R<crate::map::HeatLandSeries> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("heatLand") {
+        return Err("a map's series must be \"heatLand\" series".into());
+    }
+    let mut s = crate::map::HeatLandSeries::new();
+    for (k, x) in obj(v)? {
+        heat_land_prop(&mut s, k, x)?;
+    }
+    Ok(s)
+}
+
+fn heat_land_prop(s: &mut crate::map::HeatLandSeries, k: &str, x: &Json) -> R<()> {
+    match k {
+        "type" | "$comment" => {}
+        "id" => s.spec_id = Some(x.as_str().ok_or("'id' must be a string")?.to_string()),
+        "name" => s.name = opt_text(x, k)?.unwrap_or_default(),
+        "lands" => s.lands = heat_lands(x)?,
+        "heatMap" => {
+            let a = x.as_arr().ok_or("'heatMap' must be an array of colors")?;
+            s.heat_map = a
+                .iter()
+                .map(|c| parse_color(c.as_str().ok_or("a heat map color must be a string")?))
+                .collect::<R<_>>()?;
+        }
+        "colorStops" => {
+            s.color_stops = match x {
+                Json::Null => None,
+                _ => Some(
+                    x.as_arr().ok_or("'colorStops' must be an array")?.iter().map(|n| num(n, k)).collect::<R<_>>()?,
+                ),
+            }
+        }
+        "minValue" => s.min_value = opt_num(Some(x), k)?,
+        "maxValue" => s.max_value = opt_num(Some(x), k)?,
+        "isVisible" => s.is_visible = boolean(x, k)?,
+        "isVisibleAtLegend" => s.is_visible_at_legend = boolean(x, k)?,
+        _ => return Err(format!("heatLand property '{k}' is not in the Rust port yet")),
+    }
+    // CoreHeatLandSeries.Measure throws on stops that do not match the heat map: the spec fails here instead
+    crate::heat::build_color_stops(&s.heat_map, s.color_stops.as_deref())?;
+    Ok(())
+}
+
+/// The lands of a heat land series: [{"name": shortName, "value": weight}].
+fn heat_lands(v: &Json) -> R<Vec<crate::map::HeatLand>> {
+    let a = v.as_arr().ok_or("'lands' must be an array")?;
+    let mut lands = Vec::with_capacity(a.len());
+    for l in a {
+        let mut land = crate::map::HeatLand { name: String::new(), value: 0.0 };
+        for (k, x) in obj(l)? {
+            match k.as_str() {
+                "name" => land.name = x.as_str().ok_or("a land's 'name' must be a string")?.to_string(),
+                "value" => land.value = num(x, "value")?,
+                _ => return Err(format!("land property '{k}' is not in the Rust port yet")),
+            }
+        }
+        lands.push(land);
+    }
+    Ok(lands)
+}
+
+/// {"type": "geoVisual", "longitude", "latitude", "visual": {"type": "visual", "element", "zIndex"}}.
+fn geo_visual_from(
+    sc: &mut Scene,
+    v: &Json,
+    theme: &crate::elements::ThemePaints,
+    fx: &crate::functions::Functions,
+) -> R<crate::map::GeoVisual> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("geoVisual") {
+        return Err("a map's visual elements must be \"geoVisual\" elements".into());
+    }
+    let visual = v.get("visual").ok_or("a geoVisual needs a \"visual\"")?;
+    if visual.get("type").and_then(|t| t.as_str()) != Some("visual") {
+        return Err("a geoVisual's visual must be a \"visual\"".into());
+    }
+    let template = crate::elements::ElementTemplate::parse(
+        visual.get("element").ok_or("a visual needs an \"element\"")?,
+        &[],
+        fx,
+    )?;
+    let env = crate::elements::Env { names: None, series: None, point: None, theme, now: sc.time.now_ticks() };
+    let element = template.build(sc, &env)?;
+    let mut g = crate::map::GeoVisual::new(0.0, 0.0, element);
+    for (k, x) in obj(visual)? {
+        match k.as_str() {
+            "type" | "$comment" | "element" => {}
+            "zIndex" => g.zindex = num(x, k)? as i32,
+            _ => return Err(format!("visual property '{k}' is not in the Rust port yet")),
+        }
+    }
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "type" | "$comment" | "visual" => {}
+            "longitude" => g.longitude = num(x, k)?,
+            "latitude" => g.latitude = num(x, k)?,
+            _ => return Err(format!("geoVisual property '{k}' is not in the Rust port yet")),
+        }
+    }
+    Ok(g)
+}
+
+/// An operation on a map chart or one of its series (Runtime.ApplyOne on a GeoMap): "set" of a series' property
+/// (the lands), of the chart's series or visual elements or properties, and the rotateTo command.
+fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Option<Json>> {
+    let now = e.time.elapsed;
+    let fx = &e.functions;
+    let chart = e.charts.get_mut(h).ok_or("the chart was removed")?;
+    let path = op.get("path").and_then(|x| x.as_str());
+    let crate::chart::ChartKind::Map(view) = &mut chart.kind else { return Ok(None) };
+    match (name, t) {
+        ("set", Target::MapSeries(si)) => {
+            let path = path.ok_or("'path' is required")?;
+            let v = op.get("value").ok_or("'value' is required")?;
+            // HeatLandSeries' setters (Lands -> the chart updates)
+            let key = match path {
+                "lands" | "Lands" => "lands",
+                p => p,
+            };
+            heat_land_prop(&mut view.series[si], key, v)?;
+            chart.pending = true;
+            Ok(Some(Json::Null))
+        }
+        ("set", Target::Chart) if path == Some("series") => {
+            let mut new = Vec::new();
+            for v in op.get("value").and_then(|x| x.as_arr()).ok_or("'series' must be an array")? {
+                new.push(heat_land_from(v)?);
+            }
+            let old = std::mem::replace(&mut view.series, new);
+            view.removed_series.extend(old);
+            chart.pending = true;
+            Ok(Some(Json::Null))
+        }
+        ("set", Target::Chart) if path == Some("visualElements") => {
+            let mut new = Vec::new();
+            for g in op.get("value").and_then(|x| x.as_arr()).ok_or("'visualElements' must be an array")? {
+                new.push(geo_visual_from(&mut chart.st.scene, g, &chart.theme, fx)?);
+            }
+            let crate::chart::ChartKind::Map(view) = &mut chart.kind else { unreachable!() };
+            let old = std::mem::replace(&mut view.visuals, new);
+            view.removed_visuals.extend(old);
+            chart.pending = true;
+            Ok(Some(Json::Null))
+        }
+        ("set", Target::Chart) => {
+            let path = path.ok_or("'path' is required")?;
+            let v = op.get("value").ok_or("'value' is required")?;
+            match path {
+                "series" | "visualElements" => unreachable!(),
+                "activeMap" => return Err("'set activeMap' is not in the Rust port yet".into()),
+                p if MAP_KEYS.contains(&p) => map_chart_from(chart, &Json::Obj(vec![(p.to_string(), v.clone())]), fx)?,
+                p => chart_prop(chart, p, v)?,
+            }
+            chart.pending = true;
+            Ok(Some(Json::Null))
+        }
+        ("command", Target::Chart) => {
+            let cmd = op.get("name").and_then(|x| x.as_str()).ok_or("'name' is required")?;
+            if cmd != "rotateTo" {
+                return Ok(None);
+            }
+            let args = op.get("args");
+            let arg = |k: &str| -> R<Option<f64>> { args.and_then(|a| a.get(k)).map(|x| num(x, k)).transpose() };
+            let lon = arg("longitude")?.ok_or("rotateTo needs 'longitude'")?;
+            let lat = arg("latitude")?.ok_or("rotateTo needs 'latitude'")?;
+            let duration = arg("durationMs")?.unwrap_or(800.0) as i32;
+            view.rotate_to(lon, lat, duration, now);
+            // Update(Throttling = false): a forced update
+            chart.pending = true;
+            chart.forced = true;
+            Ok(Some(Json::Null))
+        }
+        _ => Ok(None),
     }
 }

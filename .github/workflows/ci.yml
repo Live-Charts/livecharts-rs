@@ -149,6 +149,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: The world map (the pinned LiveCharts' built-in GeoJSON, which the runner registers for the map specs)
+        run: |
+          pin=$(git rev-parse HEAD:external/LiveCharts2)
+          mkdir -p external/LiveCharts2/src/LiveChartsCore/Geo
+          curl -fsSL --retry 3 -o external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson \
+            "https://raw.githubusercontent.com/Live-Charts/LiveCharts2/$pin/src/LiveChartsCore/Geo/world.geojson"
+
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
 

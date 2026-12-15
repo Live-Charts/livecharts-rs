@@ -338,6 +338,39 @@ Nothing was deferred.
 heat lands, markers on maps, globe rotation (`rotateTo`, one measure per validated frame).
 Specs (11): `samples/Maps.World`, `samples/Maps.CustomMap`, `samples/Maps.MarkersOnMap`, `samples/Maps.OrthographicWorld`, `samples/Maps.RotatingOrthographic`, `animation/Maps.World`, `animation/Maps.OrthographicWorld`, `animation/Maps.RotatingOrthographic`, `samples/Test.ChangeSeriesInstance`, `samples/Test.Dispose`, `animation/Test.ChangeSeriesInstance` (from step 8: a map is one of their charts).
 
+Done: first the oracle. A map forces its updates (`Update` with `Throttling = false`: `CenterLongitude`,
+`CenterLatitude`, `RotateTo`, and every validated frame while the globe rotates), which skip the throttle and measure
+at once on a pool thread, at whatever the controlled clock is then: the seven globe suites were skipped as
+non-deterministic. The driver now gives a map an update throttler that does nothing (`Internals.DropForcedUpdates`)
+and measures where the forced update would, after every frame that leaves the canvas valid while a `RotateTo` is in
+flight. The references only gained suites (the seven, 135 frames, and four text shapes of the hovered globe's tooltip); no
+existing reference changed. Then the engine:
+`GeoMapChart.Measure` (a new chart kind, `ChartKind::Map`), `MapLayer.AddFile` (GeoJSON: the Polygon and MultiPolygon
+features, the names lowercased, a repeated short name suffixed with the feature's index, the rings sorted by the
+hypotenuse of their bounds; the coordinates parse to the doubles `JsonElement.GetDouble` gives), `Maps.BuildProjector`
+with the control-coordinates, Mercator and orthographic projectors, `MapFactory.GenerateLands` (a `LandAreaGeometry`
+per contour, a new geometry kind `Kind::Land` drawn from a per-frame cached path; the globe's disc; the orthographic
+clipping to the horizon with its bisected horizon points and 3° arcs), `CoreHeatLandSeries` (a new solid paint per
+colored land per measure, `ClearHeat`, the departed series deleted before the others measure), the heat legend of a
+map (`EnumerateHeatLegendSources`), `GeoVisualElement` with a visual's drawn element (`translateTransform` joined the
+element templates), the land hover (`FindLandAt` with the recording shim's winding hit test, `hoveredPointsChanged`
+with the land, `SKDefaultGeoTooltip` with `TextInfo.ToTitleCase`, its placement flip and clamps), the globe's
+rotation (`RotationTracker`, `RotateTo` with the shortest longitude and `QuadraticInOut`, the `center` key) and a
+translucent background (`OnBeginDraw`'s SrcIn rectangle; a map's background is transparent). The maps come from the
+host: `Engine::register_map` (the wasm `lvc_file`, the C API's `lvc_register_resource`) parses a GeoJSON file once
+into an immutable `GeoMap` that every chart showing it shares (`Rc`, ARCHITECTURE.md). The world map is not in the
+wasm: it ships next to it as `world.geojson`, which the glue fetches in the background and registers as `world`
+(embedding it would add 40.7 KB brotli to every page; the measurements are in the pull request). A forced update is
+state (`Engine::forced`): the wasm exports measure it before `lvc_apply` or `lvc_frame` returns, the runner after the
+frame. All 11 specs pass every suite they have, with and without GC stress: 33 suites, 816 frames. The leak test
+runs them and one more long-lived chart (`stream/map`: a globe's lands set, its markers replaced, a rotation run to
+its end, the pointer over the lands); every case returns to its baseline. The ownership counts gained the shared map
+(52 -> 60 `Rc`, the rest unchanged); a chart is 2072 -> 2080 bytes (the forced flag), a series, a geometry and a
+point did not change. Ported without a spec that covers them: a click on a land (`dataPointerDown` with the land),
+the pointer leaving a map, `GetPointsAt` on a map, `stroke`, `fill` and the default projection; not ported, each a
+load error that says so: zoom and pan (`interactionMode`, step 12), `set activeMap` at run time, and plain visual
+elements on a map (step 11). Nothing was deferred.
+
 ### 11. Visual elements, drawn and custom geometries, SVG paths
 
 Visual elements (`visualElements`: drawn geometries, labels, needles, angular ticks), drawing on the canvas

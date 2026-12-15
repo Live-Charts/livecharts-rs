@@ -44,6 +44,8 @@ pub mod verb {
     /// ArcTo(r, xAxisRotate, largeArc, sweep, xy): rx ry rotate large direction x y.
     pub const ARC_TO_SVG: f32 = 9.0;
     pub const CLOSE: f32 = 6.0;
+    /// AddCircle: cx cy r direction.
+    pub const ADD_CIRCLE: f32 = 10.0;
     pub const SVG: f32 = 14.0;
 }
 
@@ -374,6 +376,38 @@ impl Recorder {
 
     pub fn clear(&mut self, c: Color) {
         self.add(&[op::CLEAR, c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+    }
+
+    /// SkiaSharpDrawingContext.OnBeginDraw: an opaque background clears the canvas; any other is drawn over the
+    /// device clip with a fill paint of its color and the ClearBlendMode (SrcIn), not antialiased.
+    pub fn background(&mut self, c: Color) {
+        if c.a == 255 {
+            self.clear(c);
+            return;
+        }
+        self.add(&[
+            op::PAINT,
+            0.0, // fill
+            c.r as f32,
+            c.g as f32,
+            c.b as f32,
+            c.a as f32,
+            0.0, // stroke width
+            0.0, // cap
+            0.0, // join
+            4.0, // miter
+            0.0, // antialias
+            5.0, // SKBlendMode.SrcIn
+            -1.0,
+            -1.0,
+            -1.0,
+            -1.0,
+            0.0, // dither
+        ]);
+        // a paint state the recorder never writes again (its blend mode): the next paint is always written
+        self.last_paint = None;
+        let d = self.device;
+        self.add(&[op::DRAW_RECT, d[0] as f32, d[1] as f32, d[2] as f32, d[3] as f32]);
     }
 
     // ---------------------------------------------------------------- paint and resources

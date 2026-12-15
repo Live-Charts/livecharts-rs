@@ -112,6 +112,9 @@ pub struct Engine {
     pub time: motion::Time,
     /// The events [`Engine::dispatch`] took from the charts (reused, so a call that raised nothing allocates nothing).
     raised: Vec<(Option<usize>, Event)>,
+    /// The maps the host registered by name ([`Engine::register_map`]): parsed once, immutable, shared by every map
+    /// chart that shows one (`Rc`, ARCHITECTURE.md).
+    pub maps: Vec<(String, std::rc::Rc<crate::geo::GeoMap>)>,
 }
 
 impl Default for Engine {
@@ -126,6 +129,7 @@ impl Default for Engine {
             clock: motion::Clock::default(),
             time: motion::Time::default(),
             raised: Vec::new(),
+            maps: Vec::new(),
         }
     }
 }
@@ -211,11 +215,36 @@ impl Engine {
         Ok(())
     }
 
+    /// Registers a GeoJSON map under a name (a spec's {"activeMap": {"type": "geoJson", "source": name}}; "world"
+    /// is the map a map chart shows by default). Maps loaded from now on use it; a name registered again is
+    /// replaced (the charts that show the old map keep it).
+    pub fn register_map(&mut self, name: &str, geojson: &str) -> Result<(), Error> {
+        let map = std::rc::Rc::new(crate::geo::GeoMap::parse(geojson).map_err(Error::other)?);
+        match self.maps.iter_mut().find(|(n, _)| n == name) {
+            Some((_, m)) => *m = map,
+            None => self.maps.push((name.to_string(), map)),
+        }
+        Ok(())
+    }
+
+    /// A registered map.
+    pub fn map(&self, name: &str) -> Option<std::rc::Rc<crate::geo::GeoMap>> {
+        self.maps.iter().find(|(n, _)| n == name).map(|(_, m)| m.clone())
+    }
+
+    /// Whether the pending update is a forced one (Update with Throttling = false): a host measures it at once
+    /// instead of after its throttle. A map's RotateTo asks for one, and so does every frame that leaves its canvas
+    /// valid while the globe still rotates (one measure per validated frame).
+    pub fn forced(&mut self, h: usize) -> Result<bool, Error> {
+        self.chart(h).map(|c| c.pending && c.forced)
+    }
+
     /// Measures the chart now (what the update throttler runs after its delay). Clears the pending update.
     pub fn measure(&mut self, h: usize) -> Result<(), Error> {
         self.enter();
         let c = self.chart(h)?;
         c.pending = false;
+        c.forced = false;
         let drawn = c.measure();
         let mut r = Ok(());
         if drawn && c.tooltip_open() {
@@ -230,6 +259,13 @@ impl Engine {
     /// The hover pipeline (Chart.DrawToolTip, as the tooltip throttler runs it), with the behaviors of the
     /// HoveredPointsChanged it raises run in the middle, where LiveCharts raises it: before the tooltip shows.
     fn run_hover(&mut self, h: usize) -> Result<(), Error> {
+        if self.chart(h)?.is_map() {
+            // GeoMapChart.TooltipThrottlerUnlocked: the land under the pointer
+            let Some(hover) = self.chart(h)?.map_hover_enter() else { return Ok(()) };
+            let r = self.dispatch_chart(h);
+            self.chart(h)?.map_hover_show(hover);
+            return r;
+        }
         let Some(hover) = self.chart(h)?.hover_enter() else { return Ok(()) };
         let r = self.dispatch_chart(h);
         let c = self.chart(h)?;
@@ -305,6 +341,8 @@ impl Engine {
                 c.pointer_leave();
                 Ok(())
             }
+            // a map zooms only with its InteractionMode (None by default, and not in the spec slice)
+            4 if c.is_map() => Ok(()),
             4 => Err("the wheel (zooming) is step 12".to_string()),
             _ => return Err(Error::other(format!("unknown pointer kind {kind}"))),
         };
@@ -314,7 +352,7 @@ impl Engine {
         if kind == 3 {
             self.chart(h)?.pointer_left();
         }
-        if r.is_ok() && kind <= 1 {
+        if r.is_ok() && self.chart(h)?.hovers_after(kind) {
             // the pipeline the handler asked its tooltip throttler for
             d = d.and(self.run_hover(h));
         }
@@ -552,12 +590,12 @@ impl Engine {
         self.charts.clear();
     }
 
-    /// Drops every document and chart (and with them their text caches); keeps the host, the host functions and the
-    /// stress switch. The conformance runner calls it between specs.
+    /// Drops every document and chart (and with them their text caches); keeps the host, the host functions, the
+    /// registered maps and the stress switch. The conformance runner calls it between specs.
     pub fn reset(&mut self) {
         let (gc_stress, host, functions) = (self.gc_stress, self.host.clone(), std::mem::take(&mut self.functions));
-        let clock = self.clock;
-        *self = Engine { gc_stress, host, functions, clock, ..Engine::default() };
+        let (clock, maps) = (self.clock, std::mem::take(&mut self.maps));
+        *self = Engine { gc_stress, host, functions, clock, maps, ..Engine::default() };
     }
 }
 

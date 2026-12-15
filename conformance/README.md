@@ -9,7 +9,13 @@ The runner drives each suite the way the oracle does: the hover suites move the 
 (`api::pointer_event`, the oracle's `Runtime.Pointer`), which run the spec's behaviors; the steps suites forward
 pointer input through the chart's own handlers (`api::pointer`: crosshairs, `DataPointerDown`, then the pointer
 events), apply the step's operations (an operation the oracle logged as failed may fail here too), reattach the charts
-(`api::detach`, `api::attach`) and drain the events (`api::events`), as a host would.
+(`api::detach`, `api::attach`) and drain the events (`api::events`), as a host would. A map that asks for a forced
+update (a globe's `rotateTo`: one measure per validated frame) is measured right after the frame, at the frame's
+time (`api::forced`), where the oracle's driver measures it.
+
+The maps come from files, as LiveCharts reads them: the runner registers LiveCharts' built-in world map
+(`external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson`, or `--world <file>`) as `world`, and every
+`corpus/*/assets/*.geojson` as `assets/<file>`, the path a spec's `activeMap` source names (`api::register_map`).
 
 ```sh
 # the references: build the oracle and run it (or download the "references" artifact of a CI run)
@@ -94,6 +100,7 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/instances` | the chart's series collection is replaced by new instances every step (a column and a line, then a scatter and a step line: the old ones leave, the ids restart), the pointer over them |
 | `stream/reattach` | the chart is detached (its canvas disposed), its data changed while detached, attached again and measured, the pointer over it |
 | `stream/treemap` | a treemap lives on: its last node replaced by a leaf or a parent, a node's value updated, another turned from a parent into a leaf and back (its label and point come and go), a second treemap series added and removed, the pointer over the tiles |
+| `stream/map` | a globe lives on: its heat lands set (a land in, another out, new values: new heat paints), its markers replaced (two, then none), a `rotateTo` run to its end one forced measure per validated frame, the pointer over the lands (the land tooltip, `hoveredPointsChanged`) |
 | `stream/sankey` | a sankey lives on: a node with no links replaced, a node renamed, a second sankey series with links added, one of its linked nodes removed (it lives on in its links), then the series removed, the pointer over the nodes |
 
 Every stream drains the document's events after each step, as a host does; a host that never drains keeps at most

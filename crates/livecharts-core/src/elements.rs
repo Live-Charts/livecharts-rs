@@ -61,7 +61,8 @@ const STACK_PROPS: [&str; 8] =
     ["orientation", "padding", "horizontalAlignment", "verticalAlignment", "maxWidth", "maxHeight", "opacity", "x"];
 const LABEL_PROPS: [&str; 10] =
     ["text", "textSize", "paint", "padding", "verticalAlign", "horizontalAlign", "maxWidth", "opacity", "x", "y"];
-const GEOMETRY_PROPS: [&str; 8] = ["x", "y", "width", "height", "fill", "stroke", "strokeThickness", "opacity"];
+const GEOMETRY_PROPS: [&str; 9] =
+    ["x", "y", "width", "height", "fill", "stroke", "strokeThickness", "opacity", "translateTransform"];
 
 impl ElementTemplate {
     /// Parses a template; `names` are the names its texts and expressions may use (none for a layout).
@@ -217,6 +218,11 @@ fn set_property(sc: &mut Scene, id: GeomId, k: &str, v: &Value, env: &Env) -> R<
         "strokeThickness" => g.set_stroke_thickness(number_of(v, env)? as f32),
         "textSize" => g.set_text_size(number_of(v, env)? as f32),
         "padding" => g.set_padding(padding(static_of(v)?)?),
+        "translateTransform" => {
+            // an LvcPoint: [x, y]
+            let p = static_of(v)?.as_arr().filter(|a| a.len() == 2).ok_or("'translateTransform' must be [x, y]")?;
+            g.set_translate(crate::motion::Pt::new(number(&p[0])? as f32, number(&p[1])? as f32));
+        }
         "fill" => {
             let p = paint_of(sc, v, env, crate::drawing::STYLE_FILL)?;
             sc.set_fill(id, p);

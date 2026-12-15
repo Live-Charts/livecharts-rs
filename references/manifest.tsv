@@ -38,10 +38,10 @@ animation/Lines.Properties	hover	ok	1	1060	a02dd2808e4e6cf3
 animation/Lines.Properties	anim	ok	87	68115	889650dad488e5c0
 animation/Maps.OrthographicWorld	settled	ok	1	25247	6a686d99bfc1ff5c
 animation/Maps.OrthographicWorld	hover	ok	1	25247	013cf473c55b9cd1
-animation/Maps.OrthographicWorld	anim	error	0	0	31e5f10a42fa42cb
-animation/Maps.RotatingOrthographic	settled	error	0	0	b2602c9f252a9425
-animation/Maps.RotatingOrthographic	hover	error	0	0	b2602c9f252a9425
-animation/Maps.RotatingOrthographic	anim	error	0	0	3dff9decbc61dabb
+animation/Maps.OrthographicWorld	anim	ok	75	1026921	a35c0e7e3de6e393
+animation/Maps.RotatingOrthographic	settled	ok	1	25247	6a686d99bfc1ff5c
+animation/Maps.RotatingOrthographic	hover	ok	1	25247	013cf473c55b9cd1
+animation/Maps.RotatingOrthographic	anim	ok	31	434768	c07388d8ee0ab737
 animation/Maps.World	settled	ok	1	35769	0956e71edf9f3313
 animation/Maps.World	hover	ok	1	35920	661908dd3f0a6a65
 animation/Maps.World	anim	ok	69	178182	181eeef5c908c407
@@ -312,9 +312,9 @@ samples/Maps.MarkersOnMap	anim	ok	25	35470	0a693939670f3d30
 samples/Maps.OrthographicWorld	settled	ok	1	25247	6a686d99bfc1ff5c
 samples/Maps.OrthographicWorld	hover	ok	1	25247	013cf473c55b9cd1
 samples/Maps.OrthographicWorld	anim	ok	25	25247	dde5a6f4fb314365
-samples/Maps.RotatingOrthographic	settled	error	0	0	b2602c9f252a9425
-samples/Maps.RotatingOrthographic	hover	error	0	0	b2602c9f252a9425
-samples/Maps.RotatingOrthographic	anim	error	0	0	64db2a4d30960a6b
+samples/Maps.RotatingOrthographic	settled	ok	1	18722	f94bf58f7f89a12b
+samples/Maps.RotatingOrthographic	hover	ok	1	19006	d6dfa61e1510bb9a
+samples/Maps.RotatingOrthographic	anim	ok	25	18722	75e16559f215ab79
 samples/Maps.World	settled	ok	1	35769	0956e71edf9f3313
 samples/Maps.World	hover	ok	1	35920	661908dd3f0a6a65
 samples/Maps.World	anim	ok	25	35769	14cc9c18e6b27688
@@ -439,4 +439,4 @@ samples/VisualTest.Tabs	anim	ok	25	11808	f3f40fd22f825b66
 samples/VisualTest.TwoChartsOneSeries	settled	ok	2	1550	9cec0b7c31c579cb
 samples/VisualTest.TwoChartsOneSeries	hover	ok	2	1884	1681810a14a22515
 samples/VisualTest.TwoChartsOneSeries	anim	ok	50	27700	b7bacdfbfa04088a
-text.json	text	ok	0	0	b21b1726aef860e0
+text.json	text	ok	0	0	e952fc1f6e1d6864

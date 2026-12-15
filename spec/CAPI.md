@@ -263,6 +263,26 @@ on the host's thread after the call, capped at 4096 with drop-oldest):
 
 The C header test is unchanged: `lvc.h` did not change.
 
+## Maps in the Rust engine's wasm exports (step 10)
+
+`lvc.h` already has what maps need: `lvc_register_resource` makes a GeoJSON file available under the path a spec's
+`activeMap` source names, and a library built from LiveCharts carries the world map, as LiveCharts embeds it. The
+Rust engine's wasm build does not embed it (it would add about 40 KB brotli to every page, PLAN.md step 10); it uses
+the spike's existing export instead:
+
+- `lvc_file(path, path_length, content, content_length)` (UTF-16, as the other exports) registers a GeoJSON map
+  under `path`; `world` is the map a map chart shows when its spec names none. It now parses the file (it was a
+  no-op): 0, or -1 with the error in `lvc_text` when the file is not a GeoJSON feature collection. Registering a
+  path again replaces the map; charts already loaded keep theirs.
+- The glue fetches `world.geojson` (next to the wasm, `Module.locateFile`) in the background once the engine is
+  ready and registers it as `world`; `Module.lvcWorldMap()` resolves when it is registered, and a page that loads a
+  map right away awaits it. A map spec loaded before that fails: "the world map is not registered".
+- A globe's `rotateTo` and every frame that leaves its canvas valid while it rotates ask for a forced update
+  (LiveCharts' `Update(Throttling = false)`, which skips the throttle): `lvc_apply` and `lvc_frame` measure such a
+  chart before they return, instead of after the glue's 50 ms timer.
+
+The C header test is unchanged: `lvc.h` did not change.
+
 ## Thread model
 
 From the header (THREADS):

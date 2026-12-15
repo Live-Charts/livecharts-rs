@@ -36,7 +36,7 @@ public sealed class SpecDocument
     /// addressable and emits events. <paramref name="emit"/> receives every event of the channel.
     /// </summary>
     public static SpecDocument Load(int id, string json, bool animations, Action<SpecDocument, JsonObject> emit,
-        Action<SourceGenDrawnView>? configure = null)
+        Action<SourceGenDrawnView>? configure = null, Action<SourceGenDrawnView>? created = null)
     {
         using var doc = JsonDocument.Parse(json, s_options);
         var root = doc.RootElement.Clone();
@@ -71,6 +71,8 @@ public sealed class SpecDocument
 #endif
                     var other => throw new SpecException($"unknown chart kind '{other}' (cartesian, pie, polar, map, treemap, sankey)"),
                 };
+                // the oracle: a hook on the new view, before the spec is applied (a setter can request an update)
+                created?.Invoke(view);
                 view.AnimationsDisabled = !animations;
                 Spec.Apply(spec, view, ctx);
                 // the oracle: a hook after the spec is applied and before the view loads (the update throttle)

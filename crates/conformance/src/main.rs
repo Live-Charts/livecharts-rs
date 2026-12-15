@@ -104,16 +104,36 @@ fn main() {
     std::process::exit(code);
 }
 
-fn host(refs: &Path) -> Rc<table::TableHost> {
+fn host(args: &Args, refs: &Path) -> Rc<table::TableHost> {
     let t = Rc::new(table::TableHost::load(&refs.join("text.json")).unwrap_or_else(|e| fail(e)));
     livecharts_core::api::set_host(Box::new(table::Shared(t.clone()))).unwrap_or_else(|e| fail(e.message));
+    register_maps(args);
     t
+}
+
+/// The maps the oracle reads: LiveCharts' built-in world map (registered as "world", the map a map chart shows by
+/// default) and the GeoJSON assets next to the specs ("assets/<file>", as a spec's activeMap source names them).
+fn register_maps(args: &Args) {
+    let world = args.path("--world", "external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson");
+    let text = std::fs::read_to_string(&world).unwrap_or_else(|e| fail(format!("{}: {e}", world.display())));
+    livecharts_core::api::register_map(livecharts_core::map::WORLD_MAP, &text).unwrap_or_else(|e| fail(e.message));
+    let corpus = args.path("--corpus", "corpus");
+    for dir in std::fs::read_dir(&corpus).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(dir.path().join("assets")).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            if name.ends_with(".geojson") {
+                let text = std::fs::read_to_string(f.path()).unwrap_or_else(|e| fail(e));
+                livecharts_core::api::register_map(&format!("assets/{name}"), &text)
+                    .unwrap_or_else(|e| fail(e.message));
+            }
+        }
+    }
 }
 
 fn run(args: &Args) -> i32 {
     let refs_dir = args.path("--references", "artifacts/references");
     let corpus = args.path("--corpus", "corpus");
-    let table = host(&refs_dir);
+    let table = host(args, &refs_dir);
     let names = if args.positional().is_empty() { refs::list(&refs_dir) } else { args.positional() };
     if names.is_empty() {
         fail(format!("no references in {}", refs_dir.display()));
@@ -264,7 +284,7 @@ fn passing(results: &Value) -> Vec<String> {
 fn bench(args: &Args) -> i32 {
     let refs_dir = args.path("--references", "artifacts/references");
     let corpus = args.path("--corpus", "corpus");
-    let table = host(&refs_dir);
+    let table = host(args, &refs_dir);
     let names = match read_json(args.get("--passing")) {
         Some(r) => passing(&r),
         None => args.positional(),
@@ -286,7 +306,7 @@ fn bench(args: &Args) -> i32 {
 fn leak_test(args: &Args) -> i32 {
     let refs_dir = args.path("--references", "artifacts/references");
     let corpus = args.path("--corpus", "corpus");
-    let table = host(&refs_dir);
+    let table = host(args, &refs_dir);
     let results = read_json(args.get("--passing"));
     let names = match &results {
         Some(r) => passing(r),

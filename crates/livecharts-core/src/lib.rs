@@ -30,11 +30,13 @@ pub mod expr;
 pub mod financial;
 pub mod format;
 pub mod functions;
+pub mod geo;
 pub mod heat;
 pub mod host;
 pub mod hover;
 pub mod json;
 pub mod legend;
+pub mod map;
 pub mod motion;
 pub mod netset;
 pub mod netsort;
@@ -162,6 +164,16 @@ pub mod api {
     /// [`Engine::pending`].
     pub fn pending(h: usize) -> Result<bool, Error> {
         with(|e| e.pending(h))?
+    }
+
+    /// [`Engine::forced`].
+    pub fn forced(h: usize) -> Result<bool, Error> {
+        with(|e| e.forced(h))?
+    }
+
+    /// [`Engine::register_map`].
+    pub fn register_map(name: &str, geojson: &str) -> Result<(), Error> {
+        with(|e| e.register_map(name, geojson))?
     }
 
     /// [`Engine::frame`].
@@ -359,6 +371,69 @@ mod tests {
     /// The kinds of step 9 under GC stress: the nodes the series' maps and links hold stay alive (a removed sankey
     /// node lives on in its links), hovering reports the node's model, and changing the nodes while hovered draws the
     /// same frames with and without collections.
+    /// A map: the world map comes from the host (a load fails until it is registered); a globe's lands, heat
+    /// paints, markers and tooltip stay alive while drawn, a hovered land raises hoveredPointsChanged with its short
+    /// name, and a rotateTo asks for one forced measure per validated frame until it ends. The same frames with and
+    /// without collections.
+    #[test]
+    fn maps_rotate_hover_and_survive_collections() {
+        const WORLD: &str = r#"{"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"name": "Big Square", "shortName": "big"}, "geometry": {"type": "Polygon",
+             "coordinates": [[[-40, -40], [40, -40], [40, 40], [-40, 40], [-40, -40]]]}},
+            {"type": "Feature", "properties": {"name": "far", "shortName": "far"}, "geometry": {"type": "MultiPolygon",
+             "coordinates": [[[[150, 0], [170, 0], [170, 20], [150, 20], [150, 0]]]]}}]}"#;
+        let spec = r##"{"id": "chart", "chart": "map", "mapProjection": "orthographic",
+            "series": [{"type": "heatLand", "id": "lands", "lands": [{"name": "big", "value": 3}, {"name": "far", "value": 9}]}],
+            "visualElements": [{"type": "geoVisual", "longitude": 0, "latitude": 0, "visual": {"type": "visual",
+                "element": {"type": "circleGeometry", "width": 10, "height": 10, "fill": "#ff0000"}}}]}"##;
+        api::reset().unwrap();
+        api::register_map("world", "{}").unwrap_err();
+        let err = api::load(spec, true).unwrap_err();
+        assert!(err.message.contains("world map is not registered"), "{}", err.message);
+        api::register_map("world", WORLD).unwrap();
+        let run = |stress: bool| {
+            api::reset().unwrap();
+            api::set_gc_stress(stress).unwrap();
+            api::set_clock(0.0).unwrap();
+            let doc = api::load(spec, true).unwrap();
+            let h = api::charts(doc).unwrap()[0];
+            api::resize(h, 600.0, 400.0).unwrap();
+            api::measure(h).unwrap();
+            let mut frames = vec![api::frame(h, |f| f.to_vec()).unwrap()];
+            api::hover(h, 300.0, 200.0).unwrap();
+            let events = api::events(doc).unwrap();
+            assert!(events.iter().any(|e| e.contains("hoveredPointsChanged") && e.contains("\"land\":\"big\"")));
+            frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            api::apply(doc, r#"{"op": "command", "target": "chart", "name": "rotateTo", "args": {"longitude": 160, "latitude": 10, "durationMs": 400}}"#).unwrap();
+            assert!(api::forced(h).unwrap());
+            api::measure(h).unwrap();
+            let mut measures = 0;
+            for t in (50..=1000).step_by(50) {
+                api::set_clock(t as f64).unwrap();
+                frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                if api::forced(h).unwrap() {
+                    api::measure(h).unwrap();
+                    measures += 1;
+                }
+            }
+            // a frame validates only once the hovered land's tooltip, which follows the land, stops moving
+            assert!(measures > 0 && !api::forced(h).unwrap(), "{measures} forced measures, then none");
+            api::apply(
+                doc,
+                r#"{"op": "set", "target": "lands", "path": "lands", "value": [{"name": "far", "value": 1}]}"#,
+            )
+            .unwrap();
+            api::apply(doc, r#"{"op": "set", "target": "chart", "path": "visualElements", "value": []}"#).unwrap();
+            api::measure(h).unwrap();
+            api::collect().unwrap();
+            frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            api::set_gc_stress(false).unwrap();
+            frames
+        };
+        assert_eq!(run(false), run(true));
+        api::reset().unwrap();
+    }
+
     #[test]
     fn treemap_and_sankey_nodes_survive_collections() {
         let cases = [

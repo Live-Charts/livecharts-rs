@@ -11,13 +11,17 @@ import assert from 'node:assert/strict';
 const wasm = process.argv[2];
 const glue = fileURLToPath(new URL('../web/lvc-rust-glue.js', import.meta.url));
 const errors = [];
+const world = JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { name: 'square' },
+  geometry: { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] } }] });
 const M = (globalThis.Module = {
-  locateFile: () => wasm,
+  locateFile: name => (name === 'world.geojson' ? 'world.geojson' : wasm),
   printErr: s => errors.push(s),
   lvcText: { defaultFamily: () => 'sans-serif', metrics: () => [10, -8, 2, 0, 0], shape: () => [], hasFamily: () => false },
 });
 globalThis.fetch = async url =>
-  new Response(readFileSync(url), { headers: { 'content-type': 'application/wasm' } });
+  url === 'world.geojson'
+    ? new Response(world)
+    : new Response(readFileSync(url), { headers: { 'content-type': 'application/wasm' } });
 await new Promise((resolve, reject) => {
   M.onRuntimeInitialized = resolve;
   setTimeout(() => reject(new Error('the engine did not load')), 10000);
@@ -25,11 +29,18 @@ await new Promise((resolve, reject) => {
 });
 
 const text = n => String.fromCharCode(...M.HEAPU16.subarray(M._lvc_text() >> 1, (M._lvc_text() >> 1) + n));
-const apply = json => {
-  const p = M._lvc_alloc(json.length * 2);
-  for (let i = 0; i < json.length; i++) M.HEAPU16[(p >> 1) + i] = json.charCodeAt(i);
-  return text(M._lvc_apply(0, p, json.length));
+const utf16 = s => {
+  const p = M._lvc_alloc(s.length * 2);
+  for (let i = 0; i < s.length; i++) M.HEAPU16[(p >> 1) + i] = s.charCodeAt(i);
+  return p;
 };
+const apply = json => text(M._lvc_apply(0, utf16(json), json.length));
+
+// the world map: the glue fetches world.geojson next to the wasm and registers it; a map spec then loads
+await M.lvcWorldMap();
+const map = '{"chart": "map", "series": [{"type": "heatLand", "lands": [{"name": "square", "value": 1}]}]}';
+assert.ok(M._lvc_load(utf16(map), map.length, 0) >= 0, text(M._lvc_text_length()));
+assert.deepEqual(errors, []);
 
 // a live engine
 assert.equal(M._lvc_clock(0), 0);
