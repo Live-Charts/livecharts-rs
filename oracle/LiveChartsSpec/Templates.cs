@@ -14,7 +14,8 @@ namespace LiveChartsSpec;
 /// non-string delegates, e.g. "=index * 0.1").
 /// Names for a chart point: value secondary tertiary quaternary quinary index series model
 /// stacked (.share .total .start .end) point visual; for a labeler: value (its argument).
-/// Formats are .NET format strings in the current culture, as the samples' C# formatters use.
+/// Formats are the spec's subset of .NET's format strings, in the invariant culture (<see cref="SpecFormat"/>); a
+/// format outside it is an error. "@name" names a host function, which the oracle cannot provide (an error).
 /// </summary>
 public static class Templates
 {
@@ -63,6 +64,8 @@ public static class Templates
 
     private static Func<Func<string, object?>, object?> Build(string t)
     {
+        // "@name": a host function (spec/SPEC.md 4a, tier 3), which only a host can register; the oracle has none
+        if (t.StartsWith('@')) throw new SpecException($"the host function '{t}' is not registered (the oracle has no host functions)");
         if (t.StartsWith('=')) { var e = Expr.Parse(t[1..]); return e.Evaluate; }
 
         var parts = new List<Func<Func<string, object?>, string>>();
@@ -82,9 +85,10 @@ public static class Templates
                 var close = t.IndexOf('}', end);
                 format = t[(end + 1)..close];
                 end = close;
+                SpecFormat.CheckAny(format);
             }
             if (end >= t.Length || t[end] != '}') throw new SpecException($"expected '}}' in template '{t}'");
-            parts.Add(n => e.Evaluate(n) is var v && v is IFormattable f ? f.ToString(format, CultureInfo.CurrentCulture) : v?.ToString() ?? "");
+            parts.Add(n => e.Evaluate(n) is var v && v is IFormattable f ? SpecFormat.Format(f, format) : v?.ToString() ?? "");
             i = end;
         }
         if (text.Length > 0) { var lit = text.ToString(); parts.Add(_ => lit); }
