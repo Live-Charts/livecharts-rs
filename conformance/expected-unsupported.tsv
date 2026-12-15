@@ -3,15 +3,3 @@
 # suite starts passing (remove it here: the pull request shows the progress). Suites the oracle skips
 # (oracle/skip.tsv) are not listed.
 
-dynamic/General.Scrollable	settled
-dynamic/General.Scrollable	hover
-dynamic/General.Scrollable	anim
-samples/Axes.MatchScale	settled
-samples/Axes.MatchScale	hover
-samples/Axes.MatchScale	anim
-samples/Axes.Shared	settled
-samples/Axes.Shared	hover
-samples/Axes.Shared	anim
-samples/General.Scrollable	settled
-samples/General.Scrollable	hover
-samples/General.Scrollable	anim
