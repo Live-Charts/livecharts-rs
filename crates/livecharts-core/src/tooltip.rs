@@ -4,7 +4,7 @@
 
 use crate::chart::ChartState;
 use crate::drawing::{Align, Kind, Orientation, Paint, Placement, ZONE_OVERLAY};
-use crate::hover::{HoverArea, PlacementContext, TooltipPosition};
+use crate::hover::{Area, PlacementContext, TooltipPosition};
 use crate::motion::{Anim, Easing, Padding, Pt};
 use crate::scene::{GeomId, Marker, PaintId, Scene};
 
@@ -21,7 +21,7 @@ pub struct TooltipRow {
     pub name: Option<String>,
     /// GetMiniatureGeometry(point).
     pub miniature: GeomId,
-    pub hover_area: Option<HoverArea>,
+    pub hover_area: Option<Area>,
 }
 
 /// What Show reads from the chart.

@@ -158,7 +158,7 @@ pub struct Point {
     pub visual_low: Option<GeomId>,
     pub segment_low: Option<SegmentId>,
     /// ChartPointContext.HoverArea (a RectangleHoverArea once measured; reused, so it keeps what it was set to).
-    pub hover_area: Option<crate::hover::HoverArea>,
+    pub hover_area: Option<crate::hover::Area>,
     /// ChartPoint.HoverKey: (primary, secondary) when the pointer entered it.
     pub hover_key: (f64, f64),
     /// ChartPoint.StackedValue (set when the stack of a stacked point is read; boxed: few points are stacked).
@@ -1639,14 +1639,14 @@ impl Series {
     /// The line and step line points' hover area: a unit wide, a geometry tall, the tooltip at its top (its
     /// bottom below the pivot).
     fn line_hover_area(point: &mut Point, x: f32, y: f32, uwx: f32, gs: f32) {
-        let mut ha = point.hover_area.unwrap_or_default();
+        let mut ha = crate::hover::Area::rect(point.hover_area);
         ha.set_dimensions(x - uwx * 0.5, y - gs / 2.0, uwx, gs).center_x_tooltip();
         if point.y >= 0.0 {
             ha.start_y_tooltip();
         } else {
             ha.end_y_tooltip().is_less_than_pivot();
         }
-        point.hover_area = Some(ha);
+        point.hover_area = Some(crate::hover::Area::Rect(ha));
     }
 
     /// The geometry paints join the canvas after every segment.
@@ -1946,9 +1946,9 @@ impl Series {
                 let min_y = high_y.min(low_y);
                 let band_h = (high_y - low_y).abs();
                 let point = &mut sc.points[pid];
-                let mut ha = point.hover_area.unwrap_or_default();
+                let mut ha = crate::hover::Area::rect(point.hover_area);
                 ha.set_dimensions(x - uwx * 0.5, min_y, uwx, band_h).center_x_tooltip().start_y_tooltip();
-                point.hover_area = Some(ha);
+                point.hover_area = Some(crate::hover::Area::Rect(ha));
                 cleanup.clean(point);
                 self.on_point_measured(sc, pid);
             }
@@ -2449,7 +2449,7 @@ impl Series {
             // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
             let auw = secondary_scale.measure_in_pixels(secondary_axis.unit_width);
             let point = &mut sc.points[pid];
-            let mut ha = point.hover_area.unwrap_or_default();
+            let mut ha = crate::hover::Area::rect(point.hover_area);
             if horizontal {
                 ha.set_dimensions(lx, secondary - auw * 0.5, lw, auw).center_x_tooltip();
             } else {
@@ -2462,7 +2462,7 @@ impl Series {
             if value < pivot {
                 ha.is_less_than_pivot();
             }
-            point.hover_area = Some(ha);
+            point.hover_area = Some(crate::hover::Area::Rect(ha));
             cleanup.clean(point);
             // MeasureDataLabel
             if let Some(paint) = labels_paint {
@@ -2699,9 +2699,9 @@ impl Series {
             vm.set_height(gs);
             vm.remove_on_completed = false;
             let point = &mut sc.points[pid];
-            let mut ha = point.hover_area.unwrap_or_default();
+            let mut ha = crate::hover::Area::rect(point.hover_area);
             ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
-            point.hover_area = Some(ha);
+            point.hover_area = Some(crate::hover::Area::Rect(ha));
             cleanup.clean(point);
             self.on_point_measured(sc, pid);
         }

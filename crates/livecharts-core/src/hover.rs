@@ -1,5 +1,5 @@
-//! The hover pipeline's kernel types: FindingStrategy, TooltipPosition, RectangleHoverArea and the
-//! TooltipPlacementContext (LiveChartsCore/Measure, LiveChartsCore/Kernel).
+//! The hover pipeline's kernel types: FindingStrategy, TooltipPosition, RectangleHoverArea,
+//! SemicircleHoverArea and the TooltipPlacementContext (LiveChartsCore/Measure, LiveChartsCore/Kernel).
 
 use crate::drawing::Placement;
 
@@ -185,6 +185,128 @@ impl HoverArea {
     }
 }
 
+/// SemicircleHoverArea: a pie slice's hover area (angles in degrees, `radius` is the slice's diameter).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct SemicircleArea {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub start_angle: f32,
+    pub end_angle: f32,
+    pub inner_radius: f32,
+    pub radius: f32,
+}
+
+impl SemicircleArea {
+    /// The start angle normalized to [0, 360).
+    fn actual_start(&self) -> f32 {
+        let mut a = self.start_angle % 360.0;
+        if a < 0.0 {
+            a += 360.0;
+        }
+        a
+    }
+
+    /// The end angle normalized like the start (an end at 360 is 0: a slice wrapping past 360).
+    fn actual_end(&self) -> f32 {
+        let mut a = self.end_angle % 360.0;
+        if a < 0.0 {
+            a += 360.0;
+        }
+        a
+    }
+
+    /// SemicircleHoverArea.DistanceTo: to the slice's middle (the strategy is ignored).
+    pub fn distance_to(&self, p: (f32, f32)) -> f64 {
+        let mid_angle = (self.start_angle + self.end_angle) as f64 * 0.5 * std::f64::consts::PI / 180.0;
+        let mid_radius = (self.inner_radius + self.radius * 0.5) as f64 * 0.5;
+        let mid_x = self.center_x as f64 + mid_radius * mid_angle.cos();
+        let mid_y = self.center_y as f64 + mid_radius * mid_angle.sin();
+        ((p.0 as f64 - mid_x).powf(2.0) + (p.1 as f64 - mid_y).powf(2.0)).sqrt()
+    }
+
+    /// SemicircleHoverArea.IsPointerOver: the pointer's angle in the slice's, its distance in the ring.
+    pub fn is_pointer_over(&self, p: (f32, f32)) -> bool {
+        let start = self.actual_start();
+        let end = self.actual_end();
+        // float differences and ratio, the angle and the distance in double
+        let dx = self.center_x - p.0;
+        let dy = self.center_y - p.1;
+        let mut beta = ((dy / dx) as f64).atan() * (180.0 / std::f64::consts::PI);
+        if (dx > 0.0 && dy < 0.0) || (dx > 0.0 && dy > 0.0) {
+            beta += 180.0;
+        }
+        if dx < 0.0 && dy > 0.0 {
+            beta += 360.0;
+        }
+        let r = ((dx as f64).powf(2.0) + (dy as f64).powf(2.0)).sqrt();
+        let outer = (self.radius * 0.5) as f64;
+        let inner = self.inner_radius as f64;
+        if end > start {
+            return start as f64 <= beta && end as f64 >= beta && r >= inner && r <= outer;
+        }
+        if beta < start as f64 {
+            beta += 360.0;
+        }
+        start as f64 <= beta && (end + 360.0) as f64 >= beta && r >= inner && r <= outer
+    }
+
+    /// SemicircleHoverArea.SuggestTooltipPlacement: the slice furthest from the center places the tooltip.
+    pub fn suggest_tooltip_placement(&self, ctx: &mut PlacementContext) {
+        const TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
+        let start = self.actual_start();
+        let end = self.actual_end();
+        let mut angle = (start + end) as f64 / 2.0;
+        let r = self.radius * 0.5 * 0.95;
+        if r <= ctx.pie_most_r {
+            return;
+        }
+        ctx.pie_most_r = r;
+        if end <= start {
+            angle = (start + end + 360.0) as f64 / 2.0;
+        }
+        ctx.pie_x = self.center_x + (angle * TO_RADIANS).cos() as f32 * r;
+        ctx.pie_y = self.center_y + (angle * TO_RADIANS).sin() as f32 * r;
+    }
+}
+
+/// ChartPointContext.HoverArea: a rectangle (cartesian) or a semicircle (pie).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Area {
+    Rect(HoverArea),
+    Semicircle(SemicircleArea),
+}
+
+impl Area {
+    pub fn is_pointer_over(&self, p: (f32, f32), strategy: FindingStrategy) -> bool {
+        match self {
+            Area::Rect(a) => a.is_pointer_over(p, strategy),
+            Area::Semicircle(a) => a.is_pointer_over(p),
+        }
+    }
+
+    pub fn distance_to(&self, p: (f32, f32), strategy: FindingStrategy) -> f64 {
+        match self {
+            Area::Rect(a) => a.distance_to(p, strategy),
+            Area::Semicircle(a) => a.distance_to(p),
+        }
+    }
+
+    pub fn suggest_tooltip_placement(&self, ctx: &mut PlacementContext, size: (f32, f32)) {
+        match self {
+            Area::Rect(a) => a.suggest_tooltip_placement(ctx, size),
+            Area::Semicircle(a) => a.suggest_tooltip_placement(ctx),
+        }
+    }
+
+    /// The rectangle (a new one when the area was not a rectangle).
+    pub fn rect(area: Option<Area>) -> HoverArea {
+        match area {
+            Some(Area::Rect(a)) => a,
+            _ => HoverArea::default(),
+        }
+    }
+}
+
 /// TooltipPlacementContext.
 pub struct PlacementContext {
     pub auto_placement: Placement,
@@ -195,6 +317,10 @@ pub struct PlacementContext {
     pub most_left: f32,
     pub most_auto_top: f32,
     pub most_auto_bottom: f32,
+    /// PieX, PieY, PieMostR (the pie tooltip's anchor).
+    pub pie_x: f32,
+    pub pie_y: f32,
+    pub pie_most_r: f32,
 }
 
 impl PlacementContext {
@@ -208,6 +334,9 @@ impl PlacementContext {
             most_left: f32::MAX,
             most_auto_top: f32::MAX,
             most_auto_bottom: f32::MIN,
+            pie_x: 0.0,
+            pie_y: 0.0,
+            pie_most_r: 0.0,
         }
     }
 }
@@ -215,5 +344,38 @@ impl PlacementContext {
 impl Default for PlacementContext {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pie's semicircle shares the point's hover area slot: the cartesian points do not grow.
+    #[test]
+    fn the_area_enum_is_as_small_as_a_rectangle() {
+        assert_eq!(std::mem::size_of::<Option<Area>>(), std::mem::size_of::<HoverArea>());
+    }
+
+    /// NOTE #230206: a slice from 350 to 370 degrees is over the pointer at 5 degrees (the end normalizes to 10).
+    #[test]
+    fn a_slice_past_360_wraps() {
+        let a = SemicircleArea {
+            center_x: 100.0,
+            center_y: 100.0,
+            start_angle: 350.0,
+            end_angle: 370.0,
+            inner_radius: 0.0,
+            radius: 100.0,
+        };
+        let at = |deg: f64, r: f64| {
+            let t = deg.to_radians();
+            ((100.0 + t.cos() * r) as f32, (100.0 + t.sin() * r) as f32)
+        };
+        assert!(a.is_pointer_over(at(5.0, 40.0)));
+        assert!(a.is_pointer_over(at(355.0, 40.0)));
+        assert!(!a.is_pointer_over(at(20.0, 40.0)));
+        // the radius is the slice's diameter
+        assert!(!a.is_pointer_over(at(5.0, 60.0)));
     }
 }
