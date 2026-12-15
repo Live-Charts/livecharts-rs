@@ -93,6 +93,8 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/behaviors` | a chart with behaviors lives on: the pointer moves, goes down and up (and leaves every other step); the spec's handlers append a point where it went down and remove the oldest, style the clicked and hovered columns (`forEach`, `if`, `style`), toggle a state value and set a watched axis limit (`propertyChanged`) |
 | `stream/instances` | the chart's series collection is replaced by new instances every step (a column and a line, then a scatter and a step line: the old ones leave, the ids restart), the pointer over them |
 | `stream/reattach` | the chart is detached (its canvas disposed), its data changed while detached, attached again and measured, the pointer over it |
+| `stream/treemap` | a treemap lives on: its last node replaced by a leaf or a parent, a node's value updated, another turned from a parent into a leaf and back (its label and point come and go), a second treemap series added and removed, the pointer over the tiles |
+| `stream/sankey` | a sankey lives on: a node with no links replaced, a node renamed, a second sankey series with links added, one of its linked nodes removed (it lives on in its links), then the series removed, the pointer over the nodes |
 
 Every stream drains the document's events after each step, as a host does; a host that never drains keeps at most
 the newest 4,096 (`EVENT_CAPACITY`, as lvc.h's queue).
