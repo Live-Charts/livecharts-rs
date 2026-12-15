@@ -82,6 +82,15 @@ impl Template {
         Ok(Template { source: t.into(), body })
     }
 
+    /// The template's value: an "=expression"'s value itself (Templates.Evaluate returns the object), else its
+    /// text.
+    pub fn eval_val(&self, names: &dyn Fn(&str, Option<&str>) -> R<Val>, now: i64) -> R<Val> {
+        match &self.body {
+            Body::Single(e) => e.eval(names, now),
+            _ => Ok(Val::str(&self.eval(names, now)?)),
+        }
+    }
+
     /// The load-time checks: the names, and the formats (for `value`'s kind when the part formats `value` itself).
     fn check(&self, names: &[&str], value: Option<Kind>) -> R<()> {
         let mut unknown = None;

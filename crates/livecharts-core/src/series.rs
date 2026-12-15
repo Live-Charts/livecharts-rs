@@ -1952,14 +1952,33 @@ impl Series {
         for (name, template) in self.point_style.iter() {
             let now = sc.time.now_ticks();
             let p = &sc.points[point];
-            let text = match template.eval(&|h, m| self.point_name(p, h, m), now) {
-                Ok(t) => t,
+            let value = match template.eval_val(&|h, m| self.point_name(p, h, m), now) {
+                Ok(v) => v,
                 Err(_) => continue,
             };
-            let paint = if text == "null" { None } else { style_paint(sc, &text) };
+            if matches!(name.as_str(), "fill" | "stroke") {
+                // a color text becomes a solid paint, "null" (or null) removes the paint
+                let text = value.text();
+                let paint = match text.as_deref() {
+                    None | Some("null") => None,
+                    Some(t) => style_paint(sc, t),
+                };
+                match name.as_str() {
+                    "fill" => sc.set_fill(visual, paint),
+                    _ => sc.set_stroke(visual, paint),
+                }
+                continue;
+            }
+            // a float property: (float)Expr.Num(value) (null leaves... sets null: not a float, skipped)
+            if matches!(&value, crate::expr::Val::Null) || value.text().as_deref() == Some("null") {
+                continue;
+            }
+            let Ok(v) = value.num() else { continue };
+            let gm = &mut sc.geoms[visual];
             match name.as_str() {
-                "fill" => sc.set_fill(visual, paint),
-                _ => sc.set_stroke(visual, paint),
+                "rotateTransform" => gm.set_rotate(v as f32),
+                "opacity" => gm.set_opacity(v as f32),
+                _ => gm.set_stroke_thickness(v as f32),
             }
         }
     }

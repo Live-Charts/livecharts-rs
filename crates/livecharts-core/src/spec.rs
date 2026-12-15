@@ -1891,7 +1891,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
             "pointStyle" => {
                 s.point_style.clear();
                 for (name, t) in obj(x)? {
-                    if name != "fill" && name != "stroke" {
+                    if !matches!(name.as_str(), "fill" | "stroke" | "rotateTransform" | "opacity" | "strokeThickness") {
                         return Err(format!("pointStyle '{name}' is not in the Rust port yet"));
                     }
                     let t = t.as_str().ok_or("a pointStyle entry must be a template")?;
