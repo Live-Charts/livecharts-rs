@@ -1,0 +1,4 @@
+# The oracle seeds the animation suites' generator with the spec file's text: keep the corpus byte-identical on every
+# platform (no CRLF conversion).
+corpus/** -text
+references/** -text
