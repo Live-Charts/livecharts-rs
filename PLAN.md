@@ -116,6 +116,17 @@ The range series (`rangeLine`, `rangeColumn`, `rangeRow`) and the row series (`R
 come with their specs here, and so do multiple axes and linear gradients (moved from step 2 with their specs).
 Specs (20): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Axes.Multiple`, `samples/Design.LinearGradients`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
 
+The step lands as two stacked pull requests. The first (4a) ports what draws without the pointer: the layouts
+(stack, table, container), element paints and the full `BuildTransform`, the default legend (`SKDefaultLegend`) and
+the spec's templated legend, the row, range bar and range line series, data labels on bars, multiple axes, keyed
+series and linear gradients (the recorder now tracks the canvas matrix and clip, for the gradient's local clip
+bounds). With it, samples/Axes.Multiple, samples/Design.LinearGradients, samples/Bars.RowsWithLabels,
+samples/Bars.Race, samples/General.Legends, samples/General.TemplatedLegends, samples/General.MapPoints,
+samples/General.FirstChart, dynamic/Bars.Race, animation/Bars.Race and animation/General.Legends pass their settled
+and animation suites, and samples/StackedBars.Basic, samples/Bars.Waterfall, samples/Bars.Gantt and
+samples/Lines.Range their animation suites (their settled suites hover a point). The second (4c) ports the hover
+pipeline, the tooltips, visual states and crosshairs, and every hover suite.
+
 ### 4b. Rust-native architecture
 
 Steps 1 to 4 port LiveCharts 1:1, so every line can be checked against the C#. After step 4 the core has the

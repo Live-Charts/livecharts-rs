@@ -18,6 +18,9 @@ pub mod op {
     pub const CLIP_RECT: f32 = 10.0;
     pub const CLEAR: f32 = 12.0;
     pub const PAINT: f32 = 20.0;
+    pub const LINEAR_GRADIENT: f32 = 30.0;
+    pub const BLEND_COLOR_FILTER: f32 = 32.0;
+    pub const DROP_SHADOW_FILTER: f32 = 33.0;
     pub const DASH_EFFECT: f32 = 36.0;
     pub const TYPEFACE: f32 = 38.0;
     pub const FONT: f32 = 39.0;
@@ -34,6 +37,7 @@ pub mod verb {
     pub const MOVE: f32 = 1.0;
     pub const LINE: f32 = 2.0;
     pub const CUBIC: f32 = 5.0;
+    pub const ARC_TO_OVAL: f32 = 7.0;
     pub const CLOSE: f32 = 6.0;
     pub const SVG: f32 = 14.0;
 }
@@ -51,6 +55,9 @@ pub struct PaintState {
     pub join: u8,
     pub miter: f32,
     pub antialias: bool,
+    pub shader: i32,
+    pub color_filter: i32,
+    pub image_filter: i32,
     pub path_effect: i32,
 }
 
@@ -70,7 +77,135 @@ pub struct Recorder {
     font_ids: Vec<u32>,
     static_paths: FastMap<u32, u32>,
     effects: FastMap<u32, u32>,
+    /// shaders, color filters and image filters by their object (a unique id): defined once per frame
+    objects: FastMap<u32, u32>,
     save_count: i32,
+    /// SKCanvas.TotalMatrix and the device clip (SkCanvas m88 rules, as the shim tracks them), tracked only while
+    /// a paint may read them (`track`: a gradient paint is alive when the frame starts).
+    track: bool,
+    matrix: [f32; 9],
+    clip: [i32; 4],
+    device: [i32; 4],
+    stack: Vec<([f32; 9], [i32; 4])>,
+}
+
+const IDENTITY: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/// SkMatrix::computeTypeMask: translate 1, scale 2, affine 4, perspective 8.
+fn type_mask(m: &[f32; 9]) -> u8 {
+    if m[6] != 0.0 || m[7] != 0.0 || m[8] != 1.0 {
+        return 15;
+    }
+    let mut mask = 0;
+    if m[2] != 0.0 || m[5] != 0.0 {
+        mask |= 1;
+    }
+    if m[1] != 0.0 || m[3] != 0.0 {
+        mask |= 4 | 2;
+    } else if m[0] != 1.0 || m[4] != 1.0 {
+        mask |= 2;
+    }
+    mask
+}
+
+/// SkMatrix::mapXY.
+fn map_xy(m: &[f32; 9], x: f32, y: f32) -> (f32, f32) {
+    let mask = type_mask(m);
+    if mask & 8 != 0 {
+        let px = x * m[0] + y * m[1] + m[2];
+        let py = x * m[3] + y * m[4] + m[5];
+        let mut z = x * m[6] + y * m[7] + m[8];
+        if z != 0.0 {
+            z = 1.0 / z;
+        }
+        return (px * z, py * z);
+    }
+    if mask & 4 != 0 {
+        return (x * m[0] + y * m[1] + m[2], x * m[3] + y * m[4] + m[5]);
+    }
+    (x * m[0] + m[2], y * m[4] + m[5])
+}
+
+/// SkMatrix::mapRect: two corners sorted for scale/translate, otherwise the bounds of the four.
+fn map_rect(m: &[f32; 9], r: [f32; 4]) -> [f32; 4] {
+    if type_mask(m) & (4 | 8) == 0 {
+        let (l, t) = (r[0] * m[0] + m[2], r[1] * m[4] + m[5]);
+        let (rr, b) = (r[2] * m[0] + m[2], r[3] * m[4] + m[5]);
+        return [l.min(rr), t.min(b), l.max(rr), t.max(b)];
+    }
+    let p0 = map_xy(m, r[0], r[1]);
+    let p1 = map_xy(m, r[2], r[1]);
+    let p2 = map_xy(m, r[2], r[3]);
+    let p3 = map_xy(m, r[0], r[3]);
+    [
+        p0.0.min(p1.0).min(p2.0.min(p3.0)),
+        p0.1.min(p1.1).min(p2.1.min(p3.1)),
+        p0.0.max(p1.0).max(p2.0.max(p3.0)),
+        p0.1.max(p1.1).max(p2.1.max(p3.1)),
+    ]
+}
+
+/// SkMatrix::invert (the affine cases).
+fn invert(m: &[f32; 9]) -> Option<[f32; 9]> {
+    let mask = type_mask(m);
+    if mask == 0 {
+        return Some(IDENTITY);
+    }
+    if mask & !(2 | 1) == 0 {
+        if mask & 2 != 0 {
+            if m[0] == 0.0 || m[4] == 0.0 {
+                return None;
+            }
+            let ix = 1.0 / m[0];
+            let iy = 1.0 / m[4];
+            return Some([ix, 0.0, -m[2] * ix, 0.0, iy, -m[5] * iy, 0.0, 0.0, 1.0]);
+        }
+        return Some([1.0, 0.0, -m[2], 0.0, 1.0, -m[5], 0.0, 0.0, 1.0]);
+    }
+    if mask & 8 != 0 {
+        return None; // perspective is never used here
+    }
+    let det2 = m[0] as f64 * m[4] as f64 - m[1] as f64 * m[3] as f64;
+    let nearly_zero = 1.0f32 / (1 << 12) as f32;
+    if (det2 as f32).abs() <= nearly_zero * nearly_zero * nearly_zero {
+        return None;
+    }
+    let inv_det = 1.0 / det2;
+    let r = [
+        (m[4] as f64 * inv_det) as f32,
+        (-m[1] as f64 * inv_det) as f32,
+        ((m[1] as f64 * m[5] as f64 - m[4] as f64 * m[2] as f64) * inv_det) as f32,
+        (-m[3] as f64 * inv_det) as f32,
+        (m[0] as f64 * inv_det) as f32,
+        ((m[3] as f64 * m[2] as f64 - m[0] as f64 * m[5] as f64) * inv_det) as f32,
+        0.0,
+        0.0,
+        1.0,
+    ];
+    if r[..6].iter().all(|v| v.is_finite()) {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// SkM44::preConcat restricted to 2D.
+fn pre_concat(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
+    [
+        a[0] * b[0] + (a[1] * b[3] + a[2] * b[6]),
+        a[0] * b[1] + (a[1] * b[4] + a[2] * b[7]),
+        a[0] * b[2] + (a[1] * b[5] + a[2] * b[8]),
+        a[3] * b[0] + (a[4] * b[3] + a[5] * b[6]),
+        a[3] * b[1] + (a[4] * b[4] + a[5] * b[7]),
+        a[3] * b[2] + (a[4] * b[5] + a[5] * b[8]),
+        a[6] * b[0] + (a[7] * b[3] + a[8] * b[6]),
+        a[6] * b[1] + (a[7] * b[4] + a[8] * b[7]),
+        a[6] * b[2] + (a[7] * b[5] + a[8] * b[8]),
+    ]
+}
+
+fn round_to_int(x: f32) -> i32 {
+    (x + 0.5).floor() as i32
 }
 
 impl Default for Recorder {
@@ -84,7 +219,13 @@ impl Default for Recorder {
             font_ids: Vec::new(),
             static_paths: FastMap::default(),
             effects: FastMap::default(),
+            objects: FastMap::default(),
             save_count: 1,
+            track: false,
+            matrix: IDENTITY,
+            clip: [0, 0, 0, 0],
+            device: [0, 0, 0, 0],
+            stack: Vec::new(),
         }
     }
 }
@@ -100,7 +241,13 @@ impl Recorder {
         self.font_ids.clear();
         self.static_paths.clear();
         self.effects.clear();
+        self.objects.clear();
         self.save_count = 1;
+        self.track = crate::drawing::gradients_alive();
+        self.matrix = IDENTITY;
+        self.device = [0, 0, width, height];
+        self.clip = self.device;
+        self.stack.clear();
         self.data.extend_from_slice(&[op::BEGIN, BUFFER_VERSION, width as f32, height as f32]);
     }
 
@@ -119,6 +266,9 @@ impl Recorder {
     pub fn save(&mut self) -> i32 {
         let count = self.save_count;
         self.save_count += 1;
+        if self.track {
+            self.stack.push((self.matrix, self.clip));
+        }
         self.data.push(op::SAVE);
         count
     }
@@ -128,6 +278,10 @@ impl Recorder {
             return;
         }
         self.save_count -= 1;
+        if let Some((m, c)) = self.stack.pop() {
+            self.matrix = m;
+            self.clip = c;
+        }
         self.data.push(op::RESTORE);
     }
 
@@ -136,13 +290,24 @@ impl Recorder {
         if self.save_count <= count {
             return;
         }
-        self.save_count = count;
+        while self.save_count > count {
+            if let Some((m, c)) = self.stack.pop() {
+                self.matrix = m;
+                self.clip = c;
+            }
+            self.save_count -= 1;
+        }
         self.add(&[op::RESTORE_TO_COUNT, count as f32]);
     }
 
     pub fn translate(&mut self, dx: f32, dy: f32) {
         if dx == 0.0 && dy == 0.0 {
             return;
+        }
+        if self.track {
+            let m = &mut self.matrix;
+            m[2] = m[0] * dx + (m[1] * dy + m[2]);
+            m[5] = m[3] * dx + (m[4] * dy + m[5]);
         }
         self.add(&[op::TRANSLATE, dx, dy]);
     }
@@ -151,21 +316,55 @@ impl Recorder {
         if sx == 1.0 && sy == 1.0 {
             return;
         }
+        if self.track {
+            let m = &mut self.matrix;
+            m[0] *= sx;
+            m[3] *= sx;
+            m[6] *= sx;
+            m[1] *= sy;
+            m[4] *= sy;
+            m[7] *= sy;
+        }
         self.add(&[op::SCALE, sx, sy]);
     }
 
     /// Concat(ref SKMatrix): [scaleX skewX transX skewY scaleY transY persp0 persp1 persp2].
     pub fn concat(&mut self, m: &[f32; 9]) {
-        if *m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+        if *m == IDENTITY {
             return;
+        }
+        if self.track {
+            self.matrix = pre_concat(&self.matrix, m);
         }
         self.data.push(op::CONCAT);
         self.data.extend_from_slice(m);
     }
 
     pub fn clip_rect(&mut self, l: f32, t: f32, r: f32, b: f32) {
-        // SKClipOperation.Intersect (1), antialias false
+        // SKClipOperation.Intersect (1), antialias false: the device clip is the mapped rect, rounded
         self.add(&[op::CLIP_RECT, l, t, r, b, 1.0, 0.0]);
+        if !self.track {
+            return;
+        }
+        let d = map_rect(&self.matrix, [l, t, r, b]);
+        let ri = [round_to_int(d[0]), round_to_int(d[1]), round_to_int(d[2]), round_to_int(d[3])];
+        let c = self.clip;
+        let (nl, nt, nr, nb) = (c[0].max(ri[0]), c[1].max(ri[1]), c[2].min(ri[2]), c[3].min(ri[3]));
+        self.clip = if nl < nr && nt < nb { [nl, nt, nr, nb] } else { [0, 0, 0, 0] };
+    }
+
+    /// SKCanvas.LocalClipBounds: the device clip outset by 1, mapped back to local space (empty when the clip is
+    /// empty or the matrix has no inverse).
+    pub fn local_clip_bounds(&self) -> [f32; 4] {
+        debug_assert!(self.track, "the canvas matrix is tracked only while a gradient paint is alive");
+        let c = self.clip;
+        if c[0] >= c[2] || c[1] >= c[3] {
+            return [0.0; 4];
+        }
+        match invert(&self.matrix) {
+            None => [0.0; 4],
+            Some(inv) => map_rect(&inv, [(c[0] - 1) as f32, (c[1] - 1) as f32, (c[2] + 1) as f32, (c[3] + 1) as f32]),
+        }
     }
 
     pub fn clear(&mut self, c: Color) {
@@ -193,9 +392,9 @@ impl Recorder {
             p.miter,
             if p.antialias { 1.0 } else { 0.0 },
             3.0, // SKBlendMode.SrcOver
-            -1.0,
-            -1.0,
-            -1.0,
+            p.shader as f32,
+            p.color_filter as f32,
+            p.image_filter as f32,
             p.path_effect as f32,
             0.0, // dither
         ]);
@@ -268,6 +467,58 @@ impl Recorder {
         let id = self.path(commands);
         self.static_paths.insert(key, id);
         id
+    }
+
+    /// SKShader.CreateLinearGradient: defined once per frame by the shader object (`key`, unique per shader).
+    pub fn linear_gradient(&mut self, key: u32, start: (f32, f32), end: (f32, f32), colors: &[Color], tile: u8) -> i32 {
+        if let Some(&id) = self.objects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.insert(key, id);
+        self.add(&[op::LINEAR_GRADIENT, id as f32, start.0, start.1, end.0, end.1, tile as f32, colors.len() as f32]);
+        for c in colors {
+            self.add(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+        }
+        self.data.push(0.0); // no positions
+        id as i32
+    }
+
+    /// SKColorFilter.CreateBlendMode, by the filter object (`key`).
+    pub fn blend_color_filter(&mut self, key: u32, c: Color, mode: u8) -> i32 {
+        if let Some(&id) = self.objects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.insert(key, id);
+        self.add(&[op::BLEND_COLOR_FILTER, id as f32, c.r as f32, c.g as f32, c.b as f32, c.a as f32, mode as f32]);
+        id as i32
+    }
+
+    /// SKImageFilter.CreateDropShadow (no input), by the filter object (`key`).
+    pub fn drop_shadow(&mut self, key: u32, dx: f32, dy: f32, sx: f32, sy: f32, c: Color) -> i32 {
+        if let Some(&id) = self.objects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.insert(key, id);
+        self.add(&[
+            op::DROP_SHADOW_FILTER,
+            id as f32,
+            dx,
+            dy,
+            sx,
+            sy,
+            c.r as f32,
+            c.g as f32,
+            c.b as f32,
+            c.a as f32,
+            -1.0,
+        ]);
+        id as i32
     }
 
     /// The native dash effect of a paint (SKPathEffect.CreateDash): defined once per frame, at its first use, and

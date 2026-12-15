@@ -5,6 +5,7 @@ use crate::axis::{Axis, Orientation};
 use crate::drawing::{
     Align, Geom, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
 };
+use crate::legend::LegendPosition;
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
 use crate::series::{Series, SeriesContext, SeriesKind};
@@ -180,6 +181,16 @@ pub struct Chart {
     pub title: Option<Title>,
     pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
+    pub legend: crate::legend::Legend,
+    pub legend_position: LegendPosition,
+    pub legend_text_paint: Option<Rc<Paint>>,
+    /// LegendTextSize: the theme's when negative.
+    pub legend_text_size: f64,
+    pub legend_background_paint: Option<Rc<Paint>>,
+    /// The theme's paints (one instance each, created when the theme initializes).
+    pub theme: crate::elements::ThemePaints,
+    title_height: f32,
+    legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
     pub defaults: Vec<(String, crate::json::Json)>,
     pub width: f32,
@@ -215,6 +226,17 @@ impl Chart {
             title: None,
             draw_margin_frame: None,
             background: None,
+            legend: crate::legend::Legend::new(),
+            legend_position: LegendPosition::Hidden,
+            legend_text_paint: None,
+            legend_text_size: -1.0,
+            legend_background_paint: None,
+            theme: crate::elements::ThemePaints {
+                tooltip_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
+                legend_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
+            },
+            title_height: 0.0,
+            legend_size: (0.0, 0.0),
             defaults: Vec::new(),
             width: 900.0,
             height: 600.0,
@@ -283,17 +305,21 @@ impl Chart {
             if !s.is_visible {
                 continue;
             }
-            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[0], &mut self.y_axes[0]);
+            // GetXAxis / GetYAxis: an index out of range is the first axis
+            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
             if b.is_empty {
                 continue;
             }
-            let x = &mut self.x_axes[0];
+            // AppendLimits
+            let x = &mut self.x_axes[xi];
             x.data_bounds.append_bounds(&b.secondary);
             x.visible_data_bounds.append_bounds(&b.visible_secondary);
-            let y = &mut self.y_axes[0];
+            let y = &mut self.y_axes[yi];
             y.data_bounds.append_bounds(&b.primary);
             y.visible_data_bounds.append_bounds(&b.visible_primary);
-            are_all_columns &= s.kind == SeriesKind::Column;
+            are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
         for a in self.x_axes.iter_mut().chain(self.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
@@ -320,11 +346,13 @@ impl Chart {
             let size = t.hit_box_size();
             m.t = size.1;
             ts = size.1;
+            self.title_height = size.1;
         }
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
         m.t = ts;
         m.b = bs;
         m.l = ls;
-        m.r = 0.0;
+        m.r = rs;
         self.set_draw_margin(m);
 
         let (cw, ch) = self.st.control_size;
@@ -506,12 +534,15 @@ impl Chart {
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
-            let (xa, ya) = (&self.x_axes[0], &self.y_axes[0]);
             let s = &mut self.series[i];
+            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let (xa, ya) = (&self.x_axes[xi], &self.y_axes[yi]);
             match s.kind {
+                SeriesKind::Line if s.range => s.invalidate_range_line(&mut self.st, xa, ya, first),
                 SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
-                SeriesKind::Column => s.invalidate_column(&mut self.st, &ctx, i, xa, ya, first),
+                SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
             }
             s.remove_old_paints(&mut self.st);
@@ -528,10 +559,54 @@ impl Chart {
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
-            s.soft_delete_or_dispose(&mut self.st, self.x_axes.first(), self.y_axes.first());
+            let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
+            s.soft_delete_or_dispose(&mut self.st, xa, ya);
         }
 
         self.st.canvas.invalidate();
+    }
+
+    /// Chart.DrawLegend: the legend's size goes to the side it is at.
+    fn draw_legend(&mut self, ts: &mut f32, bs: &mut f32, ls: &mut f32, rs: &mut f32) {
+        if self.legend_position == LegendPosition::Hidden {
+            self.legend.hide(&mut self.st);
+            return;
+        }
+        let text_paint = match &self.legend_text_paint {
+            Some(p) => p.clone(),
+            None => self.theme.legend_text_paint.clone(),
+        };
+        let input = crate::legend::LegendInput {
+            position: self.legend_position,
+            control_size: self.st.control_size,
+            series: &self.series,
+            text_paint,
+            text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
+            theme: &self.theme,
+        };
+        self.legend_size = self.legend.measure(&input);
+        match self.legend_position {
+            LegendPosition::Top => *ts += self.legend_size.1,
+            LegendPosition::Left => *ls += self.legend_size.0,
+            LegendPosition::Right => *rs += self.legend_size.0,
+            LegendPosition::Bottom => *bs += self.legend_size.1,
+            LegendPosition::Hidden => {}
+        }
+        let location = self.legend_location();
+        self.legend.draw(&mut self.st, self.legend_background_paint.as_ref(), location);
+    }
+
+    /// Chart.GetLegendPosition.
+    fn legend_location(&self) -> (f32, f32) {
+        let (w, h) = self.st.control_size;
+        let (lw, lh) = self.legend_size;
+        match self.legend_position {
+            LegendPosition::Top => (w * 0.5 - lw * 0.5, self.title_height),
+            LegendPosition::Bottom => (w * 0.5 - lw * 0.5, h - lh),
+            LegendPosition::Left => (0.0, h * 0.5 - lh * 0.5),
+            LegendPosition::Right => (w - lw, h * 0.5 - lh * 0.5),
+            LegendPosition::Hidden => (0.0, 0.0),
+        }
     }
 
     /// SourceGenDrawnView.RenderFrame: a frame when the canvas is not valid.

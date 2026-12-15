@@ -12,6 +12,7 @@ use crate::drawing::DashEffect;
 use crate::expr::{Expr, Val};
 use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
+use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
 use crate::section::Section;
 use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
@@ -58,19 +59,45 @@ pub fn parse_color(s: &str) -> R<Color> {
 
 /// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
 /// "pathEffect", "fontFamily"} (the path effect a {"type": "dash", "array", "phase"}).
+/// A paint of a drawn element template (Spec.Convert).
+pub fn paint_value(v: &Json, style: u8) -> R<Option<Rc<crate::drawing::Paint>>> {
+    paint(v, style, "paint")
+}
+
 fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
+    let mut gradient = None;
     let (color, thickness) = match v {
         Json::Null => return Ok(None),
         Json::Str(s) => (parse_color(s)?, 1.0),
         Json::Obj(_) => {
-            if v.get("type").and_then(|t| t.as_str()).unwrap_or("solid") != "solid" {
-                return Err(format!("'{what}': only solid paints are in the Rust port yet"));
-            }
+            let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("solid");
+            let allowed: &[&str] = match kind {
+                "solid" => &["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"],
+                "linearGradient" => &["type", "stops", "start", "end", "strokeThickness", "strokeCap"],
+                _ => return Err(format!("'{what}': '{kind}' paints are not in the Rust port yet")),
+            };
             for (k, _) in obj(v)? {
-                if !["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"].contains(&k.as_str())
-                {
+                if !allowed.contains(&k.as_str()) {
                     return Err(format!("'{what}': paint property '{k}' is not in the Rust port yet"));
                 }
+            }
+            if kind == "linearGradient" {
+                let stops = v.get("stops").and_then(|x| x.as_arr()).ok_or("a linear gradient needs \"stops\"")?;
+                let stops = stops
+                    .iter()
+                    .map(|c| c.as_str().ok_or_else(|| "a stop must be a color".to_string()).and_then(parse_color))
+                    .collect::<R<Vec<Color>>>()?;
+                let point = |key: &str, d: (f32, f32)| -> R<(f32, f32)> {
+                    match v.get(key) {
+                        None => Ok(d),
+                        Some(p) => {
+                            let a =
+                                p.as_arr().filter(|a| a.len() == 2).ok_or_else(|| format!("'{key}' must be [x, y]"))?;
+                            Ok((num(&a[0], key)? as f32, num(&a[1], key)? as f32))
+                        }
+                    }
+                };
+                gradient = Some((stops, point("start", (0.0, 0.5))?, point("end", (1.0, 0.5))?));
             }
             let c = match v.get("color") {
                 Some(Json::Str(s)) => parse_color(s)?,
@@ -84,7 +111,14 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
         }
         _ => return Err(format!("'{what}' must be a paint")),
     };
-    let p = crate::drawing::Paint::solid(color, thickness);
+    let p = match gradient {
+        None => crate::drawing::Paint::solid(color, thickness),
+        Some((stops, start, end)) => {
+            let p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
+            p.stroke_thickness.set(thickness, &p.valid);
+            p
+        }
+    };
     p.style.set(style);
     if let Some(cap) = v.get("strokeCap") {
         // SKStrokeCap (Enum.Parse, case-insensitive)
@@ -433,6 +467,10 @@ fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
             a.show_separator_lines = boolean(x, k)?;
             "showSeparatorLines"
         }
+        "isVisible" => {
+            a.is_visible = boolean(x, k)?;
+            "isVisible"
+        }
         "forceStepToMin" => {
             a.force_step_to_min = boolean(x, k)?;
             "forceStepToMin"
@@ -510,6 +548,7 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("dateTimePoint") => Ok(ModelKind::DateTimePoint),
             Some("timeSpanPoint") => Ok(ModelKind::TimeSpanPoint),
             Some("object") => Ok(ModelKind::Object),
+            Some("rangeValue") => Ok(ModelKind::RangeValue),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
         };
@@ -540,7 +579,7 @@ fn model_of(v: &Json) -> R<ModelKind> {
                 return Err("FinancialPoint (financial series) is not in the Rust port yet".into());
             }
             if keys.len() == 2 && has("low") && has("high") {
-                return Err("RangeValue (range series) is not in the Rust port yet".into());
+                return Ok(ModelKind::RangeValue);
             }
             if has("x") || has("y") {
                 return Ok(ModelKind::ObservablePoint);
@@ -625,6 +664,25 @@ fn item(x: &Json, model: ModelKind) -> R<Item> {
                 entity(Model::Point(px, py))
             }
         }
+        ModelKind::RangeValue => {
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("a RangeValue is an object with low and high".into()),
+            };
+            if let Some((k, _)) =
+                o.iter().find(|(k, _)| !k.eq_ignore_ascii_case("low") && !k.eq_ignore_ascii_case("high"))
+            {
+                return Err(format!("RangeValue property '{k}' is not in the Rust port yet"));
+            }
+            // Spec.Convert: an ISO date where a number is expected is its ticks
+            let value = |name: &str| -> R<Option<f64>> {
+                match field(o, name) {
+                    Some(v @ Json::Str(_)) => Ok(Some(date_time(v, name)? as f64)),
+                    v => opt_num(v, name),
+                }
+            };
+            entity(Model::Range(value("low")?, value("high")?))
+        }
         ModelKind::Object => match x {
             Json::Obj(o) => entity(Model::Object(o.clone())),
             _ => Err("an object model item must be an object".into()),
@@ -656,6 +714,50 @@ fn item(x: &Json, model: ModelKind) -> R<Item> {
             entity(Model::Point(Some(ticks as f64), opt_num(field(o, "value"), "value")?))
         }
     }
+}
+
+/// Runtime.SetKeyed: a "set" of the values of a keyed series reuses the item with the same key (its fields
+/// updated), so the points keep their identity and move to their new place.
+fn keyed_values(current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Vec<Item>> {
+    let key_of = |fields: &[(String, Json)]| -> Option<String> {
+        let (_, x) = fields.iter().find(|(k, _)| k == key)?;
+        Some(crate::expr::json_val(Some(x)).ok()?.text().unwrap_or_default())
+    };
+    let mut by_key: Vec<(String, Rc<Entity>)> = Vec::new();
+    for it in current {
+        let Item::Entity(e) = it else { continue };
+        let k = match &*e.model.borrow() {
+            Model::Object(fields) => key_of(fields),
+            _ => None,
+        };
+        let Some(k) = k else { continue };
+        if by_key.iter().any(|(o, _)| *o == k) {
+            return Err(format!("an item with the same key ('{k}') has already been added"));
+        }
+        by_key.push((k, e.clone()));
+    }
+    let mut next = Vec::new();
+    for x in v.as_arr().ok_or("'values' must be an array")? {
+        let k = match x {
+            Json::Obj(o) => key_of(o).unwrap_or_default(),
+            _ => String::new(),
+        };
+        match by_key.iter().find(|(o, _)| *o == k) {
+            Some((_, e)) => {
+                if let (Model::Object(fields), Json::Obj(o)) = (&mut *e.model.borrow_mut(), x) {
+                    for (name, value) in o {
+                        match fields.iter_mut().find(|(f, _)| f == name) {
+                            Some(slot) => slot.1 = value.clone(),
+                            None => fields.push((name.clone(), value.clone())),
+                        }
+                    }
+                }
+                next.push(Item::Entity(e.clone()));
+            }
+            None => next.push(item(x, model)?),
+        }
+    }
+    Ok(next)
 }
 
 /// Mappings.Build: {"x", "y", "weight"} expressions (the financial and the 'primary' forms are not ported).
@@ -738,8 +840,21 @@ fn point_animation_from(v: &Json) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 8] =
-    ["series", "line", "stepLine", "column", "scatter", "stackedArea", "stackedStepArea", "stackedColumn"];
+const DEFAULT_KEYS: [&str; 13] = [
+    "series",
+    "line",
+    "stepLine",
+    "column",
+    "row",
+    "rangeColumn",
+    "rangeRow",
+    "scatter",
+    "stackedArea",
+    "stackedStepArea",
+    "stackedColumn",
+    "stackedRow",
+    "axis",
+];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
 fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
@@ -804,13 +919,21 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
         let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine);
         let key: &'static str = match k.as_str() {
             "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" => continue,
+            "key" => {
+                s.key = Some(x.as_str().ok_or("'key' must be a field name")?.to_string());
+                continue;
+            }
             "id" => {
                 s.spec_id = x.as_str().map(String::from);
                 continue;
             }
             "name" => {
                 s.name = x.as_str().map(String::from);
-                continue;
+                "name"
+            }
+            "isVisibleAtLegend" => {
+                s.is_visible_at_legend = boolean(x, k)?;
+                "isVisibleAtLegend"
             }
             // hover only (step 4): no effect on what is drawn
             "isHoverable" | "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => continue,
@@ -908,6 +1031,73 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
                 s.zindex = num(x, k)?;
                 "zIndex"
             }
+            "scalesXAt" => {
+                s.scales_x_at = num(x, k)? as usize;
+                "scalesXAt"
+            }
+            "scalesYAt" => {
+                s.scales_y_at = num(x, k)? as usize;
+                "scalesYAt"
+            }
+            "showDataLabels" => {
+                only(kind == SeriesKind::Column)?;
+                s.show_data_labels = boolean(x, k)?;
+                "showDataLabels"
+            }
+            "dataLabelsPaint" => {
+                only(kind == SeriesKind::Column)?;
+                // the setter: a paint shows the labels
+                s.data_labels_paint = paint(x, crate::drawing::STYLE_TEXT, k)?;
+                s.show_data_labels = s.data_labels_paint.is_some();
+                "dataLabelsPaint"
+            }
+            "dataLabelsSize" => {
+                s.data_labels_size = num(x, k)?;
+                "dataLabelsSize"
+            }
+            "dataLabelsRotation" => {
+                s.data_labels_rotation = num(x, k)?;
+                "dataLabelsRotation"
+            }
+            "dataLabelsMaxWidth" => {
+                s.data_labels_max_width = num(x, k)?;
+                "dataLabelsMaxWidth"
+            }
+            "dataLabelsPadding" => {
+                s.data_labels_padding = padding(x)?;
+                "dataLabelsPadding"
+            }
+            "dataLabelsPosition" => {
+                s.data_labels_position = x
+                    .as_str()
+                    .and_then(crate::series::LabelsPosition::parse)
+                    .ok_or("'dataLabelsPosition' must be end, start, middle, top, bottom, left or right")?;
+                "dataLabelsPosition"
+            }
+            "dataLabelsTranslate" => {
+                let a = x.as_arr().filter(|a| a.len() == 2).ok_or("'dataLabelsTranslate' must be [x, y]")?;
+                s.data_labels_translate = Some((num(&a[0], k)? as f32, num(&a[1], k)? as f32));
+                "dataLabelsTranslate"
+            }
+            "dataLabelsFormatter" => {
+                let t = x.as_str().ok_or("'dataLabelsFormatter' must be a template")?;
+                let names = crate::series::POINT_NAMES;
+                s.data_labels_formatter =
+                    Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                "dataLabelsFormatter"
+            }
+            "pointStyle" => {
+                s.point_style.clear();
+                for (name, t) in obj(x)? {
+                    if name != "fill" && name != "stroke" {
+                        return Err(format!("pointStyle '{name}' is not in the Rust port yet"));
+                    }
+                    let t = t.as_str().ok_or("a pointStyle entry must be a template")?;
+                    let names = crate::series::POINT_NAMES;
+                    s.point_style.push((name.clone(), Rc::new(Template::parse_with(t, &names, None)?)));
+                }
+                continue;
+            }
             _ => return Err(format!("series property '{k}' is not in the Rust port yet")),
         };
         if !s.user_set.contains(&key) {
@@ -978,6 +1168,26 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             "margin" => {}
             // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
             "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
+            "legendPosition" | "legendTextPaint" | "legendTextSize" | "legendBackgroundPaint" => {
+                chart_prop(&mut c, k, x)?
+            }
+            "legend" => {
+                if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
+                    return Err("'legend' must be a \"legend\"".into());
+                }
+                let mut t = crate::legend::LegendTemplate { layout: None, item: None };
+                for (lk, lv) in obj(x)? {
+                    match lk.as_str() {
+                        "type" | "$comment" => {}
+                        "layout" => t.layout = Some(crate::elements::ElementTemplate::parse(lv, &[])?),
+                        "item" => {
+                            t.item = Some(crate::elements::ElementTemplate::parse(lv, &["series", "visible", "index"])?)
+                        }
+                        _ => return Err(format!("legend property '{lk}' is not in the Rust port yet")),
+                    }
+                }
+                c.legend.template = Some(t);
+            }
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {
                     c.sections.push(section_from(sec)?);
@@ -999,22 +1209,47 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             }
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
-                    c.x_axes.push(axis_from(a)?);
+                    c.x_axes.push(axis_from(&with_defaults(a, &c.defaults)?)?);
                 }
             }
             "yAxes" => {
                 for a in x.as_arr().ok_or("'yAxes' must be an array")? {
-                    c.y_axes.push(axis_from(a)?);
+                    c.y_axes.push(axis_from(&with_defaults(a, &c.defaults)?)?);
                 }
             }
             "background" => c.background = Some(parse_color(x.as_str().ok_or("'background' must be a color")?)?),
             _ => return Err(format!("chart property '{k}' is not in the Rust slice")),
         }
     }
-    if c.x_axes.len() > 1 || c.y_axes.len() > 1 {
-        return Err("one x axis and one y axis in the Rust port yet (multiple axes are step 4, with the legend)".into());
-    }
     Ok(c)
+}
+
+/// An axis with the "defaults" of its type ("axis") applied first: the axis' own properties win.
+fn with_defaults(v: &Json, defaults: &[(String, Json)]) -> R<Json> {
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("axis");
+    let Some((_, d)) = defaults.iter().find(|(k, _)| k == kind) else { return Ok(v.clone()) };
+    let own = obj(v)?;
+    let mut merged: Vec<(String, Json)> =
+        obj(d)?.iter().filter(|(k, _)| !own.iter().any(|(o, _)| o == k)).cloned().collect();
+    merged.extend(own.iter().cloned());
+    Ok(Json::Obj(merged))
+}
+
+/// The chart properties a "set" operation can change too.
+fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
+    match k {
+        "legendPosition" => {
+            c.legend_position = x
+                .as_str()
+                .and_then(LegendPosition::parse)
+                .ok_or("'legendPosition' must be hidden, top, left, right or bottom")?
+        }
+        "legendTextPaint" => c.legend_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+        "legendTextSize" => c.legend_text_size = num(x, k)?,
+        "legendBackgroundPaint" => c.legend_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        _ => return Err(format!("'set {k}' on a chart is not in the Rust port yet")),
+    }
+    Ok(())
 }
 
 pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
@@ -1192,7 +1427,10 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             };
             match path {
                 "values" => {
-                    s.values = values_from(v, s.model)?;
+                    s.values = match &s.key {
+                        Some(key) => keyed_values(&s.values, key, v, s.model)?,
+                        None => values_from(v, s.model)?,
+                    };
                     check_mapping(s)?;
                 }
                 "lineSmoothness" => s.line_smoothness = tmp.line_smoothness,
@@ -1207,6 +1445,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 "maxBarWidth" => s.max_bar_width = tmp.max_bar_width,
                 "zIndex" => s.zindex = tmp.zindex,
                 "name" => s.name = tmp.name,
+                "isVisibleAtLegend" => s.is_visible_at_legend = tmp.is_visible_at_legend,
                 "stroke" => replace(&mut s.stroke, tmp.stroke, &mut s.deleting),
                 "fill" => replace(&mut s.fill, tmp.fill, &mut s.deleting),
                 "geometryFill" => replace(&mut s.geometry_fill, tmp.geometry_fill, &mut s.deleting),
@@ -1219,6 +1458,13 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 }
             }
             chart.pending = true;
+            Ok(())
+        }
+        ("set", None) if t == Target::Chart => {
+            let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+            let v = op.get("value").ok_or("'value' is required")?;
+            chart_prop(chart, path, v)?;
+            chart.pending = true; // a property changed -> Update
             Ok(())
         }
         ("addSeries", None) if t == Target::Chart => {
