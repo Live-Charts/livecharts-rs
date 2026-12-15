@@ -30,6 +30,19 @@ public sealed class Expr
 
     public object? Evaluate(Func<string, object?> names) => _eval(names);
 
+    /// <summary>
+    /// The clock now() reads, in milliseconds: null is the local wall clock (DateTime.Now); a host that controls the
+    /// animation clock sets it (HostEngine.SetClock), and now() is then the Unix epoch (1970-01-01T00:00:00, an
+    /// unspecified kind) plus that many milliseconds, so a spec that shows it is reproducible (spec/SPEC.md 4a).
+    /// </summary>
+    public static Func<long>? ControlledClock { get; set; }
+
+    private static DateTime Now() => ControlledClock is { } clock
+        ? new DateTime(UnixEpochTicks + clock() * TimeSpan.TicksPerMillisecond)
+        : DateTime.Now;
+
+    private const long UnixEpochTicks = 621355968000000000;
+
     public static Expr Parse(string text) => Parse(text, 0, out var end) is var e && SkipWs(text, end) == text.Length
         ? e
         : throw new SpecException($"unexpected '{text[SkipWs(text, end)..]}' in expression '{text}'");
@@ -179,7 +192,7 @@ public sealed class Expr
                 "lower" => new(n => A(n, 0)?.ToString()?.ToLowerInvariant()),
                 "string" => new(n => A(n, 0)?.ToString()),
                 "isNull" => new(n => A(n, 0) is null),
-                "now" => new(_ => DateTime.Now),
+                "now" => new(_ => Now()),
                 "date" => new(n => A(n, 0) is DateTime dt ? dt : new DateTime((long)Num(A(n, 0)))), // ticks -> DateTime
                 _ => throw new SpecException($"unknown function '{f}'")
             };
