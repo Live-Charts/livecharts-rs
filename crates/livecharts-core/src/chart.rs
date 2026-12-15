@@ -13,6 +13,7 @@ use crate::recorder::Recorder;
 use crate::scene::{GeomId, Marker, PaintId, Scene};
 use crate::series::{Point, PointId, Series, SeriesContext, SeriesKind};
 use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
+use crate::zoom::{self, AxisRef, Gesture, LimitChange, Sibling, ZoomDirection};
 
 /// An event as a chart raises it: its name and payload, without the JSON around them, so an event nobody handles
 /// (UpdateStarted on every measure) costs no allocation until the host reads it.
@@ -25,6 +26,14 @@ pub struct Event {
 pub struct Hover {
     hovered: Vec<(usize, PointId)>,
     changed: bool,
+}
+
+/// What a pointer handler asked its throttlers for: the hover (the tooltip throttler) and a pan step (the panning
+/// throttler). The engine runs them after the handler, the pan first.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Pipelines {
+    pub hover: bool,
+    pub pan: bool,
 }
 
 /// ZoomAndPanMode flags.
@@ -107,6 +116,10 @@ impl Bounds {
             self.padding_max = b.padding_max;
         }
         self.is_empty = false;
+    }
+    /// Delta.
+    pub fn delta(&self) -> f64 {
+        self.max - self.min
     }
 }
 
@@ -291,10 +304,33 @@ pub struct Chart {
     auto_placement: Placement,
     /// ZoomMode (ZoomAndPanMode flags, [`ZOOM_PAN_X`]...).
     pub zoom_mode: u8,
-    /// _isPointerDown, _isPanning and _pointerPreviousPanningPosition.
+    /// DrawMargin (left, top, right, bottom; NaN = Margin.Auto, the measured margin).
+    pub draw_margin: [f32; 4],
+    /// MatchAxesScreenDataRatio (SharedAxes.MatchAxesScreenDataRatio on DrawMarginDefined).
+    pub match_axes_screen_data_ratio: bool,
+    /// ZoomingSpeed, and the value the last measure read (_zoomingSpeed, what zooming uses).
+    pub zooming_speed: f64,
+    zooming_speed_measured: f64,
+    /// The host's button state (pressed from a down until its up, whatever the button): the spec's pointer events
+    /// carry it.
+    pub(crate) pressed: bool,
+    /// _isPointerDown, _isPanning, _pointerPreviousPanningPosition and _pointerPanningPosition.
     pub(crate) pointer_down: bool,
     pub(crate) panning: bool,
-    pan_start: (f32, f32),
+    pan_previous: (f32, f32),
+    pan_position: (f32, f32),
+    /// _isTooltipCanceled: a pan closed the tooltip, the pointer-driven hover is off until the pointer up.
+    tooltip_canceled: bool,
+    /// _sectionZoomingStart and the zooming section (_zoomingSection: its rectangle and paint, created by the
+    /// first section, dropped by an unload).
+    section_start: Option<(f32, f32)>,
+    zooming_section: Option<(GeomId, PaintId)>,
+    /// The zoom's debounced fit (_zoommingDebouncer: FitAllOnZoom with the last zoom's flags), waiting for the
+    /// host's timer ([`crate::engine::Engine::zoom_fit`]).
+    pub fit_pending: Option<u8>,
+    /// _sharedEvents: the shared-axes group whose charts share this chart's crosshairs and pointer leave (the
+    /// last group whose axis this chart measured), until an unload.
+    pub shared_events: Option<u32>,
     /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
     crosshair_ready: bool,
     /// The events the chart raised since the engine last took them (Chart's DataPointerDown, HoveredPointsChanged
@@ -382,9 +418,20 @@ impl Chart {
             active_points: Vec::new(),
             auto_placement: Placement::Top,
             zoom_mode: 0,
+            draw_margin: [f32::NAN; 4],
+            match_axes_screen_data_ratio: false,
+            zooming_speed: 0.2,
+            zooming_speed_measured: 0.0,
+            pressed: false,
             pointer_down: false,
             panning: false,
-            pan_start: (0.0, 0.0),
+            pan_previous: (0.0, 0.0),
+            pan_position: (0.0, 0.0),
+            tooltip_canceled: false,
+            section_start: None,
+            zooming_section: None,
+            fit_pending: None,
+            shared_events: None,
             crosshair_ready: false,
             events: Vec::new(),
             title_height: 0.0,
@@ -448,13 +495,16 @@ impl Chart {
     /// drawn again, which can raise HoveredPointsChanged; then UpdateStarted), so it is in steps the engine runs
     /// with the behaviors between them: this layout (true when something was drawn), then, when it drew,
     /// [`Chart::tooltip_open`] → [`Chart::hover_enter`] / [`Chart::hover_show`], then [`Chart::measured`].
-    pub fn measure(&mut self) -> bool {
+    ///
+    /// `siblings`: the other charts' axes that share an axis with this chart ([`crate::zoom`]): its series' bounds
+    /// are appended to them too, and the screen data ratio sets their limits.
+    pub fn measure(&mut self, siblings: &mut [Sibling]) -> bool {
         if !self.loaded {
             return false;
         }
         let mut kind = std::mem::take(&mut self.kind);
         let drawn = match &mut kind {
-            ChartKind::Cartesian(v) => self.measure_cartesian(v),
+            ChartKind::Cartesian(v) => self.measure_cartesian(v, siblings),
             ChartKind::Pie(v) => self.measure_pie(v),
             ChartKind::Polar(v) => self.measure_polar(v),
             ChartKind::Treemap => self.measure_hierarchy(true),
@@ -497,16 +547,6 @@ impl Chart {
         self.kind = kind;
     }
 
-    /// The hover pipeline runs after a pointer handler: a map's runs on a move without the button down (its
-    /// tooltip throttler), the other charts' after a move or a press.
-    pub fn hovers_after(&self, kind: i32) -> bool {
-        if self.is_map() {
-            kind == 0 && !self.pointer_down && !self.panning
-        } else {
-            kind <= 1
-        }
-    }
-
     pub fn is_map(&self) -> bool {
         matches!(self.kind, ChartKind::Map(_))
     }
@@ -529,9 +569,10 @@ impl Chart {
     }
 
     /// CartesianChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
-    fn measure_cartesian(&mut self, v: &mut CartesianView) -> bool {
+    fn measure_cartesian(&mut self, v: &mut CartesianView, siblings: &mut [Sibling]) -> bool {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
+        self.zooming_speed_measured = self.zooming_speed;
         if v.x_axes.is_empty() {
             v.x_axes.push(Axis::new()); // the virtual axis (kept between measures, until an unload)
             v.virtual_x = true;
@@ -589,13 +630,9 @@ impl Chart {
             if b.is_empty {
                 continue;
             }
-            // AppendLimits
-            let x = &mut v.x_axes[xi];
-            x.data_bounds.append_bounds(&b.secondary);
-            x.visible_data_bounds.append_bounds(&b.visible_secondary);
-            let y = &mut v.y_axes[yi];
-            y.data_bounds.append_bounds(&b.primary);
-            y.visible_data_bounds.append_bounds(&b.visible_primary);
+            // AppendLimits (and the axes they share them with)
+            zoom::append_limits(v, siblings, AxisRef { x: true, i: xi }, &b.secondary, &b.visible_secondary);
+            zoom::append_limits(v, siblings, AxisRef { x: false, i: yi }, &b.primary, &b.visible_primary);
             are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
         for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
@@ -714,9 +751,18 @@ impl Chart {
                 m.b = s.1 * 0.5;
             }
         }
-        self.set_draw_margin(m);
+        // the view's DrawMargin: a side that is not Auto (NaN) replaces the measured one
+        let dm = self.draw_margin;
+        let side = |set: f32, measured: f32| if set.is_nan() { measured } else { set };
+        let actual = Padding { l: side(dm[0], m.l), t: side(dm[1], m.t), r: side(dm[2], m.r), b: side(dm[3], m.b) };
+        self.set_draw_margin(actual);
         if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
             return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
+        }
+        // DrawMarginDefined
+        if self.match_axes_screen_data_ratio {
+            // one X and one Y axis (the load checks it); the limits are set without notifying
+            let _ = zoom::match_screen_data_ratio(&self.st, v, siblings, &mut Vec::new());
         }
 
         self.add_title_to_chart();
@@ -1347,9 +1393,9 @@ impl Chart {
         self.is_pointer_in = true;
     }
 
-    /// Whether the pointer is down (since a pointer down, until the pointer up).
+    /// The host's button state: pressed from a down until its up (the spec's pointer events carry it).
     pub fn is_pressed(&self) -> bool {
-        self.pointer_down
+        self.pressed
     }
 
     /// IsPanEnabled: a cartesian chart whose ZoomMode pans.
@@ -1357,11 +1403,9 @@ impl Chart {
         matches!(self.kind, ChartKind::Cartesian(_)) && self.zoom_mode & (ZOOM_PAN_X | ZOOM_PAN_Y) != 0
     }
 
-    /// InvokePointerMove (CartesianChartEngine's first: the crosshairs); the engine then runs the pipeline it asks
-    /// its throttler for, the hover. Err (not ported yet) when the move starts panning (step 12).
-    pub fn pointer_move(&mut self, x: f32, y: f32) -> Result<(), String> {
+    /// CartesianChartEngine.InvalidateCrosshairs for this chart's axes (_crosshair: after a measure).
+    pub fn invalidate_crosshairs(&mut self, x: f32, y: f32) {
         if let ChartKind::Cartesian(v) = &mut self.kind {
-            // InvalidateCrosshairs
             if self.crosshair_ready {
                 let (nx, ny) = (v.x_axes.len(), v.y_axes.len());
                 for i in 0..(nx + ny) {
@@ -1370,27 +1414,52 @@ impl Chart {
                 }
             }
         }
+    }
+
+    /// InvokePointerMove: the crosshairs (CartesianChartEngine's, the shared charts' are the engine's), then a
+    /// zooming section grows, or the base handler: a press that moved more than 5 px on a chart that pans starts
+    /// panning (the tooltip closes and the hover stops until the pointer up). Returns the pipelines the handler
+    /// asked its throttlers for.
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> Pipelines {
+        self.invalidate_crosshairs(x, y);
+        if self.section_start.is_some() && matches!(self.kind, ChartKind::Cartesian(_)) {
+            self.grow_zooming_section(x, y);
+            return Pipelines::default();
+        }
         self.pointer_position = (x, y);
         self.is_pointer_in = true;
         self.with_map(|c, v| c.map_pointer_move(v, (x, y)));
         if self.pointer_down && !self.panning && self.pan_enabled() {
-            let (dx, dy) = (x - self.pan_start.0, y - self.pan_start.1);
+            let (dx, dy) = (x - self.pan_previous.0, y - self.pan_previous.1);
             if dx * dx + dy * dy > 25.0 {
-                return Err("panning (a drag on a chart whose zoomMode pans) is step 12".into());
+                self.panning = true;
+                self.tooltip_canceled = true;
+                self.close_tooltip();
             }
         }
-        Ok(())
+        if !self.panning {
+            // a map's tooltip throttler runs on a move without the button down
+            let hover = !self.is_map() || !self.pointer_down;
+            return Pipelines { hover, pan: false };
+        }
+        self.pan_position = (x, y);
+        Pipelines { hover: false, pan: true }
     }
 
-    /// InvokePointerDown: DataPointerDown with the points under the pointer; the engine then runs the hover (a
-    /// press shows the tooltip). Err (not ported yet) for what starts a zooming section (step 12).
-    pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
-        if matches!(self.kind, ChartKind::Cartesian(_)) && self.zoom_mode & ZOOM_INVERT_PANNING_TRIGGER != 0 {
-            return Err("a zooming section (zoomMode invertPanningPointerTrigger) is step 12".into());
+    /// InvokePointerDown: on a cartesian chart the secondary button (the primary one with
+    /// InvertPanningPointerTrigger) starts a zooming section; otherwise DataPointerDown with the points under the
+    /// pointer, and the hover (a press shows the tooltip).
+    pub fn pointer_down(&mut self, x: f32, y: f32, secondary: bool) -> Pipelines {
+        if matches!(self.kind, ChartKind::Cartesian(_)) {
+            let secondary = secondary ^ (self.zoom_mode & ZOOM_INVERT_PANNING_TRIGGER != 0);
+            if secondary {
+                self.start_zooming_section(x, y);
+                return Pipelines::default();
+            }
         }
         self.with_map(|c, v| c.map_pointer_down(v, (x, y)));
         self.pointer_down = true;
-        self.pan_start = (x, y);
+        self.pan_previous = (x, y);
         self.pointer_position = (x, y);
         self.is_pointer_in = true;
         let strategy = match self.st.finding_strategy {
@@ -1410,23 +1479,249 @@ impl Chart {
         }
         let points = self.points_json(&points);
         self.raise("dataPointerDown", vec![("points".into(), points)]);
-        Ok(())
+        Pipelines { hover: !self.is_map(), pan: false }
     }
 
-    /// InvokePointerUp. Err (not ported yet) when it would bounce panned axes back or end a pan (step 12).
-    pub fn pointer_up(&mut self, _x: f32, _y: f32) -> Result<(), String> {
-        if matches!(self.kind, ChartKind::Cartesian(_))
-            && self.zoom_mode & ZOOM_NO_FIT == 0
-            && self.zoom_mode & (ZOOM_PAN_X | ZOOM_PAN_Y) != 0
-        {
-            return Err("the pan bounce on pointer up (a zoomMode that pans) is step 12".into());
+    /// InvokePointerUp: a zooming section ends (its zoom applies), or the panned axes bounce back into the data
+    /// (unless NoFit) and a pan ends (its last step).
+    pub fn pointer_up(
+        &mut self,
+        x: f32,
+        y: f32,
+        siblings: &mut [Sibling],
+        changes: &mut Vec<LimitChange>,
+    ) -> Pipelines {
+        if matches!(self.kind, ChartKind::Cartesian(_)) {
+            if self.section_start.is_some() {
+                self.end_zooming_section(x, y, siblings, changes);
+                return Pipelines::default();
+            }
+            // bounce back on pointer up
+            let flags = self.zoom_mode;
+            if flags & ZOOM_NO_FIT == 0 {
+                self.gesture(siblings, changes, |g| {
+                    for r in zoom::axes(g.v).collect::<Vec<_>>() {
+                        if flags & (if r.x { ZOOM_PAN_X } else { ZOOM_PAN_Y }) != 0 {
+                            g.pan_axis(r, flags, 0.0, false);
+                        }
+                    }
+                });
+            }
         }
         self.pointer_down = false;
-        if self.panning {
-            return Err("panning is step 12".into());
+        // desktop: the hover is back after a pan
+        self.tooltip_canceled = false;
+        self.with_map(|c, v| c.map_pointer_up(v, (x, y)));
+        if !self.panning {
+            return Pipelines::default();
         }
-        self.with_map(|c, v| c.map_pointer_up(v, (_x, _y)));
-        Ok(())
+        self.panning = false;
+        self.pan_position = (x, y);
+        Pipelines { hover: false, pan: true }
+    }
+
+    /// Whether the pointer-driven hover runs (TooltipThrottlerUnlocked: not while a pan canceled it).
+    pub fn hover_allowed(&self) -> bool {
+        !self.tooltip_canceled
+    }
+
+    /// PanningThrottlerUnlocked: the chart pans by the pointer's move since the last pan step.
+    pub fn run_panning(&mut self, siblings: &mut [Sibling], changes: &mut Vec<LimitChange>) {
+        if !matches!(self.kind, ChartKind::Cartesian(_)) {
+            return;
+        }
+        let (dx, dy) = (self.pan_position.0 - self.pan_previous.0, self.pan_position.1 - self.pan_previous.1);
+        self.pan(self.zoom_mode, (dx, dy), siblings, changes);
+        self.pan_previous = self.pan_position;
+    }
+
+    /// CartesianChartEngine.Pan.
+    pub fn pan(&mut self, flags: u8, delta: (f32, f32), siblings: &mut [Sibling], changes: &mut Vec<LimitChange>) {
+        self.gesture(siblings, changes, |g| {
+            for r in zoom::axes(g.v).collect::<Vec<_>>() {
+                if r.x && flags & ZOOM_PAN_X != 0 {
+                    g.pan_axis(r, flags, delta.0, true);
+                } else if !r.x && flags & ZOOM_PAN_Y != 0 {
+                    g.pan_axis(r, flags, delta.1, true);
+                }
+            }
+        });
+    }
+
+    /// CartesianChartEngine.Zoom: each axis the flags zoom, around the pivot (or by a pinch's scale factor); then
+    /// the fit is debounced ([`Chart::fit_pending`]). Nothing before the first measure (no axes yet).
+    pub fn zoom(
+        &mut self,
+        flags: u8,
+        pivot: (f32, f32),
+        direction: ZoomDirection,
+        scale_factor: Option<f64>,
+        siblings: &mut [Sibling],
+        changes: &mut Vec<LimitChange>,
+    ) {
+        if !matches!(self.kind, ChartKind::Cartesian(_)) || self.measures == 0 {
+            return;
+        }
+        let speed = self.zooming_speed_measured;
+        self.gesture(siblings, changes, |g| {
+            for r in zoom::axes(g.v).collect::<Vec<_>>() {
+                if r.x && flags & ZOOM_X != 0 {
+                    g.zoom_axis(r, flags, pivot.0, direction, scale_factor, speed);
+                } else if !r.x && flags & ZOOM_Y != 0 {
+                    g.zoom_axis(r, flags, pivot.1, direction, scale_factor, speed);
+                }
+            }
+        });
+        self.fit_pending = Some(flags);
+    }
+
+    /// FitAllOnZoom (the zoom's debounced action, with the last zoom's flags): the zoomed axes back into the
+    /// data (and the user's limits), unless NoFit.
+    pub fn fit_all_on_zoom(&mut self, flags: u8, siblings: &mut [Sibling], changes: &mut Vec<LimitChange>) {
+        if flags & ZOOM_NO_FIT != 0 || !matches!(self.kind, ChartKind::Cartesian(_)) {
+            return;
+        }
+        self.gesture(siblings, changes, |g| {
+            for r in zoom::axes(g.v).collect::<Vec<_>>() {
+                if flags & (if r.x { ZOOM_X } else { ZOOM_Y }) != 0 {
+                    g.fit(r);
+                }
+            }
+        });
+    }
+
+    /// Runs a zooming or panning step on the cartesian view; a limit it changed requests an update.
+    fn gesture(&mut self, siblings: &mut [Sibling], changes: &mut Vec<LimitChange>, f: impl FnOnce(&mut Gesture)) {
+        let ChartKind::Cartesian(v) = &mut self.kind else { return };
+        let mut g = Gesture { st: &self.st, v, siblings, changes, updated: false };
+        f(&mut g);
+        if g.updated {
+            self.pending = true;
+        }
+    }
+
+    /// The zooming section's rectangle, created once (SkiaSharpProvider.InitializeZoommingSection: a fill at the
+    /// top of the canvas).
+    fn zooming_section(&mut self) -> GeomId {
+        if let Some((g, _)) = self.zooming_section {
+            return g;
+        }
+        let sc = &mut self.st.scene;
+        let g = sc.geom(Kind::Rect);
+        let mut p = Paint::solid(Color::rgba(33, 150, 243, 50), 1.0);
+        p.style = crate::drawing::STYLE_FILL;
+        p.zindex = i32::MAX as f64;
+        let p = sc.add_paint(p);
+        sc.paints[p].add_geometry(g);
+        self.st.canvas.add_task(p, ZONE_NO_CLIP);
+        self.zooming_section = Some((g, p));
+        Self::hide_section(sc, g);
+        g
+    }
+
+    fn hide_section(sc: &mut Scene, g: GeomId) {
+        let gm = &mut sc.geoms[g];
+        gm.set_x(-1.0);
+        gm.set_y(-1.0);
+        gm.set_width(0.0);
+        gm.set_height(0.0);
+    }
+
+    /// StartZoomingSection.
+    fn start_zooming_section(&mut self, x: f32, y: f32) {
+        let flags = self.zoom_mode;
+        let (xm, ym) = (flags & ZOOM_X != 0, flags & ZOOM_Y != 0);
+        if flags & ZOOM_NO_ZOOM_BY_SECTION != 0 || (!xm && !ym) {
+            return;
+        }
+        let g = self.zooming_section();
+        self.section_start = Some((x, y));
+        let (lx, ly) = self.st.draw_margin_location;
+        let (w, h) = self.st.draw_margin_size;
+        if x < lx || x > lx + w || y < ly || y > ly + h {
+            self.section_start = None;
+            return;
+        }
+        let gm = &mut self.st.scene.geoms[g];
+        gm.set_x(x);
+        gm.set_y(y);
+        if !xm {
+            gm.set_x(lx);
+            gm.set_width(w);
+        }
+        if !ym {
+            gm.set_y(ly);
+            gm.set_height(h);
+        }
+    }
+
+    /// GrowZoomingSection.
+    fn grow_zooming_section(&mut self, x: f32, y: f32) {
+        let (Some((g, _)), Some(start)) = (self.zooming_section, self.section_start) else { return };
+        let flags = self.zoom_mode;
+        let (lx, ly) = self.st.draw_margin_location;
+        let (w, h) = self.st.draw_margin_size;
+        let x = if x < lx {
+            lx
+        } else if x > lx + w {
+            lx + w
+        } else {
+            x
+        };
+        let y = if y < ly {
+            ly
+        } else if y > ly + h {
+            ly + h
+        } else {
+            y
+        };
+        let gm = &mut self.st.scene.geoms[g];
+        if flags & ZOOM_X != 0 {
+            gm.set_width(x - start.0);
+        }
+        if flags & ZOOM_Y != 0 {
+            gm.set_height(y - start.1);
+        }
+        if self.loaded {
+            self.st.canvas.invalidate();
+        }
+    }
+
+    /// EndZoomingSection: a section shorter than 15 px only hides; otherwise its ends become the zoomed axes'
+    /// limits.
+    fn end_zooming_section(&mut self, x: f32, y: f32, siblings: &mut [Sibling], changes: &mut Vec<LimitChange>) {
+        let (Some((g, _)), Some(start)) = (self.zooming_section, self.section_start) else { return };
+        let flags = self.zoom_mode;
+        let xy = (((x - start.0) as f64).powf(2.0) + ((y - start.1) as f64).powf(2.0)).sqrt();
+        if xy < 15.0 {
+            Self::hide_section(&mut self.st.scene, g);
+            self.pending = true; // Update()
+            self.section_start = None;
+            return;
+        }
+        self.gesture(siblings, changes, |gs| {
+            for r in zoom::axes(gs.v).collect::<Vec<_>>() {
+                if r.x && flags & ZOOM_X != 0 {
+                    gs.zoom_axis_by_section(r, start.0, x);
+                } else if !r.x && flags & ZOOM_Y != 0 {
+                    gs.zoom_axis_by_section(r, start.1, y);
+                }
+            }
+        });
+        Self::hide_section(&mut self.st.scene, g);
+        self.section_start = None;
+    }
+
+    /// CloseTooltip: the tooltip hides, the hovered points leave (no event) and the crosshairs clear.
+    fn close_tooltip(&mut self) {
+        self.is_tooltip_open = false;
+        self.tooltip.hide(&mut self.st);
+        let _ = self.clean_hovered_points(&[]);
+        if let ChartKind::Cartesian(v) = &mut self.kind {
+            for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
+                a.clear_crosshair(&mut self.st.scene);
+            }
+        }
     }
 
     /// InvokePointerLeft, up to its event: HoveredPointsChanged with the hovered points as the previous ones (raised
@@ -1444,15 +1739,7 @@ impl Chart {
         // GeoMapChart.InvokePointerLeft, after the base's: its own tooltip and hovered land
         self.with_map(|c, v| c.map_pointer_left(v));
         let _ = self.clean_hovered_points(&[]);
-        // CloseTooltip
-        self.is_tooltip_open = false;
-        self.tooltip.hide(&mut self.st);
-        let _ = self.clean_hovered_points(&[]);
-        if let ChartKind::Cartesian(v) = &mut self.kind {
-            for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
-                a.clear_crosshair(&mut self.st.scene);
-            }
-        }
+        self.close_tooltip();
         self.is_pointer_in = false;
     }
 
@@ -1612,6 +1899,10 @@ impl Chart {
     pub fn detach(&mut self) {
         self.loaded = false;
         self.active_points.clear();
+        // CartesianChartEngine.Unload: _sharedEvents, the zooming section and the debounced fit
+        self.shared_events = None;
+        self.zooming_section = None;
+        self.fit_pending = None;
         // _everMeasuredElements and _toDeleteElements: the series removed before the unload are never collected
         self.removed_series.clear();
         match &mut self.kind {
@@ -2044,6 +2335,10 @@ impl Chart {
                 }
                 if let Some(f) = &v.draw_margin_frame {
                     f.trace(m);
+                }
+                if let Some((g, p)) = self.zooming_section {
+                    m.geom(g);
+                    m.paint(p);
                 }
             }
             ChartKind::Pie(_) | ChartKind::Treemap | ChartKind::Sankey => {}

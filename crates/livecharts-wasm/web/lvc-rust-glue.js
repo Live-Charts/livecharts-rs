@@ -5,6 +5,8 @@
 //
 // The update throttler lives here (LiveCharts' ActionThrottler, 50 ms of real time): after a load, a resize or an
 // apply, each chart the engine marks pending gets one timer; when it fires the engine measures (lvc_run_update).
+// So does the zoom's debouncer (ActionDebouncer, 300 ms): a wheel or a pinch (lvc_pointer 4, 5) restarts the chart's
+// timer; when it fires the engine fits the zoomed axes into the data (lvc_zoom_fit).
 //
 // The world map (the map a spec's map chart shows when it names none) is not in the wasm: it is a file next to it,
 // world.geojson, which the glue fetches in the background once the engine is ready and registers as "world"
@@ -120,7 +122,14 @@
     }
   };
   // the calls that can request updates (a pointer event's behaviors can change the data)
-  const throttled = new Set(['lvc_load', 'lvc_apply', 'lvc_resize', 'lvc_pointer']);
+  const throttled = new Set(['lvc_load', 'lvc_apply', 'lvc_resize', 'lvc_pointer', 'lvc_zoom_fit']);
+  // the zoom's debouncer (CartesianChartEngine: 300 ms after the last wheel or pinch on a chart, the fit)
+  const fits = new Map();
+  const debounceFit = (h, kind) => {
+    if (kind !== 4 && kind !== 5) return;
+    clearTimeout(fits.get(h));
+    fits.set(h, setTimeout(() => { fits.delete(h); M._lvc_zoom_fit(h); }, 300));
+  };
 
   const url = M.locateFile('lvc-engine.wasm');
   const instantiate = async () => {
@@ -140,9 +149,11 @@
     for (const [name, raw] of Object.entries(exp)) {
       if (typeof raw !== 'function' || !name.startsWith('lvc_')) continue;
       const fn = guard(name, raw);
-      M['_' + name] = throttled.has(name)
-        ? (...args) => { const r = fn(...args); schedule(); return r; }
-        : fn;
+      M['_' + name] = name === 'lvc_pointer'
+        ? (...args) => { const r = fn(...args); debounceFit(args[0], args[1]); schedule(); return r; }
+        : throttled.has(name)
+          ? (...args) => { const r = fn(...args); schedule(); return r; }
+          : fn;
     }
     // the world map: fetched once, in the background, and registered as "world"
     let world = null;

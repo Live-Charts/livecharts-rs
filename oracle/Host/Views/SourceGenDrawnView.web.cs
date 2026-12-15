@@ -131,4 +131,8 @@ public abstract partial class SourceGenDrawnView
 
     /// <summary>A wheel step at (x, y); <paramref name="delta"/> is the browser's deltaY (negative = zoom in).</summary>
     public virtual void Wheel(float x, float y, float delta) { }
+
+    /// <summary>A pinch step around (x, y): <paramref name="scale"/> is the scale since the previous step (above 1 =
+    /// the fingers spread).</summary>
+    public virtual void Pinch(float x, float y, float scale) { }
 }

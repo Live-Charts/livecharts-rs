@@ -57,6 +57,17 @@ pub struct Axis {
     pub min_separators: i32,
     pub min_limit: Option<f64>,
     pub max_limit: Option<f64>,
+    /// The limits the user set (MinLimit / MaxLimit set by the spec or an update, not by zooming or panning:
+    /// _userSetMinLimit, _userSetMaxLimit), the outer rail of a zoom out (#2159).
+    pub user_min_limit: Option<f64>,
+    pub user_max_limit: Option<f64>,
+    /// MinZoomDelta (None: three times the data's smallest step).
+    pub min_zoom_delta: Option<f64>,
+    /// BouncingDistance: how far past the data a pan or a zoom out goes, as a share of the draw margin.
+    pub bouncing_distance: f64,
+    /// The axis is shared (SharedAxes.Set): its group (an engine-wide id, [`crate::zoom::SharedGroup`]) and its
+    /// place in the group.
+    pub shared: Option<(u32, u16)>,
     pub unit_width: f64,
     /// AnimationsSpeed (ms; None = the chart's).
     pub animations_speed: Option<i64>,
@@ -226,6 +237,11 @@ impl Axis {
             min_separators: 3,
             min_limit: None,
             max_limit: None,
+            user_min_limit: None,
+            user_max_limit: None,
+            min_zoom_delta: None,
+            bouncing_distance: 0.25,
+            shared: None,
             unit_width: 1.0,
             animations_speed: None,
             position_start: true,

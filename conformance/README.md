@@ -7,9 +7,12 @@ from the oracle (`oracle/README.md`), which describes what each suite runs. The 
 The runner drives each suite the way the oracle does: the hover suites move the pointer with the hover pipeline alone
 (`api::hover`, the oracle's `Internals.MovePointer`); the anim suites' clicks add the spec's pointer events
 (`api::pointer_event`, the oracle's `Runtime.Pointer`), which run the spec's behaviors; the steps suites forward
-pointer input through the chart's own handlers (`api::pointer`: crosshairs, `DataPointerDown`, then the pointer
-events), apply the step's operations (an operation the oracle logged as failed may fail here too), reattach the charts
-(`api::detach`, `api::attach`) and drain the events (`api::events`), as a host would. A map that asks for a forced
+pointer input through the chart's own handlers to the step's chart (`api::pointer`: crosshairs, `DataPointerDown`,
+the wheel, the pinch, the secondary button's zooming section, a drag's pan, then the pointer events), apply the step's
+operations (an operation the oracle logged as failed may fail here too), reattach the charts (`api::detach`,
+`api::attach`) and drain the events (`api::events`), as a host would. 300 ms after a step that left a zoom's fit
+waiting (`api::zoom_fit_pending`), the fit runs at that time (`api::zoom_fit`) and the charts with an update pending
+are measured in spec order, where the oracle's driver runs the debounced `FitAllOnZoom`. A map that asks for a forced
 update (a globe's `rotateTo`: one measure per validated frame) is measured right after the frame, at the frame's
 time (`api::forced`), where the oracle's driver measures it.
 
@@ -121,6 +124,8 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/angular` | an angular gauge lives on: the needle's value and a section's value set, the max value changed every step (ticks added and removed, their slots reused) |
 | `stream/map` | a globe lives on: its heat lands set (a land in, another out, new values: new heat paints), its markers replaced (two, then none), a `rotateTo` run to its end one forced measure per validated frame, the pointer over the lands (the land tooltip, `hoveredPointsChanged`) |
 | `stream/sankey` | a sankey lives on: a node with no links replaced, a node renamed, a second sankey series with links added, one of its linked nodes removed (it lives on in its links), then the series removed, the pointer over the nodes |
+| `stream/shared` | two charts share their X axes (and crosshairs) and a watched limit raises `propertyChanged`: the pointer over the first, a wheel zoom, a drag that pans the second, a zooming section on the first, a pinch on the second and a leave; every other step the second chart is detached while the first zooms out and pans, the fits run, and it is attached again; every period starts from the data's limits (`set minLimit/maxLimit null`), or the zooms would drift and draw new labels forever |
+| `stream/scrollable` | a navigator chart and a main chart (`dynamic/General.Scrollable`'s): a drag on the navigator moves its section and the main chart's limits through behaviors that read `ids`, a wheel zoom on the main chart and its fit, whose `updateStarted` copies the limits back into the section |
 
 Every stream drains the document's events after each step, as a host does; a host that never drains keeps at most
 the newest 4,096 (`EVENT_CAPACITY`, as lvc.h's queue).

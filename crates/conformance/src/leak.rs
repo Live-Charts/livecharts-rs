@@ -204,8 +204,46 @@ pub const ANGULAR_STREAM: &str = r##"{"id": "chart", "chart": "pie", "initialRot
     "visualElements": [{"type": "needle", "id": "needle", "value": 45},
         {"type": "angularTicks", "id": "ticks", "labelsSize": 16, "outerOffset": 65, "ticksLength": 20}]}"##;
 
+/// The shared-axes stream's charts: two charts share their X axes (and crosshairs); a watched limit raises
+/// propertyChanged on every zoom and pan.
+pub const SHARED_STREAM: &str = r##"{"layout": {"rows": ["*", "*"]}, "charts": [
+    {"id": "top", "zoomMode": "x", "series": [{"type": "line", "id": "a", "values": [1, 5, 3, 8, 4, 9, 2, 7]}],
+        "xAxes": [{"type": "axis", "id": "x1", "crosshairPaint": "#40FF4500", "crosshairLabelsBackground": "#FF4500",
+            "crosshairLabelsPaint": "#FFF"}]},
+    {"id": "bottom", "zoomMode": "both", "drawMargin": [70, null, null, null],
+        "series": [{"type": "column", "id": "b", "values": [4, 2, 6, 3, 8, 5]}],
+        "xAxes": [{"type": "axis", "id": "x2", "crosshairPaint": "#40FF4500"}], "yAxes": [{"type": "axis", "id": "y2"}]}],
+    "sharedAxes": [["x1", "x2"]],
+    "state": {"min": 0},
+    "watch": [{"target": "x1", "properties": ["minLimit", "maxLimit"]}],
+    "on": {"propertyChanged": [{"op": "state", "set": {"min": "=event.value"}}]}}"##;
+
+/// The scrollable stream's charts (dynamic/General.Scrollable): a navigator whose drag moves a section and the
+/// main chart's limits, read back through `ids`.
+pub const SCROLLABLE_STREAM: &str = r##"{"layout": {"rows": ["*", "100"]}, "charts": [
+    {"id": "main", "drawMargin": [100, null, 50, null], "zoomMode": "x",
+        "series": [{"type": "line", "values": [[0, 1000], [1, 1010], [2, 1005], [3, 1020], [4, 1012], [5, 1030]],
+            "geometryStroke": null, "geometryFill": null}],
+        "xAxes": [{"type": "axis", "id": "mainX", "minLimit": 1, "maxLimit": 3}]},
+    {"id": "scroll", "drawMargin": [100, null, 50, null], "tooltipPosition": "hidden",
+        "series": [{"type": "line", "values": [[0, 1000], [1, 1010], [2, 1005], [3, 1020], [4, 1012], [5, 1030]],
+            "geometryStroke": null, "geometryFill": null}],
+        "xAxes": [{"type": "axis", "isVisible": false}], "yAxes": [{"type": "axis", "isVisible": false}],
+        "sections": [{"type": "section", "id": "thumb", "xi": 1, "xj": 3, "fill": "#64FFCDD2"}]}],
+    "on": {
+        "pointerMove@scroll": [
+            {"op": "set", "if": "=event.pressed", "target": "thumb", "path": "xi",
+                "value": "=min(max(event.data.0 - (ids.thumb.xj - ids.thumb.xi) / 2, 0), 5 - (ids.thumb.xj - ids.thumb.xi))"},
+            {"op": "set", "if": "=event.pressed", "target": "thumb", "path": "xj",
+                "value": "=min(max(event.data.0 + (ids.thumb.xj - ids.thumb.xi) / 2, ids.thumb.xj - ids.thumb.xi), 5)"},
+            {"op": "set", "if": "=event.pressed", "target": "mainX", "path": "minLimit", "value": "=ids.thumb.xi"},
+            {"op": "set", "if": "=event.pressed", "target": "mainX", "path": "maxLimit", "value": "=ids.thumb.xj"}],
+        "updateStarted@main": [
+            {"op": "set", "target": "thumb", "path": "xi", "value": "=if(isNull(ids.mainX.minLimit), 0, ids.mainX.minLimit)"},
+            {"op": "set", "target": "thumb", "path": "xj", "value": "=if(isNull(ids.mainX.maxLimit), 5, ids.mainX.maxLimit)"}]}}"##;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 17] = [
+pub const STREAMS: [(&str, &str); 19] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -270,6 +308,17 @@ pub const STREAMS: [(&str, &str); 17] = [
         "a sankey's node with no links replaced, a node renamed, a sankey series with links added, one of its linked \
          nodes removed (its links leave the layout), then the series removed, all while hovered",
     ),
+    (
+        "stream/shared",
+        "two charts sharing their X axes: wheel zooms, drag pans, zooming sections, pinches, the debounced fits and \
+         pointer leaves on either chart; every other step the second chart is detached while the first zooms and \
+         pans, then attached again",
+    ),
+    (
+        "stream/scrollable",
+        "a navigator chart and a main chart: drags on the navigator move its section and the main chart's limits \
+         (behaviors reading `ids`), wheel zooms on the main chart and their fits copy its limits back",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -292,19 +341,45 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             "stream/map" => MAP_STREAM,
             "stream/visuals" => VISUALS_STREAM,
             "stream/angular" => ANGULAR_STREAM,
+            "stream/shared" => SHARED_STREAM,
+            "stream/scrollable" => SCROLLABLE_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
-        let h = api::charts(doc)?[0];
-        api::resize(h, drive::WIDTH, drive::HEIGHT)?;
-        api::measure(h)?;
-        api::frame(h, |_| ())?;
+        let hs = api::charts(doc)?;
+        let h = hs[0];
+        for &c in &hs {
+            api::resize(c, drive::WIDTH, drive::HEIGHT)?;
+            api::measure(c)?;
+            api::frame(c, |_| ())?;
+        }
         let settle = |clock: &mut f64| -> Result<(), livecharts_core::Error> {
-            api::measure(h)?;
+            for &c in &hs {
+                api::measure(c)?;
+            }
             for _ in 0..3 {
                 *clock += 600.0;
                 api::set_clock(*clock).expect("the engine is idle");
-                api::frame(h, |_| ())?;
+                for &c in &hs {
+                    api::frame(c, |_| ())?;
+                }
+            }
+            Ok(())
+        };
+        // a drag: a move, the press, moves, the release (button 2: the secondary one)
+        let drag = |c: usize, from: (f32, f32), to: (f32, f32), button: f32| -> Result<(), livecharts_core::Error> {
+            api::pointer(c, 0, from.0, from.1, 0.0)?;
+            api::pointer(c, 1, from.0, from.1, button)?;
+            api::pointer(c, 0, (from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, 0.0)?;
+            api::pointer(c, 0, to.0, to.1, 0.0)?;
+            api::pointer(c, 2, to.0, to.1, button)
+        };
+        // the zooms' debounced fits, as a host's timer runs them
+        let fit = |clock: &mut f64| -> Result<(), livecharts_core::Error> {
+            *clock += 300.0;
+            api::set_clock(*clock).expect("the engine is idle");
+            for &c in &hs {
+                api::zoom_fit(c)?;
             }
             Ok(())
         };
@@ -632,6 +707,50 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                         }
                     }
                     api::pointer(h, 0, 300.0 + v as f32 * 30.0, 200.0 + (i % 2) as f32 * 100.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/shared" => {
+                    let (top, bottom) = (hs[0], hs[1]);
+                    if i % PERIOD == 0 {
+                        // every period starts from the data's limits (zooming and panning drift otherwise, and
+                        // every period would draw new labels)
+                        for a in ["x1", "x2", "y2"] {
+                            api::apply(
+                                doc,
+                                &format!(
+                                    r#"[{{"op": "set", "target": "{a}", "path": "minLimit", "value": null}},
+                                       {{"op": "set", "target": "{a}", "path": "maxLimit", "value": null}}]"#
+                                ),
+                            )?;
+                        }
+                    }
+                    let x = 200.0 + v as f32 * 40.0;
+                    api::pointer(top, 0, x, 300.0, 0.0)?; // the crosshairs, shared
+                    if i % 2 == 0 {
+                        api::pointer(top, 4, x, 300.0, -1.0)?;
+                        drag(bottom, (300.0, 300.0), (450.0, 320.0), 0.0)?;
+                        drag(top, (200.0, 150.0), (500.0, 400.0), 2.0)?;
+                        api::pointer(bottom, 5, 450.0, 300.0, 1.25)?;
+                        api::pointer(top, 3, 0.0, 0.0, 0.0)?;
+                    } else {
+                        // the second chart leaves while the first zooms and pans, then comes back
+                        api::detach(bottom)?;
+                        api::pointer(top, 4, x, 300.0, 1.0)?;
+                        drag(top, (450.0, 300.0), (300.0, 300.0), 0.0)?;
+                        api::pointer(top, 3, 0.0, 0.0, 0.0)?;
+                        fit(&mut clock)?;
+                        api::attach(bottom)?;
+                        api::pointer(top, 5, 450.0, 300.0, 0.8)?;
+                    }
+                    fit(&mut clock)?;
+                    settle(&mut clock)?;
+                }
+                "stream/scrollable" => {
+                    let (main, scroll) = (hs[0], hs[1]);
+                    drag(scroll, (300.0 + v as f32 * 20.0, 300.0), (500.0 - v as f32 * 10.0, 310.0), 0.0)?;
+                    settle(&mut clock)?;
+                    api::pointer(main, 4, 450.0, 250.0, if i % 2 == 0 { -1.0 } else { 1.0 })?;
+                    fit(&mut clock)?;
                     settle(&mut clock)?;
                 }
                 "stream/behaviors" => {

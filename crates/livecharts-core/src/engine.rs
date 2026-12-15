@@ -7,9 +7,10 @@
 //! and refuses a nested call there ("the engine is busy").
 
 use crate::behaviors::{Behaviors, MAX_DEPTH};
-use crate::chart::{Chart, Event};
+use crate::chart::{Chart, Event, Pipelines};
 use crate::json::Json;
 use crate::recorder::Recorder;
+use crate::zoom::{LimitChange, SharedGroup, Sibling, ZoomDirection};
 use crate::{functions, host, motion, spec, Error};
 use std::collections::VecDeque;
 
@@ -26,6 +27,8 @@ pub struct Document {
     pub outbox: VecDeque<(Option<usize>, Event)>,
     /// The spec's "on", "state" and "watch" (SPEC.md 5d); None when it has none.
     pub behaviors: Option<Box<Behaviors>>,
+    /// The spec's shared axes ("sharedAxes": SharedAxes.Set per group), in spec order.
+    pub groups: Vec<SharedGroup>,
 }
 
 impl Document {
@@ -115,6 +118,8 @@ pub struct Engine {
     /// The maps the host registered by name ([`Engine::register_map`]): parsed once, immutable, shared by every map
     /// chart that shows one (`Rc`, ARCHITECTURE.md).
     pub maps: Vec<(String, std::rc::Rc<crate::geo::GeoMap>)>,
+    /// The id of the next shared-axes group ([`SharedGroup::id`]).
+    pub next_group: u32,
 }
 
 impl Default for Engine {
@@ -130,6 +135,7 @@ impl Default for Engine {
             time: motion::Time::default(),
             raised: Vec::new(),
             maps: Vec::new(),
+            next_group: 0,
         }
     }
 }
@@ -245,9 +251,10 @@ impl Engine {
         let c = self.chart(h)?;
         c.pending = false;
         c.forced = false;
-        let drawn = c.measure();
+        self.subscribe_shared(h);
+        let (drawn, _) = self.lend(h, |c, siblings| c.measure(siblings))?;
         let mut r = Ok(());
-        if drawn && c.tooltip_open() {
+        if drawn && self.chart(h)?.tooltip_open() {
             r = self.run_hover(h);
         }
         self.chart(h)?.measured(drawn);
@@ -325,47 +332,253 @@ impl Engine {
         r
     }
 
-    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel), the spike's lvc_pointer: the
-    /// chart's own handler (InvokePointerMove with its crosshairs, InvokePointerDown with DataPointerDown,
-    /// InvokePointerUp, InvokePointerLeft), the pipeline its throttler runs (the hover), then the spec's pointer
-    /// event (Runtime.Pointer: pointerMove, pointerDown, pointerUp). The events are handled before it returns.
-    /// The wheel, panning and zooming sections are step 12 (not ported yet).
-    pub fn pointer(&mut self, h: usize, kind: i32, x: f32, y: f32, _value: f32) -> Result<(), Error> {
+    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel, 5 pinch), the spike's
+    /// lvc_pointer. `value`: the button of a down or an up (2 = secondary), a wheel's deltaY (< 0 zooms in, > 0
+    /// zooms out, 0 does nothing), a pinch's scale. The chart's own handler runs (InvokePointerMove with the
+    /// crosshairs, which a chart sharing axes shares; InvokePointerDown with DataPointerDown or a zooming section;
+    /// InvokePointerUp with the pan bounce; InvokePointerLeft, propagated to the charts sharing axes; Zoom), then
+    /// the pipelines it asked its throttlers for (a pan step, then the hover), then the spec's pointer event
+    /// (Runtime.Pointer: pointerMove, pointerDown, pointerUp; a wheel, a pinch and a leave have none). The events
+    /// are handled before it returns. A zoom's fit waits for the host ([`Engine::zoom_fit`]).
+    pub fn pointer(&mut self, h: usize, kind: i32, x: f32, y: f32, value: f32) -> Result<(), Error> {
         self.enter();
+        if !(0..=5).contains(&kind) {
+            return Err(Error::other(format!("unknown pointer kind {kind}")));
+        }
+        let mut changes: Vec<LimitChange> = Vec::new();
         let c = self.chart(h)?;
-        let r = match kind {
-            0 => c.pointer_move(x, y),
-            1 => c.pointer_down(x, y),
-            2 => c.pointer_up(x, y),
+        let cartesian = matches!(c.kind, crate::chart::ChartKind::Cartesian(_));
+        let pipes = match kind {
+            0 => {
+                let p = c.pointer_move(x, y);
+                // the crosshairs of the charts that share axes with it (_sharedEvents)
+                for other in self.shared_charts(h) {
+                    self.chart(other)?.invalidate_crosshairs(x, y);
+                }
+                p
+            }
+            1 => {
+                c.pressed = true;
+                c.pointer_down(x, y, value == 2.0)
+            }
+            2 => {
+                c.pressed = false;
+                self.lend(h, |c, siblings| c.pointer_up(x, y, siblings, &mut changes))?.0
+            }
             3 => {
                 c.pointer_leave();
-                Ok(())
+                Pipelines::default()
             }
-            // a map zooms only with its InteractionMode (None by default, and not in the spec slice)
-            4 if c.is_map() => Ok(()),
-            4 => Err("the wheel (zooming) is step 12".to_string()),
-            _ => return Err(Error::other(format!("unknown pointer kind {kind}"))),
+            4 => {
+                // the view's wheel handler: only when the ZoomMode zooms (a map zooms only with its InteractionMode,
+                // None by default and not in the spec slice)
+                let flags = c.zoom_mode;
+                if cartesian && flags & (crate::chart::ZOOM_X | crate::chart::ZOOM_Y) != 0 && value != 0.0 {
+                    let direction = if value < 0.0 { ZoomDirection::ZoomIn } else { ZoomDirection::ZoomOut };
+                    self.lend(h, |c, siblings| c.zoom(flags, (x, y), direction, None, siblings, &mut changes))?;
+                }
+                Pipelines::default()
+            }
+            _ => {
+                // a pinch, as the MAUI and WinUI views forward it: always a zoom (its flags decide the axes)
+                let flags = c.zoom_mode;
+                let sf = Some(value as f64);
+                self.lend(h, |c, siblings| {
+                    c.zoom(flags, (x, y), ZoomDirection::DefinedByScaleFactor, sf, siblings, &mut changes)
+                })?;
+                Pipelines::default()
+            }
         };
         // the handler's own events first (DataPointerDown, a leave's HoveredPointsChanged, which LiveCharts raises
-        // before the points leave and the tooltip closes)
+        // before the points leave and the tooltip closes), then the limits it changed
         let mut d = self.dispatch_chart(h);
+        d = d.and(self.limits_changed(h, &mut changes));
         if kind == 3 {
             self.chart(h)?.pointer_left();
+            // CartesianChartEngine.InvokePointerLeft: the charts that share axes with it leave too
+            for other in self.shared_charts(h) {
+                self.chart(other)?.pointer_leave();
+                d = d.and(self.dispatch_chart(other));
+                self.chart(other)?.pointer_left();
+            }
         }
-        if r.is_ok() && self.chart(h)?.hovers_after(kind) {
-            // the pipeline the handler asked its tooltip throttler for
+        if pipes.pan {
+            self.lend(h, |c, siblings| c.run_panning(siblings, &mut changes))?;
+            d = d.and(self.limits_changed(h, &mut changes));
+        }
+        if pipes.hover && self.chart(h)?.hover_allowed() {
             d = d.and(self.run_hover(h));
         }
-        if r.is_ok() && kind <= 2 {
+        if kind <= 2 {
             let c = self.chart(h)?;
             let name = ["pointerMove", "pointerDown", "pointerUp"][kind as usize];
-            let pressed = kind == 1 || (kind == 0 && c.is_pressed());
+            let pressed = c.is_pressed();
             c.raise_pointer(name, x, y, pressed);
             d = d.and(self.dispatch_chart(h));
         }
         self.collect(h);
-        r.map_err(Error::not_ported)?;
         d
+    }
+
+    /// Whether a zoom of the chart left its fit waiting (the zoom's debouncer: a host runs [`Engine::zoom_fit`]
+    /// 300 ms after the last zoom).
+    pub fn zoom_fit_pending(&mut self, h: usize) -> Result<bool, Error> {
+        self.chart(h).map(|c| c.fit_pending.is_some())
+    }
+
+    /// The zoom's debounced fit (FitAllOnZoom), what the debouncer runs 300 ms after the last zoom: the zoomed axes
+    /// go back into the data. The charts whose limits it changed (the chart, the charts that share an axis with
+    /// it) have an update pending. Nothing when no fit is waiting.
+    pub fn zoom_fit(&mut self, h: usize) -> Result<(), Error> {
+        self.enter();
+        let Some(flags) = self.chart(h)?.fit_pending.take() else { return Ok(()) };
+        let mut changes = Vec::new();
+        self.lend(h, |c, siblings| c.fit_all_on_zoom(flags, siblings, &mut changes))?;
+        let r = self.limits_changed(h, &mut changes);
+        self.collect(h);
+        r
+    }
+
+    /// The charts that share the chart's events (its shared-axes group's subscribers but itself).
+    fn shared_charts(&self, h: usize) -> Vec<usize> {
+        let Some(g) = self.charts.get(h).and_then(|c| c.shared_events) else { return Vec::new() };
+        let Some(d) = self.document_of(h).and_then(|d| self.documents.get(d)) else { return Vec::new() };
+        d.groups
+            .iter()
+            .find(|x| x.id == g)
+            .map(|x| x.charts.iter().copied().filter(|&c| c != h).collect())
+            .unwrap_or_default()
+    }
+
+    /// ICartesianAxis.OnMeasureStarted's MeasureStarted handler (SharedAxes.Set): a cartesian chart that measures
+    /// a shared axis subscribes to its group's events (SubscribeSharedEvents: the last group is its own).
+    fn subscribe_shared(&mut self, h: usize) {
+        let Some(c) = self.charts.get(h) else { return };
+        let crate::chart::ChartKind::Cartesian(v) = &c.kind else { return };
+        if !c.loaded {
+            return;
+        }
+        let groups: Vec<u32> = v.x_axes.iter().chain(v.y_axes.iter()).filter_map(|a| a.shared.map(|s| s.0)).collect();
+        if groups.is_empty() {
+            return;
+        }
+        let Some(d) = self.document_of(h) else { return };
+        let doc = self.documents.get_mut(d).unwrap();
+        for &g in &groups {
+            if let Some(group) = doc.groups.iter_mut().find(|x| x.id == g) {
+                if !group.charts.contains(&h) {
+                    group.charts.push(h);
+                }
+            }
+        }
+        self.charts.get_mut(h).unwrap().shared_events = groups.last().copied();
+    }
+
+    /// Runs `f` on the chart with the axes of other charts that share its axes' groups lent to it ([`Sibling`],
+    /// borrowed from the chart table for the call). The charts whose lent axes changed through their properties
+    /// get an update; returns them, in handle order.
+    fn lend<R>(&mut self, h: usize, f: impl FnOnce(&mut Chart, &mut [Sibling]) -> R) -> Result<(R, Vec<usize>), Error> {
+        let c = self.chart(h)?;
+        let groups: Vec<u32> = match &c.kind {
+            crate::chart::ChartKind::Cartesian(v) => {
+                v.x_axes.iter().chain(v.y_axes.iter()).filter_map(|a| a.shared.map(|s| s.0)).collect()
+            }
+            _ => Vec::new(),
+        };
+        if groups.is_empty() {
+            return Ok((f(c, &mut []), Vec::new()));
+        }
+        let mut target = None;
+        let mut siblings = Vec::new();
+        for (k, c) in self.charts.iter_mut() {
+            if k == h {
+                target = Some(c);
+                continue;
+            }
+            if let crate::chart::ChartKind::Cartesian(v) = &mut c.kind {
+                for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
+                    if let Some((g, member)) = a.shared {
+                        if groups.contains(&g) {
+                            siblings.push(Sibling { group: g, member, chart: k, axis: a, changed: false });
+                        }
+                    }
+                }
+            }
+        }
+        let r = f(target.expect("the chart is in the table"), &mut siblings);
+        let mut changed: Vec<usize> = siblings.iter().filter(|s| s.changed).map(|s| s.chart).collect();
+        drop(siblings);
+        changed.dedup();
+        for &k in &changed {
+            if let Some(c) = self.charts.get_mut(k) {
+                c.pending = true;
+            }
+        }
+        Ok((r, changed))
+    }
+
+    /// The limits a zoom or a pan changed through the axes' properties: a watched one raises propertyChanged
+    /// (minLimit then maxLimit, the shared axes first, as SetLimits sets them).
+    fn limits_changed(&mut self, h: usize, changes: &mut Vec<LimitChange>) -> Result<(), Error> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let list = std::mem::take(changes);
+        let Some(doc) = self.document_of(h) else { return Ok(()) };
+        let mut r = Ok(());
+        for (target, property, value) in list {
+            let watched = self
+                .documents
+                .get(doc)
+                .and_then(|d| d.behaviors.as_ref())
+                .is_some_and(|b| b.watches(&target, property));
+            if watched {
+                let payload = vec![
+                    ("target".into(), Json::Str(target)),
+                    ("property".into(), Json::Str(property.into())),
+                    ("value".into(), value.map(Json::Num).unwrap_or(Json::Null)),
+                ];
+                if let Err(e) = self.handle(doc, (None, Event { name: "propertyChanged", payload }), 0) {
+                    if r.is_ok() {
+                        r = Err(e);
+                    }
+                }
+            }
+        }
+        r
+    }
+
+    /// A behavior's `ids.<id>.<property>`: a property of an object of the document, as it is now (null for an id
+    /// the document does not have).
+    fn read_id(&self, doc: usize, id: &str, property: &str) -> Result<Json, String> {
+        let Some(&(_, h, t)) = self.documents.get(doc).and_then(|d| d.ids.iter().find(|(i, _, _)| i == id)) else {
+            return Ok(Json::Null);
+        };
+        let c = self.charts.get(h).ok_or("the chart was removed")?;
+        let num = |v: Option<f64>| v.map(Json::Num).unwrap_or(Json::Null);
+        let p = property.to_ascii_lowercase();
+        match (t, &c.kind) {
+            (spec::Target::XAxis(i) | spec::Target::YAxis(i), crate::chart::ChartKind::Cartesian(v)) => {
+                let a = if matches!(t, spec::Target::XAxis(_)) { &v.x_axes[i] } else { &v.y_axes[i] };
+                match p.as_str() {
+                    "minlimit" => return Ok(num(a.min_limit)),
+                    "maxlimit" => return Ok(num(a.max_limit)),
+                    _ => {}
+                }
+            }
+            (spec::Target::Section(i), crate::chart::ChartKind::Cartesian(v)) => {
+                let s = &v.sections[i];
+                match p.as_str() {
+                    "xi" => return Ok(num(s.xi)),
+                    "xj" => return Ok(num(s.xj)),
+                    "yi" => return Ok(num(s.yi)),
+                    "yj" => return Ok(num(s.yj)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Err(format!("reading '{property}' of '{id}' (ids) in a behavior is not in the Rust port yet"))
     }
 
     /// The oracle's Internals.MovePointer (the hover suites): the hover pipeline at a position, without the chart's
@@ -487,7 +700,7 @@ impl Engine {
                 b.handler(event.1.name, chart).map(|ops| {
                     // the payload as the behaviors read it (`event.points`...)
                     let json = self.event_json(event.0, Event { name: event.1.name, payload: event.1.payload.clone() });
-                    b.resolve(ops, &json, now)
+                    b.resolve(ops, &json, now, &|id, property| self.read_id(doc, id, property))
                 })
             }
             _ => None,
@@ -602,6 +815,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::Engine;
+    use crate::json::Json;
 
     const SPEC: &str = r#"{"series": [{"type": "column", "id": "s", "values": [1, 2, 3]}]}"#;
 
@@ -627,6 +841,49 @@ mod tests {
         assert!(a.frame(h2, |f| f.len()).unwrap().is_some());
         assert_eq!(a.pending_charts(), Vec::<usize>::new());
         assert_eq!(b.pending_charts(), vec![b.charts(db).unwrap()[0]]);
+    }
+
+    /// Two charts share their X axes: a wheel zoom on one sets the other's limits too (an update for both), raises
+    /// the watched limits' propertyChanged (the shared axis first), and leaves the fit waiting for the host; a
+    /// behavior reads the limits back through `ids`.
+    #[test]
+    fn a_zoom_moves_the_shared_axes_and_raises_property_changed() {
+        let spec = r#"{"charts": [
+            {"id": "a", "zoomMode": "x", "series": [{"type": "line", "values": [1, 2, 3, 4, 5]}],
+                "xAxes": [{"type": "axis", "id": "x1"}]},
+            {"id": "b", "zoomMode": "x", "series": [{"type": "line", "values": [3, 1, 2]}],
+                "xAxes": [{"type": "axis", "id": "x2"}]}],
+            "sharedAxes": [["x1", "x2"]],
+            "state": {"seen": null},
+            "watch": [{"target": "x1", "properties": ["minLimit"]}, {"target": "x2", "properties": ["maxLimit"]}],
+            "on": {"propertyChanged": {"op": "state", "set": {"seen": "=ids.x2.maxLimit"}}}}"#;
+        let mut e = Engine::new();
+        let d = e.load(spec, false).unwrap();
+        let hs = e.charts(d).unwrap();
+        for &h in &hs {
+            e.measure(h).unwrap();
+        }
+        e.events(d).unwrap();
+        e.pointer(hs[0], 4, 450.0, 300.0, -1.0).unwrap();
+        assert!(e.pending(hs[0]).unwrap() && e.pending(hs[1]).unwrap(), "both charts update");
+        assert!(e.zoom_fit_pending(hs[0]).unwrap() && !e.zoom_fit_pending(hs[1]).unwrap());
+        let events: Vec<String> = e.events(d).unwrap();
+        let props: Vec<&str> = events
+            .iter()
+            .filter(|t| t.contains("propertyChanged"))
+            .map(|t| if t.contains("\"x2\"") { "x2" } else { "x1" })
+            .collect();
+        assert_eq!(props, ["x2", "x1"], "the shared axis is set first: {events:?}");
+        let (min, max) = {
+            let c = e.charts.get(hs[1]).unwrap();
+            let a = &c.cartesian().x_axes[0];
+            (a.min_limit.unwrap(), a.max_limit.unwrap())
+        };
+        assert!(max - min < 4.0, "zoomed in: {min}..{max}");
+        let seen = e.documents.get(d).unwrap().behaviors.as_ref().unwrap().state[0].1.clone();
+        assert_eq!(seen, Json::Num(max), "ids.x2.maxLimit");
+        e.zoom_fit(hs[0]).unwrap();
+        assert!(!e.zoom_fit_pending(hs[0]).unwrap());
     }
 
     /// A host whose clocks count their readings.

@@ -106,9 +106,9 @@ impl Behaviors {
     }
 
     /// The operations a handler runs for an event: every "=expr" string evaluated first, against the event, the
-    /// state as it is before they run, and in an operation with "forEach" (one copy per item, "forEach" removed)
-    /// the item.
-    pub fn resolve(&self, ops: &Json, event: &Json, now: i64) -> R<Vec<Json>> {
+    /// state as it is before they run, the document's objects (`ids.<id>.<property>`, read by `ids`) and in an
+    /// operation with "forEach" (one copy per item, "forEach" removed) the item.
+    pub fn resolve(&self, ops: &Json, event: &Json, now: i64, ids: Ids) -> R<Vec<Json>> {
         let state = Json::Obj(self.state.clone());
         let list: Vec<&Json> = match ops {
             Json::Arr(a) => a.iter().collect(),
@@ -119,28 +119,32 @@ impl Behaviors {
             match op.get("forEach") {
                 Some(fe) => {
                     let text = fe.as_str().ok_or("'forEach' must be an expression")?;
-                    let items = match evaluate(text, &Scope { event, state: &state, item: None }, now)? {
+                    let items = match evaluate(text, &Scope { event, state: &state, ids, item: None }, now)? {
                         Json::Arr(a) => a,
                         Json::Null => Vec::new(),
                         _ => return Err("'forEach' must give a list".into()),
                     };
                     for item in items.iter() {
-                        let scope = Scope { event, state: &state, item: Some(item) };
+                        let scope = Scope { event, state: &state, ids, item: Some(item) };
                         let Json::Obj(o) = map_strings(op, &scope, now)? else { unreachable!("an operation") };
                         out.push(Json::Obj(o.into_iter().filter(|(k, _)| k != "forEach").collect()));
                     }
                 }
-                None => out.push(map_strings(op, &Scope { event, state: &state, item: None }, now)?),
+                None => out.push(map_strings(op, &Scope { event, state: &state, ids, item: None }, now)?),
             }
         }
         Ok(out)
     }
 }
 
+/// A property of a document object by its id (`ids.<id>.<property>`), as the engine reads it now.
+pub type Ids<'a> = &'a dyn Fn(&str, &str) -> R<Json>;
+
 /// What a behavior's expressions see.
 struct Scope<'a> {
     event: &'a Json,
     state: &'a Json,
+    ids: Ids<'a>,
     item: Option<&'a Json>,
 }
 
@@ -150,9 +154,21 @@ impl Scope<'_> {
             "event" => Ok(self.event),
             "state" => Ok(self.state),
             "item" => Ok(self.item.unwrap_or(&Json::Null)),
-            "ids" => Err("reading objects by id ('ids') in a behavior is not in the Rust port yet (step 12)".into()),
             _ => Err(format!("unknown name '{name}' in a behavior (event, ids, state, item)")),
         }
+    }
+
+    /// Templates.Member of a name: `ids.<id>.<property>...` reads the object's property, the other names are JSON.
+    fn lookup(&self, head: &str, member: Option<&str>) -> R<Json> {
+        if head != "ids" {
+            return path(self.root(head)?, member);
+        }
+        let mut parts = member.unwrap_or("").splitn(3, '.');
+        let id = parts.next().unwrap_or("");
+        let Some(property) = parts.next() else {
+            return Err("reading a whole object by id ('ids') in a behavior is not in the Rust port yet".into());
+        };
+        path(&(self.ids)(id, property)?, parts.next())
     }
 }
 
@@ -177,9 +193,9 @@ fn map_strings(v: &Json, scope: &Scope, now: i64) -> R<Json> {
 fn evaluate(text: &str, scope: &Scope, now: i64) -> R<Json> {
     let e = Expr::parse(text)?;
     if let Expr::Name(head, member) = &e {
-        return path(scope.root(head)?, member.as_deref());
+        return scope.lookup(head, member.as_deref());
     }
-    let names = |h: &str, m: Option<&str>| -> R<Val> { value(&path(scope.root(h)?, m)?) };
+    let names = |h: &str, m: Option<&str>| -> R<Val> { value(&scope.lookup(h, m)?) };
     Ok(match e.eval(&names, now)? {
         Val::Null => Json::Null,
         Val::Num(n) if n.is_finite() => Json::Num(n),
@@ -228,6 +244,10 @@ mod tests {
         crate::json::parse(s).unwrap()
     }
 
+    fn no_ids(_: &str, _: &str) -> R<Json> {
+        Ok(Json::Null)
+    }
+
     #[test]
     fn handlers_resolve_expressions_and_for_each() {
         let root = json(
@@ -239,7 +259,7 @@ mod tests {
         let event = json(
             r#"{"event": "pointerDown", "chart": "c", "data": [1.5, 2], "points": [{"series": "a", "index": 3}, {"series": "b", "index": 0}]}"#,
         );
-        let ops = b.resolve(b.handler("pointerDown", Some("c")).unwrap(), &event, 0).unwrap();
+        let ops = b.resolve(b.handler("pointerDown", Some("c")).unwrap(), &event, 0, &no_ids).unwrap();
         let mut text = String::new();
         Json::Arr(ops).write(&mut text);
         assert_eq!(
@@ -256,7 +276,7 @@ mod tests {
         let mut b = Behaviors::from_spec(&root).unwrap().unwrap();
         assert!(b.handler("pointerMove", Some("other")).is_none());
         let ops = b.handler("pointerMove", Some("main")).unwrap().clone();
-        let resolved = b.resolve(&ops, &json(r#"{"event": "pointerMove", "chart": "main"}"#), 0).unwrap();
+        let resolved = b.resolve(&ops, &json(r#"{"event": "pointerMove", "chart": "main"}"#), 0, &no_ids).unwrap();
         b.set_state(resolved[0].get("set").unwrap()).unwrap();
         assert_eq!(b.state, vec![("n".to_string(), Json::Num(2.0))]);
     }

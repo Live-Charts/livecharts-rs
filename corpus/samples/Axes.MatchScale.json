@@ -1,4 +1,13 @@
 {
+  "test": {
+    "steps": [
+      { "wheel": [[450, 300, -1], [450, 300, -1]] },
+      { "drag": [[450, 300], [300, 200]] },
+      { "wheel": [600, 200, 1] },
+      { "drag": [[200, 150], [500, 400]], "button": "secondary" },
+      { "pinch": [450, 300, 0.8] }
+    ]
+  },
   "matchAxesScreenDataRatio": true,
   "drawMarginFrame": {
     "type": "drawMarginFrame",

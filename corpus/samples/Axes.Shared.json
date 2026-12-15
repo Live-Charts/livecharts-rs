@@ -24,5 +24,16 @@
     }
   ],
   "sharedAxes": [["x1", "x2"]],
-  "test": { "inject": true, "pointer": [450, 150] }
+  "test": {
+    "inject": true, "pointer": [450, 150],
+    "steps": [
+      { "move": [450, 150] },
+      { "wheel": [[200, 150, -1], [200, 150, -1]] },
+      { "chart": 1, "drag": [[300, 300], [600, 300]] },
+      { "chart": 1, "wheel": [[450, 300, 1], [450, 300, 1]] },
+      { "drag": [[150, 100], [400, 200]], "button": "secondary" },
+      { "leave": true },
+      { "chart": 1, "move": [400, 300] }
+    ]
+  }
 }

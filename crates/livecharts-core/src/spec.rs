@@ -41,6 +41,8 @@ pub enum Target {
     Visual(usize),
     /// A drawn element inside a visual element ("id" in its element template).
     Element(crate::scene::GeomId),
+    /// A cartesian chart's section (Sections[i]).
+    Section(usize),
 }
 
 fn num(v: &Json, what: &str) -> R<f64> {
@@ -555,13 +557,24 @@ fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json, fx: &Functions) ->
             a.min_step = num(x, k)?;
             "minStep"
         }
+        // the setters filter NaN to null and record the user's pin (the engine's SetLimits does not)
         "minLimit" => {
-            a.min_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+            a.min_limit = if x.is_null() { None } else { Some(num(x, k)?) }.filter(|v| !v.is_nan());
+            a.user_min_limit = a.min_limit;
             "minLimit"
         }
         "maxLimit" => {
-            a.max_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+            a.max_limit = if x.is_null() { None } else { Some(num(x, k)?) }.filter(|v| !v.is_nan());
+            a.user_max_limit = a.max_limit;
             "maxLimit"
+        }
+        "minZoomDelta" => {
+            a.min_zoom_delta = if x.is_null() { None } else { Some(num(x, k)?) };
+            "minZoomDelta"
+        }
+        "bouncingDistance" => {
+            a.bouncing_distance = num(x, k)?;
+            "bouncingDistance"
         }
         "textSize" => {
             a.text_size = num(x, k)?;
@@ -2092,7 +2105,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
     for (k, x) in obj(v)? {
         match k.as_str() {
             "chart" | "$comment" | "test" | "id" | "row" | "column" | "rowSpan" | "columnSpan" | "defaults"
-            | "resources" => {}
+            | "resources" | "sharedAxes" => {}
             // host layout (HostEngine: accepted and ignored)
             "margin" => {}
             // the behaviors (the document reads them, Behaviors::from_spec): a chart's "on"; the root's "state" and
@@ -2119,7 +2132,10 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             | "isClockwise"
             | "totalAngle"
             | "innerRadius"
-            | "fitToBounds" => chart_prop(&mut c, k, x)?,
+            | "fitToBounds"
+            | "drawMargin"
+            | "matchAxesScreenDataRatio"
+            | "zoomingSpeed" => chart_prop(&mut c, k, x)?,
             "legend" if x.get("type").and_then(|t| t.as_str()) == Some("heatLegend") => {
                 let mut h = crate::heat::HeatLegend::default();
                 for (lk, lv) in obj(x)? {
@@ -2314,6 +2330,33 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
         "tooltipTextPaint" => c.tooltip_text_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?,
         "tooltipTextSize" => c.tooltip_text_size = num(x, k)?,
         "tooltipBackgroundPaint" => c.tooltip_background_paint = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
+        "drawMargin" | "matchAxesScreenDataRatio" | "zoomingSpeed"
+            if matches!(c.kind, crate::chart::ChartKind::Cartesian(_)) =>
+        {
+            match k {
+                // Margin: a number, [horizontal, vertical] or [left, top, right, bottom]; null = Auto
+                "drawMargin" => {
+                    c.draw_margin = match x {
+                        Json::Null => [f32::NAN; 4],
+                        Json::Num(n) => [*n as f32; 4],
+                        Json::Arr(a) => {
+                            let mut q = Vec::with_capacity(4);
+                            for e in a {
+                                q.push(if e.is_null() { f32::NAN } else { num(e, k)? as f32 });
+                            }
+                            match q.len() {
+                                2 => [q[0], q[1], q[0], q[1]],
+                                4 => [q[0], q[1], q[2], q[3]],
+                                _ => return Err("'drawMargin' must be a number or 2 or 4 numbers".into()),
+                            }
+                        }
+                        _ => return Err("'drawMargin' must be a number or 2 or 4 numbers".into()),
+                    }
+                }
+                "matchAxesScreenDataRatio" => c.match_axes_screen_data_ratio = boolean(x, k)?,
+                _ => c.zooming_speed = num(x, k)?,
+            }
+        }
         "findingStrategy" => {
             c.st.finding_strategy = x
                 .as_str()
@@ -2357,6 +2400,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         ids: Vec::new(),
         outbox: Default::default(),
         behaviors: crate::behaviors::Behaviors::from_spec(&root)?,
+        groups: Vec::new(),
     };
     let mut charts = Vec::new();
     let mut resources: Vec<(String, Json)> = match root.get("resources") {
@@ -2371,6 +2415,38 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         }
         let entry = resolve(entry, &resources);
         charts.push(chart_from(&entry, i, animations, e)?);
+    }
+    for c in charts.iter() {
+        if let crate::chart::ChartKind::Cartesian(v) = &c.kind {
+            if c.match_axes_screen_data_ratio && (v.x_axes.len() > 1 || v.y_axes.len() > 1) {
+                return Err("MatchAxesScreenDataRatio only supports one axis for both X and Y.".into());
+            }
+        }
+    }
+    // SharedAxes.Set per group: each axis shares its bounds and limits with the others of its group
+    if let Some(shared) = root.get("sharedAxes") {
+        let bad = "'sharedAxes' must be an array of arrays of axis ids";
+        for group in shared.as_arr().ok_or(bad)? {
+            let id = e.next_group;
+            e.next_group += 1;
+            for (member, a) in group.as_arr().ok_or(bad)?.iter().enumerate() {
+                let a = a.as_str().ok_or(bad)?;
+                let axis = charts
+                    .iter_mut()
+                    .filter_map(|c| match &mut c.kind {
+                        crate::chart::ChartKind::Cartesian(v) => Some(v),
+                        _ => None,
+                    })
+                    .flat_map(|v| v.x_axes.iter_mut().chain(v.y_axes.iter_mut()))
+                    .find(|x| x.spec_id.as_deref() == Some(a))
+                    .ok_or_else(|| format!("'sharedAxes': no cartesian axis with id '{a}'"))?;
+                if axis.shared.is_some() {
+                    return Err(format!("'{a}' is in two 'sharedAxes' groups (not in the Rust port)"));
+                }
+                axis.shared = Some((id, member as u16));
+            }
+            doc.groups.push(crate::zoom::SharedGroup { id, charts: Vec::new() });
+        }
     }
     for mut c in charts {
         assign_gauge_slots(&mut c); // Spec.AfterApply
@@ -2401,6 +2477,13 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         for (ai, a) in axes.1.iter().enumerate() {
             if let Some(id) = &a.spec_id {
                 doc.ids.push((id.clone(), h, Target::YAxis(ai)));
+            }
+        }
+        if let crate::chart::ChartKind::Cartesian(v) = &c.kind {
+            for (i, sec) in v.sections.iter().enumerate() {
+                if let Some(id) = &sec.spec_id {
+                    doc.ids.push((id.clone(), h, Target::Section(i)));
+                }
             }
         }
         c.loaded = true;
@@ -2497,6 +2580,26 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
         }
         gm.set_var(path, num(v, "value")? as f32);
         chart.st.canvas.invalidate();
+        return Ok(Json::Null);
+    }
+    if let (Target::Section(i), "set") = (t, name) {
+        // a section's limits (CoreSection: NaN is null; PropertyChanged, then an update, when the value changes)
+        let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+        let v = op.get("value").ok_or("'value' is required")?;
+        let value = Section::limit(if v.is_null() { None } else { Some(num(v, path)?) });
+        let chart = e.charts.get_mut(h).ok_or("the chart was removed")?;
+        let sec = &mut chart.cartesian_mut().sections[i];
+        let slot = match path {
+            "xi" => &mut sec.xi,
+            "xj" => &mut sec.xj,
+            "yi" => &mut sec.yi,
+            "yj" => &mut sec.yj,
+            _ => return Err(format!("'set {path}' on a section is not in the Rust port yet")),
+        };
+        if *slot != value {
+            *slot = value;
+            chart.pending = true;
+        }
         return Ok(Json::Null);
     }
     let si = match t {

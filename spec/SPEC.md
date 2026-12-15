@@ -250,7 +250,11 @@ raised the event.
 **Dynamic tests** (`corpus/dynamic/*.json`, `LVC_SPEC_DIR=dynamic python3 spec/compare.py`): the real sample and the
 spec run side by side; the spec side only uses the update API and events, as a real host would.
 `"test": {"steps": [...], "on": {...}, "crop": true, "inject": true}`:
-- a step: `{"ref": {"invoke": "AddItem"} | {"set": "Prop", "value": v}, "spec": [ops], "click"|"move": [x,y], "drag": [[x1,y1],[x2,y2]], "wait": ms, "reattach": true}`;
+- a step: `{"ref": {"invoke": "AddItem"} | {"set": "Prop", "value": v}, "spec": [ops], "click"|"move": [x,y], "drag": [[x1,y1],[x2,y2],...], "wheel": [x,y,deltaY] | [[x,y,deltaY],...], "pinch": [x,y,scale] | [[x,y,scale],...], "leave": true, "button": "secondary", "chart": id | index, "wait": ms, "reattach": true}`;
+  the pointer input goes to the step's `chart` (the first chart by default), in this order: the click, the move, the
+  drag (a pressed move to each point after the first), the wheel steps (deltaY < 0 zooms in, > 0 out, one step each),
+  the pinch steps (the scale since the previous step: above 1 zooms in) and the leave; `"button": "secondary"`
+  presses the secondary button for the click and the drag (a zooming section, `zoomMode`);
   `reattach` takes every chart out of the view and puts it back (Unload, then Load: the chart disposes its canvas and
   measures again, as when a tab is switched; the host form is `detach` then `attach`);
 - event handlers are the spec's own `"on"` (section 5d), run by the engine; the test only drives input;

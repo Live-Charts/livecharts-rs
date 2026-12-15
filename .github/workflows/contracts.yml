@@ -34,8 +34,15 @@ jobs:
       - name: Every corpus spec belongs to one PLAN.md step
         run: python3 spec/tools/plan_coverage.py
 
-      - name: lvc.h compiles as C99 and C++
+      - name: lvc.h compiles as C89, C99 and C++
         run: |
-          printf '#include "lvc.h"\nint main(void) { return LVC_OK; }\n' > /tmp/h.c
+          cat > /tmp/h.c <<'EOF'
+          #include "lvc.h"
+          /* the pointer kinds a host forwards (PINCH since step 12) and the buttons */
+          static const int kinds[] = { LVC_POINTER_MOVE, LVC_POINTER_DOWN, LVC_POINTER_UP, LVC_POINTER_LEAVE,
+                                       LVC_POINTER_WHEEL, LVC_POINTER_PINCH };
+          int main(void) { return kinds[5] == 5 && LVC_BUTTON_SECONDARY == 2 ? LVC_OK : 1; }
+          EOF
+          gcc -std=c89 -Wall -Wextra -Werror -pedantic -fsyntax-only -I spec/include /tmp/h.c
           gcc -std=c99 -Wall -Wextra -Werror -pedantic -fsyntax-only -I spec/include /tmp/h.c
           g++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -x c++ -I spec/include /tmp/h.c

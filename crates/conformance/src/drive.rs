@@ -206,19 +206,27 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
 
 /// Pointer input as a host forwards it (`lvc_pointer`): 0 move, 1 down, 2 up; a drag is a move while the button is
 /// down (the engine knows it is pressed).
-fn gesture(h: usize, kind: &str, x: f32, y: f32) -> Result<(), Error> {
+fn gesture(h: usize, kind: &str, x: f32, y: f32, value: f32) -> Result<(), Error> {
     let k = match kind {
         "move" | "drag" => 0,
         "down" => 1,
         "up" => 2,
+        "leave" => 3,
+        "wheel" => 4,
+        "pinch" => 5,
         _ => return Err(Error::other(format!("unknown gesture '{kind}'"))),
     };
-    api::pointer(h, k, x, y, 0.0)
+    api::pointer(h, k, x, y, value)
 }
 
+/// How long the zoom's fit waits after the last zoom (CartesianChartEngine's debouncer; the oracle's
+/// Conformance.ZoomFitDelay).
+const ZOOM_FIT_DELAY: i64 = 300;
+
 /// The steps suite: the dynamic test's steps as a host forwards them (oracle/README.md): at each step, its pointer
-/// input on the first chart, its operations, a reattach, then one measure per chart; a frame every step of the
-/// clock. Returns the document (still loaded).
+/// input on its chart (the first by default), its operations, a reattach, then one measure per chart; a zoom's fit
+/// 300 ms after the step that left it waiting (then a measure of the charts it updated); a frame every step of
+/// the clock. Returns the document (still loaded).
 pub fn stepped(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<usize, Error> {
     let s = &r.doc["steps"];
     let (from, to, step) =
@@ -232,16 +240,37 @@ pub fn stepped(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> 
     let (doc, charts) = open(json, true)?;
     let mut next = 0;
     let mut time = from;
+    let mut fits: Vec<Option<i64>> = vec![None; charts.len()]; // when each chart's debounced zoom fit runs
     while time <= to {
+        for i in 0..charts.len() {
+            let Some(due) = fits[i].filter(|&due| due <= time) else { continue };
+            fits[i] = None;
+            api::set_clock(due as f64).expect("the engine is idle");
+            api::zoom_fit(charts[i])?;
+            // the updates the fit requested (its axes' limits, a shared axis' limits in another chart), in chart
+            // order: a measure's behaviors can request the next chart's
+            for &h in &charts {
+                if api::pending(h)? {
+                    api::measure(h)?;
+                }
+            }
+            api::events(doc)?;
+        }
         while next < events.len() && events[next]["at"].as_i64().unwrap_or(0) <= time {
             let e = &events[next];
             next += 1;
             let at = e["at"].as_i64().unwrap_or(0);
             api::set_clock(at as f64).expect("the engine is idle");
+            let target = e["chart"].as_u64().unwrap_or(0) as usize;
+            let h = *charts.get(target).ok_or_else(|| Error::other(format!("no chart {target}")))?;
             for g in e["pointer"].as_array().into_iter().flatten() {
                 let (kind, x, y) =
                     (g[0].as_str().unwrap_or(""), g[1].as_f64().unwrap_or(0.0), g[2].as_f64().unwrap_or(0.0));
-                gesture(charts[0], kind, x as f32, y as f32)?;
+                let value = g.get(3).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                gesture(h, kind, x as f32, y as f32, value as f32)?;
+            }
+            if api::zoom_fit_pending(h)? {
+                fits[target] = Some(at + ZOOM_FIT_DELAY);
             }
             for op in e["ops"].as_array().into_iter().flatten() {
                 if let Err(err) = api::apply(doc, &op.to_string()) {

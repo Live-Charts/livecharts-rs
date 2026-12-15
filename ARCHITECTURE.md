@@ -62,7 +62,7 @@ the hovered points and the style-paint cache. The scene frees the rest (`Scene::
 
 `conformance ownership` counts these, and CI shows the counts in every pull request. After 4b: 52 `Rc`, 5 `RefCell`,
 0 `Cell`, 0 `Weak`, 2 `thread_local!`. Step 10 adds the parsed map (60 `Rc`, the rest unchanged); step 11 the parsed
-SVG paths and drawing programs (75 `Rc`, the rest unchanged). Every remaining `Rc` is an immutable value with several
+SVG paths and drawing programs (75 `Rc`, the rest unchanged); step 12 (shared axes, below) none. Every remaining `Rc` is an immutable value with several
 owners, and its declaration says so:
 
 | `Rc` of | shared by | why not a value |
@@ -95,6 +95,60 @@ outside the geometry's `MotionProperties`: the chart animation a visual applies 
 API reaches a visual, or a drawn element inside one, by its id (`spec::Target::Visual`, `Target::Element` with the
 element's generational id); replacing the visuals registers the ids again, so an id of a visual that left is "no
 object with id", not a dangling pointer.
+
+### Shared axes (step 12)
+
+In LiveCharts, `SharedAxes.Set(a, b, ...)` makes each axis of a group hold the others (`CoreAxis.SharedWith`), so one
+chart's code writes into another chart's axis objects: its measure appends its series' bounds to them
+(`AppendLimits`), a zoom, a pan, the zoom's fit, a zooming section and the screen data ratio set their limits
+(`SetLimits`), and `GetLimits` reads all of them. The chart that measures a shared axis also joins a `HashSet` of the
+group's charts (`SubscribeSharedEvents`, `_sharedEvents`) through which it shares its crosshairs and its pointer leave.
+These are references across charts, and two charts that measure on different threads race on them (core issue 4 of
+the spike). Here:
+
+- **The document owns the groups** (`Document::groups`, `zoom::SharedGroup`): each group's engine-wide id and the
+  charts subscribed to it, in the order they first measured one of its axes (the `HashSet`'s insertion order, which
+  is how LiveCharts enumerates it). An axis owns only its membership, `Axis::shared` (the group's id and the axis'
+  place in `SharedAxes.Set`'s list), set at load from the root's `"sharedAxes"`. An axis in two groups is a load
+  error (in C# the last `Set` wins for `SharedWith`, but both groups' handlers stay subscribed).
+- **The engine lends a chart the other charts' members, for one call.** `Engine::lend` walks the chart table once
+  (`iter_mut`), takes the `&mut Chart` that runs and a `&mut Axis` of every axis of another chart in one of its
+  groups (`zoom::Sibling`: the axis, its chart, its group and place), and hands both to the chart's step:
+  `Chart::measure` (`AppendLimits`, the screen data ratio), the pointer up (the pan bounce, a zooming section), a pan
+  step, a zoom and the fit. The borrows are disjoint by construction; nothing is shared and nothing is a `RefCell`.
+  The members of the group in the chart itself come from its own view. `SharedWith`'s order is the group's order
+  without the axis. A chart without shared axes skips the walk.
+- **Measures are sequential, in a defined order.** A host measures one chart after another (the conformance driver in
+  spec order, as the oracle's driver). A chart's measure appends its bounds to its partners' axes, and the partner's
+  next measure starts by resetting them (`OnMeasureStarted`), so between measures the first chart's axis holds both
+  charts' bounds and the second's only its own until the first measures again. That is LiveCharts' output when the
+  measures do not overlap, which is what the references record; the overlap, a race, is not reproduced.
+- **Limits set through the properties** (`SetLimits` with `notify`: zoom, pan, fit, sections) request the update of
+  the chart that owns each changed axis (`Sibling::changed`, then its `pending`), and a watched limit raises
+  `propertyChanged` (`zoom::LimitChange`: the shared axes first, then the axis; `minLimit` then `maxLimit`), after the
+  handler that changed it. The screen data ratio sets the fields without notifying, as LiveCharts does. An engine
+  set does not move the user's pins (`user_min_limit`, `user_max_limit`, the outer rail of a zoom out, #2159).
+- **Crosshairs and the pointer leave** reach the other charts after the chart's own handler: the engine reads the
+  chart's group (`Chart::shared_events`) and runs `Chart::invalidate_crosshairs` or the leave (its event, its
+  behaviors, then the points leaving) on the group's other charts, in the group's order. A detached chart drops its
+  `shared_events`, as `Unload` does, but stays in the group's set, as it stays in the `HashSet`: a leave on a partner
+  still reaches it.
+
+### Zooming and panning as state (step 12)
+
+LiveCharts runs a pan step on its panning throttler, the hover on its tooltip throttler and the zoom's fit on a
+300 ms debouncer (`ActionDebouncer`), on timers. The port keeps them as requests the engine or the host acts on:
+
+- **A pointer handler returns what it asked its throttlers for** (`chart::Pipelines`: a pan step, the hover), and
+  `Engine::pointer` runs them after the handler, the pan step first, as the oracle's driver does. A pan that starts
+  (a press moved more than 5 px on a chart that pans) closes the tooltip and cancels the pointer-driven hover until
+  the pointer up (`_isTooltipCanceled`); a measure still draws an open tooltip.
+- **The zoom's fit is state**: `Chart::fit_pending` holds the flags of the last zoom, and the host runs
+  `Engine::zoom_fit` 300 ms after the last wheel or pinch (the wasm glue's timer; the conformance driver at the step's
+  time plus 300 ms). A detach drops it, as `Unload` disposes the debouncer.
+- **The zooming section** is a rectangle and its paint in the chart's scene (`SkiaSharpProvider`'s fill, z-index
+  `int.MaxValue`, in the canvas' no-clip zone), created by the first section and traced while the chart has it; a
+  detach drops it (the canvas forgets its paint) and the next section makes a new one.
 
 ## Messages in, state out
 

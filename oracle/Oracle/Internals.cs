@@ -80,6 +80,57 @@ internal static class Internals
     [DynamicDependency("_isPanning", typeof(Chart))]
     public static bool IsPanning(Chart chart) => (bool)s_isPanning.GetValue(chart)!;
 
+    /// <summary>How many times the chart's update, tooltip or panning throttler was called (ActionThrottler.Calls):
+    /// the driver runs a pipeline only when the handler asked its throttler for it.</summary>
+    [DynamicDependency("_updateThrottler", typeof(Chart))]
+    [DynamicDependency("Calls", typeof(ActionThrottler))]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the members are kept by DynamicDependency")]
+    public static int ThrottlerCalls(Chart chart, string throttler)
+    {
+        var t = (ActionThrottler)typeof(Chart).GetField(throttler, Any)!.GetValue(chart)!;
+        return (int)typeof(ActionThrottler).GetProperty("Calls", Any)!.GetValue(t)!;
+    }
+
+    private static readonly FieldInfo s_zoomDebouncer = typeof(CartesianChartEngine).GetField("_zoommingDebouncer", Any)!;
+
+    /// <summary>
+    /// CartesianChartEngine.Zoom debounces FitAllOnZoom: an ActionDebouncer runs it 300 ms of real time after the last
+    /// zoom, on a pool thread, at whatever the controlled clock is then. The chart gets a debouncer whose timer waits a
+    /// day, so it never fires; the driver takes the pending action (<see cref="TakeZoomFit"/>) and runs it 300 ms
+    /// later on the controlled clock, where the timer would.
+    /// </summary>
+    [DynamicDependency("_zoommingDebouncer", typeof(CartesianChartEngine))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicFields,
+        "LiveChartsCore.Kernel.ActionDebouncer", "LiveChartsCore")]
+    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "the debouncer's constructor is public")]
+    public static void PushOutZoomDebouncer(Chart chart)
+    {
+        if (chart is not CartesianChartEngine) return;
+        var type = s_zoomDebouncer.FieldType;
+        s_zoomDebouncer.SetValue(chart, Activator.CreateInstance(type, TimeSpan.FromDays(1)));
+    }
+
+    /// <summary>The zoom's debounced action (FitAllOnZoom) when one waits, taken out of the debouncer; null otherwise.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the debouncer's members are kept by DynamicDependency on PushOutZoomDebouncer")]
+    public static Action? TakeZoomFit(Chart chart)
+    {
+        if (chart is not CartesianChartEngine) return null;
+        var debouncer = s_zoomDebouncer.GetValue(chart)!;
+        var pending = debouncer.GetType().GetField("_pending", Any)!;
+        var action = (Action?)pending.GetValue(debouncer);
+        pending.SetValue(debouncer, null);
+        return action;
+    }
+
+    /// <summary>Whether the zoom's debounced action (FitAllOnZoom) waits.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the debouncer's members are kept by DynamicDependency on PushOutZoomDebouncer")]
+    public static bool ZoomFitPending(Chart chart)
+    {
+        if (chart is not CartesianChartEngine) return false;
+        var debouncer = s_zoomDebouncer.GetValue(chart)!;
+        return debouncer.GetType().GetField("_pending", Any)!.GetValue(debouncer) is not null;
+    }
+
     /// <summary>
     /// A map's forced updates (Update with Throttling = false: CenterLongitude, CenterLatitude, ZoomLevel, RotateTo,
     /// and a validated frame while the globe still rotates) skip the throttle: ActionThrottler.ForceCall measures at
