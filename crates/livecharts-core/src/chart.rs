@@ -11,9 +11,8 @@ use crate::legend::LegendPosition;
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
 use crate::scene::{GeomId, Marker, PaintId, Scene};
-use crate::series::{Point, Series, SeriesContext, SeriesKind};
+use crate::series::{Point, PointId, Series, SeriesContext, SeriesKind};
 use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
-use std::rc::Rc;
 
 /// Kernel.Bounds.
 #[derive(Clone, Copy, Debug)]
@@ -212,7 +211,7 @@ pub struct Chart {
     is_pointer_in: bool,
     is_tooltip_open: bool,
     /// _activePoints: (series index, point), in the set's order.
-    active_points: Vec<(usize, Rc<Point>)>,
+    active_points: Vec<(usize, PointId)>,
     /// AutoToolTipsInfo.ToolTipPlacement.
     auto_placement: Placement,
     /// A measure had to draw a crosshair (a measure after the pointer moved into the chart), not ported yet.
@@ -367,7 +366,7 @@ impl Chart {
             // GetXAxis / GetYAxis: an index out of range is the first axis
             let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
             let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
+            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
             if b.is_empty {
                 continue;
             }
@@ -661,17 +660,19 @@ impl Chart {
         }
         let hovered = self.find_hovered_points();
         let mut added = 0;
-        for (si, p) in hovered.iter() {
-            let active = self.active_points.iter().any(|(_, a)| Rc::ptr_eq(a, p));
-            if active && p.hover_key.get() == (p.y.get(), p.x.get()) {
+        for &(si, p) in hovered.iter() {
+            let active = self.active_points.iter().any(|&(_, a)| a == p);
+            let pm = &self.st.scene.points[p];
+            let key = (pm.y, pm.x);
+            if active && pm.hover_key == key {
                 continue;
             }
-            self.series[*si].on_pointer_enter(&mut self.st.scene, p);
+            self.series[si].on_pointer_enter(&mut self.st.scene, p);
             if !active {
-                self.active_points.push((*si, p.clone()));
+                self.active_points.push((si, p));
             }
             added += 1;
-            p.hover_key.set((p.y.get(), p.x.get()));
+            self.st.scene.points[p].hover_key = key;
         }
         let removed = self.clean_hovered_points(&hovered);
         let changed = added > 0 || removed > 0;
@@ -699,16 +700,16 @@ impl Chart {
     }
 
     /// CleanHoveredPoints: the active points no longer hovered leave.
-    fn clean_hovered_points(&mut self, hovered: &[(usize, Rc<Point>)]) -> usize {
+    fn clean_hovered_points(&mut self, hovered: &[(usize, PointId)]) -> usize {
         let active = std::mem::take(&mut self.active_points);
         let mut removed = 0;
         for (si, p) in active {
-            if hovered.iter().any(|(_, q)| Rc::ptr_eq(q, &p)) {
+            if hovered.iter().any(|&(_, q)| q == p) {
                 self.active_points.push((si, p));
                 continue;
             }
             if let Some(s) = self.series.get(si) {
-                s.on_pointer_left(&mut self.st.scene, &p);
+                s.on_pointer_left(&mut self.st.scene, p);
             }
             removed += 1;
         }
@@ -716,7 +717,7 @@ impl Chart {
     }
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
-    fn find_hovered_points(&mut self) -> Vec<(usize, Rc<Point>)> {
+    fn find_hovered_points(&mut self) -> Vec<(usize, PointId)> {
         let mut strategy = self.st.finding_strategy;
         if strategy == FindingStrategy::Automatic {
             // GetFindingStrategy over the visible series
@@ -740,7 +741,7 @@ impl Chart {
             if !s.is_visible || !s.is_hoverable {
                 continue;
             }
-            for p in s.find_points_in_position(pointer, strategy) {
+            for p in s.find_points_in_position(&mut self.st.scene.points, pointer, strategy) {
                 out.push((i, p));
             }
         }
@@ -748,25 +749,21 @@ impl Chart {
     }
 
     /// The tooltip's rows: each point's texts, series name and miniature.
-    fn tooltip_rows(&mut self, hovered: &[(usize, Rc<Point>)]) -> Vec<TooltipRow> {
+    fn tooltip_rows(&mut self, hovered: &[(usize, PointId)]) -> Vec<TooltipRow> {
         let mut rows = Vec::with_capacity(hovered.len());
         let mut titled = false;
-        for (si, p) in hovered.iter() {
-            let s = &self.series[*si];
+        for &(si, pid) in hovered.iter() {
+            let s = &self.series[si];
+            let p = &self.st.scene.points[pid];
             // the title is read until a row shows
             let secondary = if titled { None } else { Some(self.secondary_tooltip_text(s, p)) };
             let primary = self.primary_tooltip_text(s, p);
             if primary != IGNORE_TOOLTIP_LABEL {
                 titled = true;
             }
-            let miniature = s.miniature(&mut self.st.scene, Some(p));
-            rows.push(TooltipRow {
-                secondary,
-                primary,
-                name: s.name.clone(),
-                miniature,
-                hover_area: p.hover_area.get(),
-            });
+            let hover_area = p.hover_area;
+            let miniature = s.miniature(&mut self.st.scene, Some(pid));
+            rows.push(TooltipRow { secondary, primary, name: s.name.clone(), miniature, hover_area });
         }
         rows
     }
@@ -794,11 +791,11 @@ impl Chart {
             } else {
                 Self::axis_at(&self.y_axes, s.scales_y_at)
             };
-            let low = Self::axis_label(axis, p.w.get());
-            let high = Self::axis_label(axis, p.y.get());
+            let low = Self::axis_label(axis, p.w);
+            let high = Self::axis_label(axis, p.y);
             return format!("{low} → {high}");
         }
-        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y.get())
+        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y)
     }
 
     /// GetSecondaryToolTipText: the XToolTipLabelFormatter, or the X axis' named labels or labeler (nothing for the
@@ -810,16 +807,16 @@ impl Chart {
         if s.range && s.horizontal && s.is_column() {
             let axis = Self::axis_at(&self.y_axes, s.scales_y_at);
             return match &axis.labels {
-                Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x.get()),
+                Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x),
                 None => IGNORE_TOOLTIP_LABEL.to_string(),
             };
         }
         let axis = Self::axis_at(&self.x_axes, s.scales_x_at);
         match &axis.labels {
-            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x.get()),
+            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x),
             None => match axis.labeler {
                 crate::axis::Labeler::Default => IGNORE_TOOLTIP_LABEL.to_string(),
-                _ => axis.labeler.try_label(p.x.get()),
+                _ => axis.labeler.try_label(p.x),
             },
         }
     }
@@ -907,8 +904,8 @@ impl Chart {
             m.paint_opt(p);
         }
         // the hovered points: a point removed from its series keeps its visual until the pointer leaves it
-        for (_, p) in self.active_points.iter() {
-            p.trace(m);
+        for &(_, p) in self.active_points.iter() {
+            m.point(p);
         }
     }
 
@@ -916,6 +913,9 @@ impl Chart {
     /// `force`). Runs at the end of an engine call, when nothing is held outside the chart.
     pub fn collect(&mut self, force: bool) {
         if force || self.st.scene.wants_collection() {
+            for s in self.series.iter_mut().chain(self.removed_series.iter_mut()) {
+                s.collect_entities();
+            }
             // the scene leaves the chart while the chart marks its roots
             let mut sc = std::mem::take(&mut self.st.scene);
             sc.collect(|m| self.trace(m));
