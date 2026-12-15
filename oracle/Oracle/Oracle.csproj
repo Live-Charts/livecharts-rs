@@ -14,6 +14,9 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+      <!-- `-p:OracleAot=true -r <rid>` publishes the oracle with NativeAOT (the .NET column of the benchmark that matches a
+         shipped native or wasm build). Not -p:PublishAot, which would flow to the referenced net462/netstandard projects. -->
+    <PublishAot Condition="'$(OracleAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>

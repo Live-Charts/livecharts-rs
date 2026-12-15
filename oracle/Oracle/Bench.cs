@@ -35,10 +35,10 @@ public static class Bench
             long firstAlloc = 0, frameAlloc = 0, retained = 0;
             for (var r = 0; r < runs; r++)
             {
-                first.Add(FirstChart(json, dir, out firstAlloc, out retained, out var doc));
-                frame.Add(Frames(doc, out frameAlloc));
+                first.Add(JsonValue.Create(FirstChart(json, dir, out firstAlloc, out retained, out var doc)));
+                frame.Add(JsonValue.Create(Frames(doc, out frameAlloc)));
                 doc.Unload();
-                intro.Add(Intro(json, dir));
+                intro.Add(JsonValue.Create(Intro(json, dir)));
             }
             specs[name] = new JsonObject
             {

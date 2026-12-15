@@ -122,6 +122,9 @@ manifest differs from the committed one, and uploads the new manifest and the re
 
 - Three runs in a row give identical manifests. The references are produced on CI's `ubuntu-24.04` (x64). The
   committed manifest comes from there. Other platforms can differ in the last bits of `libm` functions.
+- The references are produced by the JIT build. The NativeAOT build (`-p:OracleAot=true -r linux-x64`, used for
+  the benchmark) gives the same manifest except one suite: `animation/General.DrawOnCanvas` anim, where 11 frames of
+  a bounce easing differ in the last bits.
 - `skip.tsv` lists the suites that LiveCharts cannot produce deterministically yet: a tooltip that reads the wall
   clock, and globes whose rotation measures on a pool thread. They are recorded as skipped and reported as oracle
   errors, never as passes.

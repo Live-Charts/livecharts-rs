@@ -7,8 +7,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <PublishTrimmed>false</PublishTrimmed>
-    <SelfContained>false</SelfContained>
+    <PublishTrimmed Condition="'$(OracleAot)' != 'true'">false</PublishTrimmed>
+    <SelfContained Condition="'$(OracleAot)' != 'true'">false</SelfContained>
     <!-- LiveCharts at the pinned commit (the git submodule) -->
     <LvcRoot>$(MSBuildThisFileDirectory)../external/LiveCharts2/</LvcRoot>
     <!-- LiveCharts' own Directory.Build.props is not imported (the oracle builds its projects from here); its
