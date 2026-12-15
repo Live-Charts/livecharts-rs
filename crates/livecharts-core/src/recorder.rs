@@ -80,7 +80,9 @@ pub struct Recorder {
     /// shaders, color filters and image filters by their object (a unique id): defined once per frame
     objects: FastMap<u32, u32>,
     save_count: i32,
-    /// SKCanvas.TotalMatrix and the device clip (SkCanvas m88 rules, as the shim tracks them).
+    /// SKCanvas.TotalMatrix and the device clip (SkCanvas m88 rules, as the shim tracks them), tracked only while
+    /// a paint may read them (`track`: a gradient paint is alive when the frame starts).
+    track: bool,
     matrix: [f32; 9],
     clip: [i32; 4],
     device: [i32; 4],
@@ -219,6 +221,7 @@ impl Default for Recorder {
             effects: FastMap::default(),
             objects: FastMap::default(),
             save_count: 1,
+            track: false,
             matrix: IDENTITY,
             clip: [0, 0, 0, 0],
             device: [0, 0, 0, 0],
@@ -240,6 +243,7 @@ impl Recorder {
         self.effects.clear();
         self.objects.clear();
         self.save_count = 1;
+        self.track = crate::drawing::gradients_alive();
         self.matrix = IDENTITY;
         self.device = [0, 0, width, height];
         self.clip = self.device;
@@ -262,7 +266,9 @@ impl Recorder {
     pub fn save(&mut self) -> i32 {
         let count = self.save_count;
         self.save_count += 1;
-        self.stack.push((self.matrix, self.clip));
+        if self.track {
+            self.stack.push((self.matrix, self.clip));
+        }
         self.data.push(op::SAVE);
         count
     }
@@ -298,9 +304,11 @@ impl Recorder {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
-        let m = &mut self.matrix;
-        m[2] = m[0] * dx + (m[1] * dy + m[2]);
-        m[5] = m[3] * dx + (m[4] * dy + m[5]);
+        if self.track {
+            let m = &mut self.matrix;
+            m[2] = m[0] * dx + (m[1] * dy + m[2]);
+            m[5] = m[3] * dx + (m[4] * dy + m[5]);
+        }
         self.add(&[op::TRANSLATE, dx, dy]);
     }
 
@@ -308,13 +316,15 @@ impl Recorder {
         if sx == 1.0 && sy == 1.0 {
             return;
         }
-        let m = &mut self.matrix;
-        m[0] *= sx;
-        m[3] *= sx;
-        m[6] *= sx;
-        m[1] *= sy;
-        m[4] *= sy;
-        m[7] *= sy;
+        if self.track {
+            let m = &mut self.matrix;
+            m[0] *= sx;
+            m[3] *= sx;
+            m[6] *= sx;
+            m[1] *= sy;
+            m[4] *= sy;
+            m[7] *= sy;
+        }
         self.add(&[op::SCALE, sx, sy]);
     }
 
@@ -323,7 +333,9 @@ impl Recorder {
         if *m == IDENTITY {
             return;
         }
-        self.matrix = pre_concat(&self.matrix, m);
+        if self.track {
+            self.matrix = pre_concat(&self.matrix, m);
+        }
         self.data.push(op::CONCAT);
         self.data.extend_from_slice(m);
     }
@@ -331,6 +343,9 @@ impl Recorder {
     pub fn clip_rect(&mut self, l: f32, t: f32, r: f32, b: f32) {
         // SKClipOperation.Intersect (1), antialias false: the device clip is the mapped rect, rounded
         self.add(&[op::CLIP_RECT, l, t, r, b, 1.0, 0.0]);
+        if !self.track {
+            return;
+        }
         let d = map_rect(&self.matrix, [l, t, r, b]);
         let ri = [round_to_int(d[0]), round_to_int(d[1]), round_to_int(d[2]), round_to_int(d[3])];
         let c = self.clip;
@@ -341,6 +356,7 @@ impl Recorder {
     /// SKCanvas.LocalClipBounds: the device clip outset by 1, mapped back to local space (empty when the clip is
     /// empty or the matrix has no inverse).
     pub fn local_clip_bounds(&self) -> [f32; 4] {
+        debug_assert!(self.track, "the canvas matrix is tracked only while a gradient paint is alive");
         let c = self.clip;
         if c[0] >= c[2] || c[1] >= c[3] {
             return [0.0; 4];

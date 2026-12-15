@@ -926,6 +926,25 @@ struct SkiaState {
     image_filter: Option<(u32, Shadow)>,
 }
 
+thread_local! {
+    /// The gradient paints alive on this thread: while there are none, no paint reads the canvas' local clip bounds,
+    /// and the recorder skips tracking the canvas matrix and clip (a frame's cost, mostly the per-geometry transforms).
+    static LIVE_GRADIENTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether a paint may read the canvas' local clip bounds (a gradient paint is alive).
+pub fn gradients_alive() -> bool {
+    LIVE_GRADIENTS.with(|c| c.get() > 0)
+}
+
+impl Drop for Paint {
+    fn drop(&mut self) {
+        if self.gradient.is_some() {
+            LIVE_GRADIENTS.with(|c| c.set(c.get() - 1));
+        }
+    }
+}
+
 /// SKImageFilter.CreateDropShadow's arguments (DropShadow image filter, IDrawnElement.DropShadow).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shadow {
@@ -1023,6 +1042,7 @@ impl Paint {
 
     /// LinearGradientPaint(stops, start, end): the SKPaint's color is the default black.
     pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Rc<Paint> {
+        LIVE_GRADIENTS.with(|c| c.set(c.get() + 1));
         Rc::new(Paint {
             id: next_id(),
             drawn_task: false,
