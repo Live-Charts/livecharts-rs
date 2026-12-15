@@ -57,6 +57,7 @@ pub mod text;
 pub mod tooltip;
 pub mod treemap;
 pub mod visual;
+pub mod zoom;
 
 pub use engine::{Document, Engine};
 
@@ -193,6 +194,16 @@ pub mod api {
     /// [`Engine::pointer`].
     pub fn pointer(h: usize, kind: i32, x: f32, y: f32, value: f32) -> Result<(), Error> {
         with(|e| e.pointer(h, kind, x, y, value))?
+    }
+
+    /// [`Engine::zoom_fit_pending`].
+    pub fn zoom_fit_pending(h: usize) -> Result<bool, Error> {
+        with(|e| e.zoom_fit_pending(h))?
+    }
+
+    /// [`Engine::zoom_fit`].
+    pub fn zoom_fit(h: usize) -> Result<(), Error> {
+        with(|e| e.zoom_fit(h))?
     }
 
     /// [`Engine::apply_result`].
