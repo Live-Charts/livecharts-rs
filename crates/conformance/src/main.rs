@@ -1,9 +1,11 @@
 //! conformance: the Rust engine against the oracle's references (LiveCharts, C#), the benchmark, and the
 //! pull-request report.
 //!
-//!   conformance run --references <dir> [--corpus corpus] [--out results.json] [--expected <file>] [spec ...]
+//!   conformance run --references <dir> [--corpus corpus] [--out results.json] [--expected <file>]
+//!                   [--formats conformance/formatting.tsv] [spec ...]
 //!       Every spec and suite of the references, through the conformance driver (drive.rs), compared float for
 //!       float. Prints a table; with --expected, fails (exit 1) on any difference from the expected-unsupported list.
+//!       --formats also checks the formatting table (formats.rs): any row that differs fails.
 //!       LVC_DUMP=<dir> writes the Rust frames of every failing suite (.frames format) for inspection.
 //!   conformance bench --references <dir> [--corpus corpus] --out <file> [--runs 5] (--passing <results.json> | spec ...)
 //!   conformance specs --passing <results.json>       the specs whose settled and anim suites pass (the bench list)
@@ -14,6 +16,7 @@
 mod alloc;
 mod bench;
 mod drive;
+mod formats;
 mod refs;
 mod report;
 mod table;
@@ -147,13 +150,38 @@ fn run(args: &Args) -> i32 {
         }
     }
 
+    // the formatting table: every row must match
+    let mut format_failures = 0;
+    let mut formatting = Value::Null;
+    if let Some(path) = args.get("--formats") {
+        // the suites are done: now() reads the system clock again (the table host refuses it)
+        livecharts_core::host::set_host(Box::new(livecharts_core::host::FakeHost));
+        let s = formats::check(Path::new(&path)).unwrap_or_else(|e| fail(e));
+        println!("\nformatting table ({path}): {} of {} rows match", s.matched(), s.rows());
+        for (kind, (rows, matched)) in &s.kinds {
+            println!("  {kind:<9} {matched} / {rows}");
+        }
+        for f in s.failures.iter().take(50) {
+            println!("  DIFF {f}");
+        }
+        format_failures = s.failures.len();
+        let kinds: Map<String, Value> =
+            s.kinds.iter().map(|(k, (r, m))| (k.clone(), json!({ "rows": r, "matched": m }))).collect();
+        formatting = json!({ "rows": s.rows(), "matched": s.matched(), "kinds": kinds });
+    }
+
     if let Some(out) = args.get("--out") {
-        let doc = json!({ "engine": "livecharts-core", "specs": results });
+        let mut doc = json!({ "engine": "livecharts-core", "specs": results });
+        if !formatting.is_null() {
+            doc["formatting"] = formatting;
+        }
         std::fs::write(&out, serde_json::to_string_pretty(&doc).unwrap() + "\n").unwrap_or_else(|e| fail(e));
     }
 
     // the expected-unsupported list: every suite not in it must pass; every suite in it must not
-    let Some(expected_path) = args.get("--expected") else { return if fails > 0 { 1 } else { 0 } };
+    let Some(expected_path) = args.get("--expected") else {
+        return if fails > 0 || format_failures > 0 { 1 } else { 0 };
+    };
     let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
     let listed: std::collections::BTreeSet<(String, String)> = expected
         .lines()
@@ -183,6 +211,9 @@ fn run(args: &Args) -> i32 {
         if !outcomes.contains_key(key) && args.positional().is_empty() {
             problems.push(format!("{} {}: listed in {expected_path} but not in the references", key.0, key.1));
         }
+    }
+    if format_failures > 0 {
+        problems.push(format!("the formatting table: {format_failures} row(s) differ"));
     }
     if problems.is_empty() {
         println!("expected-unsupported list ({} suites): up to date", listed.len());

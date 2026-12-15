@@ -231,6 +231,18 @@ pub fn build(i: &Inputs) -> Report {
     }
     let _ = writeln!(md, "\n</details>\n");
 
+    // ---------------------------------------------------------------------------------------- the formatting table
+    let f = &i.head["formatting"];
+    if let (Some(rows), Some(matched)) = (f["rows"].as_u64(), f["matched"].as_u64()) {
+        let _ = writeln!(md, "### Formatting table (conformance/formatting.tsv, Rust vs .NET)\n");
+        let _ = writeln!(md, "| kind | match | differ |\n|---|---:|---:|");
+        for (kind, k) in f["kinds"].as_object().into_iter().flatten() {
+            let (r, m) = (k["rows"].as_u64().unwrap_or(0), k["matched"].as_u64().unwrap_or(0));
+            let _ = writeln!(md, "| {kind} | {m} | {} |", r - m);
+        }
+        let _ = writeln!(md, "| **all** | **{matched} of {rows}** | **{}** |\n", rows - matched);
+    }
+
     // ---------------------------------------------------------------------------------------------- performance
     let _ = writeln!(md, "### Performance (ms, mean of the runs; lower is better)\n");
     let Some(rh) = i.rust_head.as_ref() else {
