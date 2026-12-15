@@ -399,6 +399,8 @@ pub extern "C" fn lvc_buffer() -> *const f32 {
     guard(|_| std::ptr::null(), || EXPORTS.with(|x| x.borrow().frame.as_ptr()))
 }
 
+/// Pointer input ([`api::pointer`]): `kind` 0 move, 1 down, 2 up, 3 leave, 4 wheel, 5 pinch; `v` the button of a
+/// down or an up (2 = secondary), a wheel's deltaY, a pinch's scale.
 #[no_mangle]
 pub extern "C" fn lvc_pointer(h: i32, kind: i32, x: f32, y: f32, v: f32) -> i32 {
     guard(panicked, || {
@@ -486,6 +488,16 @@ pub extern "C" fn lvc_clock(ms: f64) -> i32 {
 #[no_mangle]
 pub extern "C" fn lvc_measure(h: i32) -> i32 {
     guard(panicked, || match api::measure(h as usize) {
+        Ok(()) => 0,
+        Err(e) => fail(e),
+    })
+}
+
+/// The zoom's debounced fit (the glue calls it 300 ms after the last wheel or pinch on the chart): the zoomed
+/// axes go back into the data; the charts it changed have an update pending (the glue schedules them).
+#[no_mangle]
+pub extern "C" fn lvc_zoom_fit(h: i32) -> i32 {
+    guard(panicked, || match api::zoom_fit(h as usize) {
         Ok(()) => 0,
         Err(e) => fail(e),
     })
