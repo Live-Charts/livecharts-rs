@@ -1,0 +1,1082 @@
+//! The drawn side: geometries (LiveChartsCore/Drawing + SkiaSharpView/Drawing/Geometries), segments, paints
+//! (Paint + SkiaPaint + SolidColorPaint + DrawnTask), the motion canvas and its frame (CoreMotionCanvas.DrawFrame,
+//! CanvasZone) and the drawing context (SkiaSharpDrawingContext), recording into buffer v2.
+
+use crate::motion::{Anim, Color, Motion, Padding, Pt};
+use crate::netset::NetMap;
+use crate::recorder::{verb, PaintState, Recorder};
+use crate::text::{self, BlobArray};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+thread_local! {
+    static NEXT_ID: Cell<u32> = const { Cell::new(1) };
+}
+
+pub fn next_id() -> u32 {
+    NEXT_ID.with(|c| {
+        let v = c.get();
+        c.set(v + 1);
+        v
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Start,
+    Middle,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Line,
+    Label,
+    Circle,
+    Star,
+    RoundRect,
+    Vector,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Closing {
+    NotClosed,
+    CloseToPivot,
+}
+
+/// LabelGeometry's non-motion state and its blob cache.
+pub struct LabelState {
+    pub text: String,
+    pub h_align: Align,
+    pub v_align: Align,
+    pub lines_alignment: Align,
+    pub paint: Option<Rc<Paint>>,
+    pub max_width: f32,
+    blobs: Option<Rc<BlobArray>>,
+    key: Option<(String, u32, [u32; 4], u32)>,
+    prev_paint: u32,
+}
+
+/// One geometry. The motion properties of every kind live here; a kind only reads its own.
+pub struct Geom {
+    pub id: u32,
+    pub kind: Kind,
+    pub valid: Cell<bool>,
+    pub remove_on_completed: Cell<bool>,
+    pub has_transform: Cell<bool>,
+    pub x: Motion<f32>,
+    pub y: Motion<f32>,
+    pub opacity: Motion<f32>,
+    pub rotate: Motion<f32>,
+    pub stroke_thickness: Motion<f32>,
+    pub width: Motion<f32>,
+    pub height: Motion<f32>,
+    pub x1: Motion<f32>,
+    pub y1: Motion<f32>,
+    pub pivot: Motion<f32>,
+    pub text_size: Motion<f32>,
+    pub origin: Motion<Pt>,
+    pub translate: Motion<Pt>,
+    pub scale: Motion<Pt>,
+    pub skew: Motion<Pt>,
+    pub border_radius: Motion<Pt>,
+    pub padding: Motion<Padding>,
+    pub label: RefCell<Option<LabelState>>,
+    pub commands: RefCell<Vec<Rc<Segment>>>,
+    pub closing: Cell<Closing>,
+}
+
+impl Geom {
+    pub fn new(kind: Kind) -> Rc<Geom> {
+        let label = kind == Kind::Label;
+        Rc::new(Geom {
+            id: next_id(),
+            kind,
+            valid: Cell::new(true),
+            remove_on_completed: Cell::new(false),
+            has_transform: Cell::new(false),
+            x: Motion::new(0.0),
+            y: Motion::new(0.0),
+            opacity: Motion::new(1.0),
+            rotate: Motion::new(0.0),
+            stroke_thickness: Motion::new(1.0),
+            width: Motion::new(0.0),
+            height: Motion::new(0.0),
+            x1: Motion::new(0.0),
+            y1: Motion::new(0.0),
+            pivot: Motion::new(0.0),
+            text_size: Motion::new(11.0),
+            // DrawnGeometry / BaseVectorGeometry: (0.5, 0.5); BaseLabelGeometry: not set, (0, 0)
+            origin: Motion::new(if label { Pt::new(0.0, 0.0) } else { Pt::new(0.5, 0.5) }),
+            translate: Motion::new(Pt::new(0.0, 0.0)),
+            scale: Motion::new(Pt::new(1.0, 1.0)),
+            skew: Motion::new(Pt::new(1.0, 1.0)),
+            border_radius: Motion::new(Pt::new(8.0, 8.0)),
+            padding: Motion::new(Padding::all(0.0)),
+            label: RefCell::new(if label {
+                Some(LabelState {
+                    text: String::new(),
+                    h_align: Align::Middle,
+                    v_align: Align::Middle,
+                    lines_alignment: Align::Start,
+                    paint: None,
+                    max_width: f32::MAX,
+                    blobs: None,
+                    key: None,
+                    prev_paint: 0,
+                })
+            } else {
+                None
+            }),
+            commands: RefCell::new(Vec::new()),
+            closing: Cell::new(Closing::NotClosed),
+        })
+    }
+
+    // ---- motion accessors (getter/setter pairs of the generated properties)
+    pub fn x(&self) -> f32 {
+        self.x.get(&self.valid)
+    }
+    pub fn set_x(&self, v: f32) {
+        self.x.set(v, &self.valid)
+    }
+    pub fn y(&self) -> f32 {
+        self.y.get(&self.valid)
+    }
+    pub fn set_y(&self, v: f32) {
+        self.y.set(v, &self.valid)
+    }
+    pub fn x1(&self) -> f32 {
+        self.x1.get(&self.valid)
+    }
+    pub fn set_x1(&self, v: f32) {
+        self.x1.set(v, &self.valid)
+    }
+    pub fn y1(&self) -> f32 {
+        self.y1.get(&self.valid)
+    }
+    pub fn set_y1(&self, v: f32) {
+        self.y1.set(v, &self.valid)
+    }
+    pub fn opacity(&self) -> f32 {
+        self.opacity.get(&self.valid)
+    }
+    pub fn set_opacity(&self, v: f32) {
+        self.opacity.set(v, &self.valid)
+    }
+    pub fn width(&self) -> f32 {
+        self.width.get(&self.valid)
+    }
+    pub fn set_width(&self, v: f32) {
+        self.width.set(v, &self.valid)
+    }
+    pub fn height(&self) -> f32 {
+        self.height.get(&self.valid)
+    }
+    pub fn set_height(&self, v: f32) {
+        self.height.set(v, &self.valid)
+    }
+    pub fn set_pivot(&self, v: f32) {
+        self.pivot.set(v, &self.valid)
+    }
+    pub fn set_text_size(&self, v: f32) {
+        self.text_size.set(v, &self.valid)
+    }
+    pub fn set_padding(&self, v: Padding) {
+        self.padding.set(v, &self.valid)
+    }
+    pub fn set_border_radius(&self, v: Pt) {
+        self.border_radius.set(v, &self.valid)
+    }
+    pub fn set_translate(&self, v: Pt) {
+        self.translate.set(v, &self.valid);
+        self.has_transform.set(true);
+    }
+
+    fn all_motions_f32(&self) -> [&Motion<f32>; 11] {
+        [
+            &self.x,
+            &self.y,
+            &self.opacity,
+            &self.rotate,
+            &self.stroke_thickness,
+            &self.width,
+            &self.height,
+            &self.x1,
+            &self.y1,
+            &self.pivot,
+            &self.text_size,
+        ]
+    }
+
+    /// Animatable.SetTransition(animation) for every property (null property list).
+    pub fn set_transition_all(&self, a: Option<Anim>) {
+        for m in self.all_motions_f32() {
+            m.set_anim(a);
+        }
+        for m in [&self.origin, &self.translate, &self.scale, &self.skew, &self.border_radius] {
+            m.set_anim(a);
+        }
+        self.padding.set_anim(a);
+    }
+
+    /// CompleteTransition(null) (a vector geometry completes its segments too).
+    pub fn complete_transition_all(&self) {
+        if self.kind == Kind::Vector {
+            for s in self.commands.borrow().iter() {
+                s.complete_transition_all();
+            }
+        }
+        for m in self.all_motions_f32() {
+            m.finish();
+        }
+        for m in [&self.origin, &self.translate, &self.scale, &self.skew, &self.border_radius] {
+            m.finish();
+        }
+        self.padding.finish();
+    }
+
+    /// Animatable.Animate(animation) = SetTransition + CompleteTransition, every property.
+    pub fn animate_all(&self, a: Anim) {
+        self.set_transition_all(Some(a));
+        self.complete_transition_all();
+    }
+
+    /// Animate(animation, X, Y, Opacity): the axis labels.
+    pub fn animate_xy_opacity(&self, a: Anim) {
+        for m in [&self.x, &self.y, &self.opacity] {
+            m.set_anim(Some(a));
+            m.finish();
+        }
+    }
+
+    /// IDrawnElement.StrokeThickness: a motion property of geometries, a constant 1 for labels.
+    fn element_stroke_thickness(&self) -> f32 {
+        if self.kind == Kind::Label {
+            1.0
+        } else {
+            self.stroke_thickness.get(&self.valid)
+        }
+    }
+
+    // ---- labels
+
+    pub fn with_label<R>(&self, f: impl FnOnce(&mut LabelState) -> R) -> R {
+        f(self.label.borrow_mut().as_mut().unwrap())
+    }
+
+    /// LabelGeometry.BlobArray: rebuilt when the (text, size, padding, max width) key or the paint changed, and
+    /// never for an empty text (the previous blobs stay).
+    pub fn blob_array(&self) -> Rc<BlobArray> {
+        let text_size = self.text_size.get(&self.valid);
+        let padding = self.padding.get(&self.valid);
+        let mut ls = self.label.borrow_mut();
+        let ls = ls.as_mut().unwrap();
+        let paint_id = ls.paint.as_ref().map(|p| p.id).unwrap_or(0);
+        let key = (
+            ls.text.clone(),
+            text_size.to_bits(),
+            [padding.l.to_bits(), padding.t.to_bits(), padding.r.to_bits(), padding.b.to_bits()],
+            ls.max_width.to_bits(),
+        );
+        let changed = ls.blobs.is_none() || ls.key.as_ref() != Some(&key) || ls.prev_paint != paint_id;
+        if !changed || ls.text.is_empty() {
+            return ls.blobs.clone().unwrap_or_else(|| Rc::new(BlobArray::default()));
+        }
+        let tf = text::default_typeface();
+        let b = Rc::new(text::blob_array(&ls.text, &tf, text_size, padding, ls.max_width));
+        ls.blobs = Some(b.clone());
+        ls.key = Some(key);
+        ls.prev_paint = paint_id;
+        b
+    }
+
+    /// IDrawnElement.Measure().
+    pub fn measure(&self) -> (f32, f32) {
+        match self.kind {
+            Kind::Label => {
+                let b = self.blob_array();
+                (b.width, b.height) // GetRotatedSize(0) returns the size as it is
+            }
+            Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
+            Kind::Vector => (0.0, 0.0),
+            _ => (self.width(), self.height()),
+        }
+    }
+}
+
+/// Segment / CubicBezierSegment.
+pub struct Segment {
+    pub id: Cell<i32>,
+    pub valid: Cell<bool>,
+    pub remove_on_completed: Cell<bool>,
+    pub xi: Motion<f32>,
+    pub yi: Motion<f32>,
+    pub xm: Motion<f32>,
+    pub ym: Motion<f32>,
+    pub xj: Motion<f32>,
+    pub yj: Motion<f32>,
+}
+
+impl Segment {
+    pub fn new() -> Rc<Segment> {
+        Rc::new(Segment {
+            id: Cell::new(0),
+            valid: Cell::new(true),
+            remove_on_completed: Cell::new(false),
+            xi: Motion::new(0.0),
+            yi: Motion::new(0.0),
+            xm: Motion::new(0.0),
+            ym: Motion::new(0.0),
+            xj: Motion::new(0.0),
+            yj: Motion::new(0.0),
+        })
+    }
+    fn all(&self) -> [&Motion<f32>; 6] {
+        [&self.xi, &self.yi, &self.xm, &self.ym, &self.xj, &self.yj]
+    }
+    pub fn animate_all(&self, a: Anim) {
+        for m in self.all() {
+            m.set_anim(Some(a));
+        }
+        self.complete_transition_all();
+    }
+    pub fn complete_transition_all(&self) {
+        for m in self.all() {
+            m.finish();
+        }
+    }
+    pub fn set(&self, m: &Motion<f32>, v: f32) {
+        m.set(v, &self.valid)
+    }
+    pub fn get(&self, m: &Motion<f32>) -> f32 {
+        m.get(&self.valid)
+    }
+    /// CubicBezierSegment.Follows(segment).
+    pub fn follows(&self, s: &Segment) {
+        self.valid.set(s.valid.get());
+        self.remove_on_completed.set(s.remove_on_completed.get());
+        self.xi.copy_from(&s.xj);
+        self.xj.copy_from(&s.xj);
+        self.yi.copy_from(&s.yj);
+        self.yj.copy_from(&s.yj);
+        self.xm.copy_from(&s.xj);
+        self.ym.copy_from(&s.yj);
+    }
+    /// CubicBezierSegment.Copy(segment).
+    pub fn copy(&self, s: &Segment) {
+        self.valid.set(s.valid.get());
+        self.remove_on_completed.set(s.remove_on_completed.get());
+        self.xi.copy_from(&s.xi);
+        self.xj.copy_from(&s.xj);
+        self.yi.copy_from(&s.yi);
+        self.yj.copy_from(&s.yj);
+        self.xm.copy_from(&s.xm);
+        self.ym.copy_from(&s.ym);
+    }
+}
+
+/// VectorManager over a geometry's Commands (a LinkedList in C#, a Vec here; `last` is _lastTouched).
+pub struct VectorManager {
+    pub geom: Rc<Geom>,
+    last: Option<usize>,
+}
+
+impl VectorManager {
+    pub fn new(geom: Rc<Geom>) -> VectorManager {
+        VectorManager { geom, last: None }
+    }
+
+    pub fn add_consecutive_segment(&mut self, segment: &Rc<Segment>, is_new: bool) {
+        let mut list = self.geom.commands.borrow_mut();
+        let cur = match self.last {
+            None => 0,
+            Some(i) => i + 1,
+        };
+        while cur < list.len() {
+            if Rc::ptr_eq(&list[cur], segment) {
+                self.last = Some(cur);
+                return;
+            }
+            if list[cur].id.get() >= segment.id.get() {
+                break;
+            }
+            list.remove(cur);
+        }
+        let mut did_copy = false;
+        if cur < list.len() && list[cur].id.get() == segment.id.get() {
+            if is_new {
+                segment.copy(&list[cur]);
+                did_copy = true;
+            }
+            list.remove(cur);
+        }
+        if cur >= list.len() {
+            if is_new && !did_copy {
+                if let Some(last) = list.last() {
+                    segment.follows(last);
+                }
+            }
+            list.push(segment.clone());
+            self.last = Some(list.len() - 1);
+        } else {
+            if is_new && !did_copy && cur > 0 {
+                let prev = list[cur - 1].clone();
+                segment.follows(&prev);
+            }
+            list.insert(cur, segment.clone());
+            self.last = Some(cur);
+        }
+    }
+
+    pub fn trim_tail(&mut self) {
+        if let Some(i) = self.last {
+            self.geom.commands.borrow_mut().truncate(i + 1);
+        }
+        self.last = None;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ paints
+
+pub const STYLE_STROKE: u8 = 1;
+pub const STYLE_FILL: u8 = 2;
+pub const STYLE_TEXT: u8 = 6;
+
+/// The native SKPaint a SkiaPaint keeps.
+#[derive(Clone, Copy)]
+struct SkiaState {
+    style: u8,
+    color: Color,
+    stroke_width: f32,
+    antialias: bool,
+    miter: f32,
+}
+
+/// SolidColorPaint (or a DrawnTask when `drawn_task`).
+pub struct Paint {
+    pub id: u32,
+    pub drawn_task: bool,
+    pub valid: Cell<bool>,
+    pub style: Cell<u8>,
+    pub zindex: Cell<f64>,
+    pub color: Motion<Color>,
+    pub stroke_thickness: Motion<f32>,
+    pub stroke_miter: Motion<f32>,
+    pub geometries: RefCell<NetMap<u32, Rc<Geom>>>,
+    skia: Cell<Option<SkiaState>>,
+}
+
+impl Paint {
+    pub fn solid(color: Color, stroke_thickness: f32) -> Rc<Paint> {
+        Rc::new(Paint {
+            id: next_id(),
+            drawn_task: false,
+            valid: Cell::new(true),
+            style: Cell::new(0),
+            zindex: Cell::new(0.0),
+            color: Motion::new(color),
+            stroke_thickness: Motion::new(stroke_thickness),
+            stroke_miter: Motion::new(0.0),
+            geometries: RefCell::new(NetMap::new()),
+            skia: Cell::new(None),
+        })
+    }
+
+    pub fn drawn_task(g: &Rc<Geom>) -> Rc<Paint> {
+        let p = Rc::new(Paint {
+            id: next_id(),
+            drawn_task: true,
+            valid: Cell::new(true),
+            style: Cell::new(0),
+            zindex: Cell::new(0.0),
+            color: Motion::new(Color::default()),
+            stroke_thickness: Motion::new(1.0),
+            stroke_miter: Motion::new(0.0),
+            geometries: RefCell::new(NetMap::new()),
+            skia: Cell::new(None),
+        });
+        p.add_geometry(g);
+        p
+    }
+
+    pub fn add_geometry(&self, g: &Rc<Geom>) {
+        self.geometries.borrow_mut().add(g.id, g.clone());
+        self.valid.set(false);
+    }
+
+    pub fn remove_geometry(&self, g: &Geom) {
+        self.geometries.borrow_mut().remove(&g.id);
+        self.valid.set(false);
+    }
+
+    /// Paint.ReleaseCanvas: the paint forgets its geometry set for the canvas.
+    pub fn release_canvas(&self) {
+        *self.geometries.borrow_mut() = NetMap::new();
+    }
+
+    pub fn clear_geometries(&self) {
+        let mut gs = self.geometries.borrow_mut();
+        if gs.is_empty() {
+            return;
+        }
+        gs.clear();
+        self.valid.set(false);
+    }
+
+    fn color_now(&self) -> Color {
+        self.color.get(&self.valid)
+    }
+
+    /// SkiaPaint.UpdateSkiaPaint(context, drawnElement).
+    fn update_skia(&self, element: Option<&Geom>) -> SkiaState {
+        let mut s = self.skia.get().unwrap_or(SkiaState {
+            style: if self.style.get() & STYLE_STROKE != 0 { 1 } else { 0 },
+            color: Color::rgba(0, 0, 0, 255),
+            stroke_width: 0.0,
+            antialias: false,
+            miter: 4.0,
+        });
+        s.antialias = true;
+        s.miter = self.stroke_miter.get(&self.valid);
+        s.stroke_width = self.stroke_thickness.get(&self.valid);
+        if let Some(e) = element {
+            s.stroke_width = e.element_stroke_thickness();
+        }
+        self.skia.set(Some(s));
+        s
+    }
+
+    /// SolidColorPaint.OnPaintStarted (UpdateSkiaPaint, then the color).
+    fn on_paint_started(&self, element: Option<&Geom>) {
+        let mut s = self.update_skia(element);
+        let c = self.color_now();
+        if s.color != c {
+            s.color = c;
+        }
+        self.skia.set(Some(s));
+    }
+
+    fn state(&self) -> PaintState {
+        let s = self.skia.get().unwrap();
+        PaintState {
+            style: s.style,
+            color: s.color,
+            stroke_width: s.stroke_width,
+            cap: 0,
+            join: 0,
+            miter: s.miter,
+            antialias: s.antialias,
+        }
+    }
+
+    pub fn complete_transition_all(&self) {
+        self.color.finish();
+        self.stroke_thickness.finish();
+        self.stroke_miter.finish();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ canvas
+
+pub const ZONE_DRAW_MARGIN: usize = 0;
+pub const ZONE_NO_CLIP: usize = 1;
+pub const ZONE_X_CROSSHAIR: usize = 2;
+pub const ZONE_Y_CROSSHAIR: usize = 3;
+const DRAW_ORDER: [usize; 6] = [5, 0, 1, 2, 3, 4];
+
+#[derive(Default)]
+pub struct Zone {
+    pub clip: Option<(f32, f32, f32, f32)>, // x, y, w, h; None = LvcRectangle.Empty
+    pub tasks: NetMap<u32, Rc<Paint>>,
+}
+
+/// CoreMotionCanvas.
+#[derive(Default)]
+pub struct MotionCanvas {
+    pub zones: [Zone; 6],
+    pub valid: bool,
+    pub disable_animations: bool,
+}
+
+impl MotionCanvas {
+    pub fn add_task(&mut self, task: &Rc<Paint>, zone: usize) {
+        self.zones[zone].tasks.add(task.id, task.clone());
+    }
+
+    pub fn remove_task(&mut self, task: &Paint) {
+        for z in self.zones.iter_mut() {
+            if z.tasks.remove(&task.id).is_some() {
+                break;
+            }
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// CoreMotionCanvas.DrawFrame with a SkiaSharpDrawingContext (background cleared first).
+    pub fn draw_frame(&mut self, rec: &mut Recorder, background: Color) {
+        rec.clear(background); // OnBeginDraw: an opaque background is Clear(color)
+        let mut ctx = Ctx { rec, active_paint: None, active_skia: None, active_opacity: 1.0 };
+        let mut is_valid = true;
+        let mut to_remove: Vec<(Rc<Paint>, Rc<Geom>)> = Vec::new();
+        for &zi in DRAW_ORDER.iter() {
+            let zone = &self.zones[zi];
+            let mut state_id = 0;
+            if let Some((x, y, w, h)) = zone.clip {
+                state_id = ctx.rec.save();
+                ctx.rec.clip_rect(x, y, x + w, y + h);
+            }
+            // EnumerateTasks: the zone's paints ordered by ZIndex (a stable sort of the set's order)
+            let mut tasks: Vec<Rc<Paint>> = zone.tasks.values().cloned().collect();
+            tasks.sort_by(|a, b| a.zindex.get().partial_cmp(&b.zindex.get()).unwrap_or(std::cmp::Ordering::Equal));
+            for task in tasks.iter() {
+                if self.disable_animations {
+                    task.complete_transition_all();
+                }
+                task.valid.set(true);
+                ctx.select_paint(task);
+                let geoms: Vec<Rc<Geom>> = task.geometries.borrow().values().cloned().collect();
+                for g in geoms.iter() {
+                    if self.disable_animations {
+                        g.complete_transition_all();
+                    }
+                    g.valid.set(true);
+                    ctx.active_opacity = g.opacity();
+                    ctx.draw(g);
+                    is_valid = is_valid && g.valid.get();
+                    if g.valid.get() && g.remove_on_completed.get() {
+                        to_remove.push((task.clone(), g.clone()));
+                    }
+                }
+                is_valid = is_valid && task.valid.get();
+                ctx.active_paint = None;
+                ctx.active_skia = None;
+            }
+            if zone.clip.is_some() {
+                ctx.rec.restore_to_count(state_id);
+            }
+        }
+        for (task, g) in to_remove {
+            task.remove_geometry(&g);
+            is_valid = false;
+        }
+        self.valid = is_valid;
+    }
+}
+
+/// SkiaSharpDrawingContext's drawing state.
+struct Ctx<'a> {
+    rec: &'a mut Recorder,
+    active_paint: Option<Rc<Paint>>,
+    active_skia: Option<Rc<Paint>>,
+    active_opacity: f32,
+}
+
+impl Ctx<'_> {
+    fn select_paint(&mut self, paint: &Rc<Paint>) {
+        self.active_paint = Some(paint.clone());
+        self.on_paint_started(paint, None);
+    }
+
+    fn on_paint_started(&mut self, paint: &Rc<Paint>, element: Option<&Geom>) {
+        if paint.drawn_task {
+            self.active_paint = None; // DrawnTask: the elements draw with their own paints
+            return;
+        }
+        paint.on_paint_started(element);
+        self.active_skia = Some(paint.clone());
+    }
+
+    fn skia_state(&self) -> PaintState {
+        self.active_skia.as_ref().unwrap().state()
+    }
+
+    fn draw(&mut self, g: &Rc<Geom>) {
+        let opacity = self.active_opacity;
+        let mut canvas_state = 0;
+        let has_transform = g.has_transform.get();
+        if has_transform {
+            canvas_state = self.rec.save();
+            let m = build_transform(g);
+            self.rec.concat(&m);
+        }
+        let label_paint = if g.kind == Kind::Label { g.with_label(|l| l.paint.clone()) } else { None };
+        match self.active_paint.clone() {
+            None => {
+                // element.Fill (a label's Paint), element.Stroke (none here), element.Paint (the same as Fill)
+                if let Some(fill) = label_paint {
+                    self.draw_by_paint(&fill, g, opacity);
+                }
+            }
+            Some(active) => {
+                let style = active.style.get();
+                if style & STYLE_FILL != 0 {
+                    match &label_paint {
+                        None => self.draw_element(g, opacity),
+                        Some(fill) => self.draw_by_paint(fill, g, opacity),
+                    }
+                }
+                if style & STYLE_STROKE != 0 {
+                    self.draw_element(g, opacity);
+                }
+            }
+        }
+        if has_transform {
+            self.rec.restore_to_count(canvas_state);
+        }
+    }
+
+    fn draw_by_paint(&mut self, paint: &Rc<Paint>, g: &Rc<Geom>, opacity: f32) {
+        let original_skia = self.active_skia.clone();
+        let original_task = self.active_paint.clone();
+        self.active_paint = Some(paint.clone());
+        paint.valid.set(true);
+        self.on_paint_started(paint, Some(g));
+        self.draw_element(g, opacity);
+        g.valid.set(g.valid.get() && paint.valid.get());
+        self.active_skia = original_skia;
+        self.active_paint = original_task;
+    }
+
+    fn draw_element(&mut self, g: &Rc<Geom>, opacity: f32) {
+        let has_geometry_opacity = self.active_paint.is_some() && opacity < 1.0;
+        if has_geometry_opacity {
+            // SolidColorPaint.ApplyOpacityMask: the active paint's color with alpha * opacity
+            let base = self.active_paint.as_ref().unwrap().color_now();
+            let skia = self.active_skia.as_ref().unwrap();
+            let mut s = skia.skia.get().unwrap();
+            s.color = Color::rgba(base.r, base.g, base.b, (base.a as f32 * opacity) as u8);
+            skia.skia.set(Some(s));
+        }
+        self.draw_geometry(g);
+        if has_geometry_opacity {
+            let c = self.active_paint.as_ref().unwrap().color_now();
+            let skia = self.active_skia.as_ref().unwrap();
+            let mut s = skia.skia.get().unwrap();
+            s.color = c;
+            skia.skia.set(Some(s));
+        }
+    }
+
+    /// The geometries' Draw(context).
+    fn draw_geometry(&mut self, g: &Rc<Geom>) {
+        match g.kind {
+            Kind::Line => {
+                let (x, y, x1, y1) = (g.x(), g.y(), g.x1(), g.y1());
+                let p = self.skia_state();
+                self.rec.draw_line(&p, x, y, x1, y1);
+            }
+            Kind::Circle => {
+                let rx = g.width() / 2.0;
+                let (x, y) = (g.x(), g.y());
+                let p = self.skia_state();
+                self.rec.draw_circle(&p, x + rx, y + rx, rx);
+            }
+            Kind::RoundRect => {
+                let br = g.border_radius.get(&g.valid);
+                let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+                let p = self.skia_state();
+                self.rec.draw_round_rect(&p, x, y, x + w, y + h, br.x, br.y);
+            }
+            Kind::Star => self.draw_svg(g),
+            Kind::Vector => self.draw_vector(g),
+            Kind::Label => self.draw_label(g),
+        }
+    }
+
+    /// Svg.Draw (FitToSize false): fit the path's tight bounds to the max dimension.
+    fn draw_svg(&mut self, g: &Rc<Geom>) {
+        let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+        let stroke_width = self.skia_state().stroke_width;
+        self.rec.save();
+        let b = star_bounds();
+        let bw = b.2 - b.0;
+        let bh = b.3 - b.1;
+        let max_b = if bw < bh { bh } else { bw };
+        self.rec.translate(x + w / 2.0, y + h / 2.0);
+        self.rec.scale(w / (max_b + stroke_width), h / (max_b + stroke_width));
+        let mid_x = b.0 + bw / 2.0;
+        let mid_y = b.1 + bh / 2.0;
+        self.rec.translate(-mid_x, -mid_y);
+        let id = self.rec.static_path(1, &star_commands());
+        let p = self.skia_state();
+        self.rec.draw_path(&p, id);
+        self.rec.restore();
+    }
+
+    /// VectorGeometry.Draw with CubicBezierAreaGeometry's open / segment / close.
+    fn draw_vector(&mut self, g: &Rc<Geom>) {
+        let segments: Vec<Rc<Segment>> = g.commands.borrow().clone();
+        if segments.is_empty() {
+            return;
+        }
+        let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 7 + 8);
+        let mut is_valid = true;
+        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
+        let closing = g.closing.get();
+        for (i, s) in segments.iter().enumerate() {
+            s.valid.set(true);
+            if i == 0 {
+                match closing {
+                    Closing::NotClosed => {
+                        let (xi, yi) = (s.get(&s.xi), s.get(&s.yi));
+                        cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
+                    }
+                    Closing::CloseToPivot => {
+                        let xi = s.get(&s.xi);
+                        let pivot = g.pivot.get(&g.valid);
+                        cmds.extend_from_slice(&[verb::MOVE, xi, pivot]);
+                        let (xi, yi) = (s.get(&s.xi), s.get(&s.yi));
+                        cmds.extend_from_slice(&[verb::LINE, xi, yi]);
+                    }
+                }
+            }
+            let (xi, yi, xm, ym, xj, yj) =
+                (s.get(&s.xi), s.get(&s.yi), s.get(&s.xm), s.get(&s.ym), s.get(&s.xj), s.get(&s.yj));
+            cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
+            is_valid = is_valid && s.valid.get();
+            if s.valid.get() && s.remove_on_completed.get() {
+                to_remove.push(s.clone());
+            }
+        }
+        if !to_remove.is_empty() {
+            let mut list = g.commands.borrow_mut();
+            for s in to_remove {
+                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
+                    list.remove(i);
+                }
+                is_valid = false;
+            }
+        }
+        let last = segments.last().unwrap();
+        if closing == Closing::CloseToPivot {
+            let xj = last.get(&last.xj);
+            let pivot = g.pivot.get(&g.valid);
+            cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
+        }
+        let id = self.rec.path(&cmds);
+        let p = self.skia_state();
+        self.rec.draw_path(&p, id);
+        if !is_valid {
+            g.valid.set(false);
+        }
+    }
+
+    /// DrawingTextExtensions.DrawLabel (no background, LTR).
+    fn draw_label(&mut self, g: &Rc<Geom>) {
+        let paint = g.with_label(|l| l.paint.clone()).expect("a paint is required to draw a label");
+        // PeekPaintInfo: UpdateSkiaPaint(null, null) + the font builder (the font only)
+        let mut s = paint.update_skia(None);
+        if let Some(cur) = paint.skia.get() {
+            s.color = cur.color;
+        }
+        paint.skia.set(Some(s));
+        let blobs = g.blob_array();
+        let (w, h) = (blobs.width, blobs.height);
+        let (x, y) = (g.x(), g.y());
+        let (h_align, v_align, lines_alignment) = g.with_label(|l| (l.h_align, l.v_align, l.lines_alignment));
+        let rha = match h_align {
+            Align::Start => 0.0,
+            Align::Middle => -w / 2.0,
+            Align::End => -w,
+        };
+        let rva = match v_align {
+            Align::Start => 0.0,
+            Align::Middle => -h / 2.0,
+            Align::End => -h,
+        };
+        let rax = x + rha;
+        let ray = y + rva;
+        let pad = g.padding.get(&g.valid);
+        let content_width = w - pad.l - pad.r;
+        let state = PaintState { ..paint.state() };
+        for pb in blobs.blobs.iter() {
+            if pb.is_new_line {
+                continue;
+            }
+            let lw = blobs.line_widths[pb.line];
+            let lao = match lines_alignment {
+                Align::Middle => (content_width - lw) * 0.5,
+                Align::End => content_width - lw,
+                Align::Start => 0.0,
+            };
+            let font = self.rec.font(&pb.typeface, pb.font_size);
+            let dx = (rax + pb.px + lao) as i32 as f32;
+            let dy = (ray + pb.py) as i32 as f32;
+            self.rec.draw_text_blob(&state, dx, dy, font, &pb.glyphs, &pb.positions, &pb.text);
+        }
+    }
+}
+
+/// BuildTransform: translate, rotate and scale about the transform origin (the slice uses translate only;
+/// rotation/scale/skew are not ported).
+fn build_transform(g: &Geom) -> [f32; 9] {
+    let (_mw, _mh) = g.measure();
+    let _o = g.origin.get(&g.valid);
+    let _p = (g.x(), g.y());
+    let mut m = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let t = g.translate.get(&g.valid);
+    if t.x != 0.0 || t.y != 0.0 {
+        // SKMatrix.Concat(identity, CreateTranslation(t)): exact
+        m[2] = t.x;
+        m[5] = t.y;
+    }
+    let _r = g.rotate.get(&g.valid);
+    let _s = g.scale.get(&g.valid);
+    let _k = g.skew.get(&g.valid);
+    m
+}
+
+// ------------------------------------------------------------------------------------------------ star
+
+pub const STAR_SVG: &str = "M11.0137 2.76683C11.379 1.89022 12.6208 1.89022 12.9861 2.76683L14.9102 7.38462C15.0654 \
+7.75726 15.4295 8 15.8332 8H20.893C21.8234 8 22.2893 9.12483 21.6314 9.78268L17.5391 13.875C17.2823 \
+14.1318 17.185 14.5076 17.2847 14.8568L18.9076 20.5369C19.1816 21.496 18.1122 22.2767 17.2822 \
+21.7234L12.5546 18.5716C12.2187 18.3477 11.7811 18.3477 11.4452 18.5717L6.72544 21.7182C5.89284 \
+22.2732 4.81988 21.49 5.09479 20.5279L6.71509 14.8568C6.81486 14.5076 6.71747 14.1318 6.46068 \
+13.875L2.38859 9.8029C1.72328 9.13758 2.19448 8 3.13538 8H8.16658C8.57028 8 8.93438 7.75726 9.08965 \
+7.38462L11.0137 2.76683Z";
+
+fn star_commands() -> Vec<f32> {
+    let mut c = vec![verb::SVG, STAR_SVG.len() as f32];
+    c.extend(STAR_SVG.encode_utf16().map(|u| u as f32));
+    c
+}
+
+thread_local! {
+    static STAR_BOUNDS: Cell<Option<(f32, f32, f32, f32)>> = const { Cell::new(None) };
+}
+
+/// SKPath.GetTightBounds of the star (SkPathOps' TightBounds): the path is not "well behaved" (control points
+/// outside the end points), so each segment's bounds count: a line by its end points, a cubic by its end points
+/// and its extrema (derivative roots in double), each segment's bounds cast to float; joined with the move point.
+fn star_bounds() -> (f32, f32, f32, f32) {
+    if let Some(b) = STAR_BOUNDS.with(|c| c.get()) {
+        return b;
+    }
+    let b = compute_svg_tight_bounds(STAR_SVG);
+    STAR_BOUNDS.with(|c| c.set(Some(b)));
+    b
+}
+
+pub fn compute_svg_tight_bounds(svg: &str) -> (f32, f32, f32, f32) {
+    // tokens: commands and numbers (absolute M, L, H, V, C, Z: what the star uses)
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in svg.chars() {
+        if ch.is_ascii_alphabetic() {
+            if !cur.is_empty() {
+                toks.push(std::mem::take(&mut cur));
+            }
+            toks.push(ch.to_string());
+        } else if ch == ' ' || ch == ',' {
+            if !cur.is_empty() {
+                toks.push(std::mem::take(&mut cur));
+            }
+        } else if ch == '-' && !cur.is_empty() {
+            toks.push(std::mem::take(&mut cur));
+            cur.push(ch);
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
+    let mut upd = |x: f32, y: f32| {
+        l = l.min(x);
+        t = t.min(y);
+        r = r.max(x);
+        b = b.max(y);
+    };
+    let mut i = 0;
+    let mut cmd = 'M';
+    let mut p = (0f32, 0f32);
+    let mut start = p;
+    let num = |i: &mut usize, toks: &Vec<String>| -> f32 {
+        let v: f32 = toks[*i].parse().unwrap();
+        *i += 1;
+        v
+    };
+    while i < toks.len() {
+        if toks[i].chars().next().unwrap().is_ascii_alphabetic() {
+            cmd = toks[i].chars().next().unwrap();
+            i += 1;
+        }
+        match cmd {
+            'M' => {
+                p = (num(&mut i, &toks), num(&mut i, &toks));
+                start = p;
+                upd(p.0, p.1);
+            }
+            'L' | 'H' | 'V' | 'Z' => {
+                let q = match cmd {
+                    'L' => (num(&mut i, &toks), num(&mut i, &toks)),
+                    'H' => (num(&mut i, &toks), p.1),
+                    'V' => (p.0, num(&mut i, &toks)),
+                    _ => start,
+                };
+                upd(p.0, p.1);
+                upd(q.0, q.1);
+                p = q;
+            }
+            'C' => {
+                let c1 = (num(&mut i, &toks), num(&mut i, &toks));
+                let c2 = (num(&mut i, &toks), num(&mut i, &toks));
+                let e = (num(&mut i, &toks), num(&mut i, &toks));
+                let pts = [
+                    (p.0 as f64, p.1 as f64),
+                    (c1.0 as f64, c1.1 as f64),
+                    (c2.0 as f64, c2.1 as f64),
+                    (e.0 as f64, e.1 as f64),
+                ];
+                let mut lo = [pts[0].0.min(pts[3].0), pts[0].1.min(pts[3].1)];
+                let mut hi = [pts[0].0.max(pts[3].0), pts[0].1.max(pts[3].1)];
+                for k in 0..2 {
+                    let c = |j: usize| if k == 0 { pts[j].0 } else { pts[j].1 };
+                    let a = -c(0) + 3.0 * c(1) - 3.0 * c(2) + c(3);
+                    let bb = 2.0 * (c(0) - 2.0 * c(1) + c(2));
+                    let cc = -c(0) + c(1);
+                    let mut roots = Vec::new();
+                    if a.abs() < 1e-15 {
+                        if bb != 0.0 {
+                            roots.push(-cc / bb);
+                        }
+                    } else {
+                        let d = bb * bb - 4.0 * a * cc;
+                        if d >= 0.0 {
+                            roots.push((-bb + d.sqrt()) / (2.0 * a));
+                            roots.push((-bb - d.sqrt()) / (2.0 * a));
+                        }
+                    }
+                    for tt in roots {
+                        if tt > 0.0 && tt < 1.0 {
+                            let mt = 1.0 - tt;
+                            let v = mt * mt * mt * c(0)
+                                + 3.0 * mt * mt * tt * c(1)
+                                + 3.0 * mt * tt * tt * c(2)
+                                + tt * tt * tt * c(3);
+                            lo[k] = lo[k].min(v);
+                            hi[k] = hi[k].max(v);
+                        }
+                    }
+                }
+                upd(lo[0] as f32, lo[1] as f32);
+                upd(hi[0] as f32, hi[1] as f32);
+                p = e;
+            }
+            _ => break,
+        }
+        if cmd == 'Z' {
+            cmd = 'M';
+            if i < toks.len() && !toks[i].chars().next().unwrap().is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    (l, t, r, b)
+}

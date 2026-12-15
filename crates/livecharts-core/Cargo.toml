@@ -1,0 +1,13 @@
+[package]
+name = "livecharts-core"
+description = "Experiment: a port of the LiveCharts core (C#) to Rust, driven by the LiveCharts JSON spec, recording buffer v2 frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# no dependencies: the JSON reader, the number formatter and the recorder are written here (wasm size)
+
+[lib]
+path = "src/lib.rs"
