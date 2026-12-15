@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/livecharts-core", "crates/livecharts-wasm", "crates/conformance"]
+members = [
+    "crates/livecharts-core",
+    "crates/livecharts-wasm",
+    "crates/conformance",
+    "crates/livecharts-native",
+]
+# the Skia painter (skia-safe, prebuilt Skia binaries) is built only through livecharts-native's "skia" feature, so
+# that the workspace's own builds and lints (ci.yml) do not download and link Skia
+exclude = ["crates/livecharts-skia"]
 
 [workspace.package]
 version = "0.0.0"

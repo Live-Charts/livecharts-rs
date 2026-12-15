@@ -1,0 +1,32 @@
+[package]
+name = "livecharts-native"
+description = "Experiment: the livecharts-core engine as a native library implementing the C API (spec/include/lvc.h)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+# liblvc.so / liblvc.dylib / lvc.dll (+ lvc.dll.lib), and liblvc.a / lvc.lib
+name = "lvc"
+crate-type = ["cdylib", "staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+livecharts-core = { path = "../livecharts-core" }
+livecharts-skia = { path = "../livecharts-skia", optional = true }
+# the built-in text backend: the bundled Open Sans shaped as HarfBuzz shapes it
+rustybuzz = "0.20.1"
+
+[features]
+# the painter: lvc_chart_paint, lvc_chart_pixels and the PNG functions (Skia through skia-safe); without it they
+# return LVC_ERR_UNSUPPORTED and the library has no C++ dependency
+skia = ["dep:livecharts-skia"]
+# test-only: the lvc_debug_panic export, which panics inside an engine call (the C panic test)
+panic-test = []
+
+[[example]]
+name = "png_diff"
+required-features = ["skia"]
