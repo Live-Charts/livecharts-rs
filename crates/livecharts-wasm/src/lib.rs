@@ -123,6 +123,17 @@ mod trap {
     }
 }
 
+/// Test-only (feature `panic-test`): panics inside an engine call, to test what a panic does at the exports (in
+/// wasm, the trap and the glue's handling of it).
+#[cfg(feature = "panic-test")]
+#[no_mangle]
+pub extern "C" fn lvc_test_panic() -> i32 {
+    guard(panicked, || match with(|_| -> i32 { panic!("a test panic") }) {
+        Ok(r) => r,
+        Err(e) => fail(e),
+    })
+}
+
 /// The message of the panic that trapped the instance (UTF-16, [`lvc_panic_length`] units); for the glue, after a
 /// trap. Reads static memory only.
 #[no_mangle]
