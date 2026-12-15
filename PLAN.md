@@ -413,6 +413,34 @@ Zoom and pan modes (wheel, drag, pinch as a host forwards them), paging, shared 
 scrollable charts (a chart driving another one's section). The conformance driver gains wheel and drag events.
 Specs (9): `samples/Lines.Zoom`, `samples/StepLines.Zoom`, `samples/Axes.Paging`, `samples/Axes.Shared`, `samples/Axes.MatchScale`, `samples/VisualTest.TwoChartsOneSeries`, `samples/General.Scrollable`, `dynamic/General.Scrollable`, `animation/Axes.Paging`.
 
+Done: first the oracle and the corpus. The oracle's steps driver targets a step's chart (`"chart"`: an id or an
+index), forwards the secondary button, the wheel, a pinch (`Pinch` on the host view: `Zoom` with a scale factor, as
+the MAUI and WinUI views) and a leave, and runs the zoom's debounced fit itself, 300 ms after the step that left it
+waiting (the debouncer is pushed out to a day, its action taken and run at that time; then the charts whose update
+throttler was called are measured, in spec order). Seven of the step's specs got a `test.steps` (wheel zooms in and
+out, drags that pan and bounce, zooming sections, pinches, leaves, on either chart of a pair) and
+the dynamic scrollable pair a third step; its steps suite, skipped by the oracle until now, is deterministic and
+recorded (`oracle/skip.tsv` is empty). Eight steps references were added and the text-shape table gained the shapes they use (834 -> 2,019 entries,
+none changed); no other reference changed. Then the
+engine: `CartesianChartEngine`'s `Zoom` (`ZoomAxis`: the pivot in value space, the scale-factor branch, `MinDelta`,
+the zoom-out rail of the user's pins), `Pan` and `PanAxis` with the threshold and the geometry offset, the bounce on
+pointer up, the zooming section, `FitAllOnZoom` as state the host runs (`Engine::zoom_fit`), the pan that cancels the
+tooltip, `drawMargin`, `matchAxesScreenDataRatio` (`DrawMarginDefined`), `zoomingSpeed`, `minZoomDelta`,
+`bouncingDistance`, a section's limits through the update API and `ids` in behaviors (an axis' limits, a section's
+`xi`..`yj`). Shared axes are the document's groups, lent to a chart for one call (ARCHITECTURE.md, "Shared axes").
+`Engine::pointer` takes the wheel (4), the pinch (5) and a down's or an up's button; the wasm build adds
+`lvc_zoom_fit` and the glue its 300 ms timer; `lvc.h` adds `LVC_POINTER_PINCH` and says what zoom and pan input does
+(`spec/CAPI.md`). All 9 specs pass every suite they have (35 suites, the 12 that were not ported and the 9 steps
+suites among them), with and without GC stress: 446 of 446 suites, 142 full specs. The leak test runs them and two
+long-lived cases (`stream/shared`: two charts sharing axes zoom, pan, draw sections, pinch, fit and leave while one is
+detached and attached; `stream/scrollable`: the navigator pair, behaviors reading `ids`); every case returns to its
+baseline. The ownership counts did not change (75 `Rc`, 5 `RefCell`, 2 `thread_local!`); a chart is 2032 -> 2112
+bytes (pointer, zoom and shared-axes state), an axis 856 -> 920 (its pins, zoom delta, bouncing distance and group), a
+document 88 -> 112 (its groups). The wasm grew 9.7 KB brotli (310.2 -> 320.0 KB), the glue 0.2 KB. Not ported, each a
+load error that says so: an axis in two `sharedAxes` groups, `matchAxesScreenDataRatio` with more than one axis per
+direction (LiveCharts throws), `ids` reading anything but an axis' limits and a section's limits. No spec covers them.
+Nothing was deferred.
+
 ### 13. Hosts
 
 Each host is its own pull request. Each one is checked by running the conformance corpus through it.
