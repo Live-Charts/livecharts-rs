@@ -262,6 +262,10 @@ pub struct Chart {
     pub kind: ChartKind,
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
+    /// VisualElements (cartesian and pie charts; a map keeps its own).
+    pub visuals: Vec<crate::visual::Visual>,
+    /// Visual elements that left the chart since the last measure (CollectVisuals removes them from the canvas).
+    pub removed_visuals: Vec<crate::visual::Visual>,
     pub title: Option<Title>,
     pub background: Option<Color>,
     pub legend: crate::legend::Legend,
@@ -357,6 +361,8 @@ impl Chart {
             kind: ChartKind::default(),
             series: Vec::new(),
             removed_series: Vec::new(),
+            visuals: Vec::new(),
+            removed_visuals: Vec::new(),
             title: None,
             background: None,
             legend,
@@ -783,6 +789,11 @@ impl Chart {
             }
         }
 
+        // visual elements (AddVisual)
+        for vis in self.visuals.iter_mut() {
+            vis.invalidate(&mut self.st, crate::visual::Host::Cartesian(v));
+        }
+
         // series: AddVisual (Invalidate) and mark drawn
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
@@ -822,6 +833,7 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
             self.forget_drawn(s.series_id);
         }
+        self.collect_visuals();
 
         true
     }
@@ -920,6 +932,10 @@ impl Chart {
                 }
             }
         }
+        // visual elements (AddVisual)
+        for vis in self.visuals.iter_mut() {
+            vis.invalidate(&mut self.st, crate::visual::Host::Pie(view));
+        }
         // series: AddVisual (Invalidate) and mark drawn, the invisible ones too (they animate when hidden)
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
@@ -938,7 +954,15 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, None, None);
             self.forget_drawn(s.series_id);
         }
+        self.collect_visuals();
         true
+    }
+
+    /// CollectVisuals: the visual elements that left the chart leave the canvas.
+    fn collect_visuals(&mut self) {
+        for vis in std::mem::take(&mut self.removed_visuals) {
+            vis.remove_from_ui(&mut self.st);
+        }
     }
 
     /// TreemapChartEngine.Measure and SankeyChartEngine.Measure; false when the draw margin is empty (nothing is
@@ -1990,6 +2014,9 @@ impl Chart {
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {
             s.trace(m);
+        }
+        for v in self.visuals.iter().chain(self.removed_visuals.iter()) {
+            v.trace(m);
         }
         if let Some(t) = &self.title {
             t.trace(m);

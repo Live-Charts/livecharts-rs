@@ -37,6 +37,10 @@ pub enum Target {
     YAxis(usize),
     /// A map's heat land series.
     MapSeries(usize),
+    /// A visual element (VisualElements[i]).
+    Visual(usize),
+    /// A drawn element inside a visual element ("id" in its element template).
+    Element(crate::scene::GeomId),
 }
 
 fn num(v: &Json, what: &str) -> R<f64> {
@@ -2198,6 +2202,12 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 }
             }
             "background" => c.background = Some(parse_color(x.as_str().ok_or("'background' must be a color")?)?),
+            "visualElements" => {
+                for g in x.as_arr().ok_or("'visualElements' must be an array")? {
+                    let vis = visual_from(&mut c, g, fx)?;
+                    c.visuals.push(vis);
+                }
+            }
             _ => return Err(format!("chart property '{k}' is not in the Rust slice")),
         }
     }
@@ -2377,6 +2387,14 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             crate::chart::ChartKind::Cartesian(v) => (&v.x_axes[..], &v.y_axes[..]),
             _ => (&[][..], &[][..]),
         };
+        for (vi, vis) in c.visuals.iter().enumerate() {
+            if let Some(id) = &vis.id {
+                doc.ids.push((id.clone(), h, Target::Visual(vi)));
+            }
+            for (id, g) in vis.element_ids.iter() {
+                doc.ids.push((id.clone(), h, Target::Element(*g)));
+            }
+        }
         for (ai, a) in axes.0.iter().enumerate() {
             if let Some(id) = &a.spec_id {
                 doc.ids.push((id.clone(), h, Target::XAxis(ai)));
@@ -2438,6 +2456,19 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             Some(r) => Ok(r),
             None => Err(format!("operation '{name}' on '{target}' (a map) is not in the Rust port yet")),
         };
+    }
+    if let (Target::Element(g), "set") = (t, name) {
+        // Runtime.Set on a drawn element: a DrawnGeometry's variable (ISpecVariables), then the canvas redraws
+        let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+        let v = op.get("value").ok_or("'value' is required")?;
+        let chart = e.charts.get_mut(h).ok_or("the chart was removed")?;
+        let gm = &mut chart.st.scene.geoms[g];
+        if gm.kind != crate::drawing::Kind::Drawn || !gm.has_var(path) {
+            return Err(format!("'set {path}' on a drawn element is not in the Rust port yet"));
+        }
+        gm.set_var(path, num(v, "value")? as f32);
+        chart.st.canvas.invalidate();
+        return Ok(Json::Null);
     }
     let si = match t {
         Target::Series(i) => Some(i),
@@ -2975,6 +3006,54 @@ fn geo_visual_from(
         }
     }
     Ok(g)
+}
+
+/// A visual element of a cartesian or pie chart: {"type": "visual", "element", "x", "y", "locationUnit",
+/// "scalesXAt", "scalesYAt", "zIndex", "id"} (SpecVisual).
+fn visual_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<crate::visual::Visual> {
+    use crate::visual::{Placement, Visual, VisualKind};
+    let ty = v.get("type").and_then(|t| t.as_str()).ok_or("a visual element needs a \"type\"")?;
+    if ty != "visual" {
+        return Err(format!("the visual element '{ty}' is not in the Rust port yet"));
+    }
+    let template = crate::elements::ElementTemplate::parse(
+        v.get("element").ok_or("a visual needs an \"element\"")?,
+        &[],
+        fx,
+    )?;
+    let sc = &mut c.st.scene;
+    let env = crate::elements::Env { names: None, series: None, point: None, theme: &c.theme, now: sc.time.now_ticks() };
+    let mut ids = Vec::new();
+    let element = template.build_with_ids(sc, &env, &mut ids)?;
+    let mut p = Placement::default();
+    let mut zindex = 0;
+    let mut id = None;
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "type" | "$comment" | "element" => {}
+            "x" => p.x = Some(num(x, k)?),
+            "y" => p.y = Some(num(x, k)?),
+            "locationUnit" => {
+                p.chart_values = match x.as_str() {
+                    Some("chartValues") => true,
+                    Some("pixels") => false,
+                    _ => return Err("'locationUnit' must be \"pixels\" or \"chartValues\"".into()),
+                }
+            }
+            "scalesXAt" => p.scales_x_at = num(x, k)? as usize,
+            "scalesYAt" => p.scales_y_at = num(x, k)? as usize,
+            "zIndex" => zindex = num(x, k)? as i32,
+            "id" => id = Some(x.as_str().ok_or("'id' must be a string")?.to_string()),
+            _ => return Err(format!("visual property '{k}' is not in the Rust port yet")),
+        }
+    }
+    if p.chart_values && !matches!(c.kind, crate::chart::ChartKind::Cartesian(_)) {
+        return Err("a visual in chart values needs a cartesian chart".into());
+    }
+    let mut vis = Visual::new(VisualKind::Spec(p), element, zindex);
+    vis.element_ids = ids;
+    vis.id = id;
+    Ok(vis)
 }
 
 /// An operation on a map chart or one of its series (Runtime.ApplyOne on a GeoMap): "set" of a series' property
