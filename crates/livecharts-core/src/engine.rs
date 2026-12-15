@@ -416,8 +416,7 @@ impl Engine {
     fn dispatch(&mut self, doc: usize) -> Result<(), Error> {
         let mut result = Ok(());
         let mut raised = std::mem::take(&mut self.raised);
-        loop {
-            let Some(d) = self.documents.get(doc) else { break };
+        while let Some(d) = self.documents.get(doc) {
             for &h in &d.charts {
                 if let Some(c) = self.charts.get_mut(h) {
                     raised.extend(c.events.drain(..).map(|e| (Some(h), e)));
