@@ -353,6 +353,24 @@ impl Lerp for Color {
     }
 }
 
+/// A label's background: an LvcColor with its IsEmpty flag (LvcColor.Empty is white, transparent and empty; a
+/// color the motion interpolates is never empty, as LvcColor.FromArgb).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Background {
+    pub color: Color,
+    pub empty: bool,
+}
+
+impl Background {
+    pub const EMPTY: Background = Background { color: Color { r: 255, g: 255, b: 255, a: 0 }, empty: true };
+}
+
+impl Lerp for Background {
+    fn lerp(from: Background, to: Background, p: f32) -> Background {
+        Background { color: Color::lerp(from.color, to.color, p), empty: false }
+    }
+}
+
 /// Padding (float left, top, right, bottom).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Padding {

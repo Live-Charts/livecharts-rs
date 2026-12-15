@@ -2,7 +2,7 @@
 //! (Paint + SkiaPaint + SolidColorPaint + DrawnTask), the motion canvas and its frame (CoreMotionCanvas.DrawFrame,
 //! CanvasZone) and the drawing context (SkiaSharpDrawingContext), recording into buffer v2.
 
-use crate::motion::{Anim, Color, Motion, Padding, Pt, Transitions};
+use crate::motion::{Anim, Background, Color, Motion, Padding, Pt, Transitions};
 use crate::netset::NetMap;
 use crate::recorder::{verb, PaintState, Recorder};
 use crate::scene::{GeomId, Keys, Marker, PaintId, Scene, SegmentId};
@@ -169,6 +169,8 @@ pub struct LabelState {
     pub lines_alignment: Align,
     pub paint: Option<PaintId>,
     pub max_width: f32,
+    /// BaseLabelGeometry.Background (LvcColor.Empty until set: then a rectangle is drawn under the text).
+    pub background: Motion<Background>,
     /// The laid-out text, shared with the callers that measure and draw it: `Rc` because it is immutable once
     /// built and holds no scene ids (a cache, not a part of the scene graph).
     blobs: Option<Rc<BlobArray>>,
@@ -293,6 +295,7 @@ impl Geom {
                     lines_alignment: Align::Start,
                     paint: None,
                     max_width: f32::MAX,
+                    background: Motion::new(Background::EMPTY),
                     blobs: None,
                     key: None,
                     prev_paint: None,
@@ -490,8 +493,10 @@ impl Geom {
         if let Some(m) = self.drop_shadow.as_mut() {
             m.set_anim(a);
         }
-        if let KindState::Doughnut(d) = &mut self.state {
-            d.m.iter_mut().for_each(|m| m.set_anim(a));
+        match &mut self.state {
+            KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.set_anim(a)),
+            KindState::Label(l) => l.background.set_anim(a),
+            _ => {}
         }
     }
 
@@ -518,10 +523,14 @@ impl Geom {
         if let Some(m) = &self.drop_shadow {
             used |= 1 << m.anim();
         }
-        if let KindState::Doughnut(d) = &self.state {
-            for m in d.m.iter() {
-                used |= 1 << m.anim();
+        match &self.state {
+            KindState::Doughnut(d) => {
+                for m in d.m.iter() {
+                    used |= 1 << m.anim();
+                }
             }
+            KindState::Label(l) => used |= 1 << l.background.anim(),
+            _ => {}
         }
         used
     }
@@ -545,8 +554,10 @@ impl Geom {
         if let Some(m) = self.drop_shadow.as_mut() {
             m.finish();
         }
-        if let KindState::Doughnut(d) = &mut self.state {
-            d.m.iter_mut().for_each(|m| m.finish());
+        match &mut self.state {
+            KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.finish()),
+            KindState::Label(l) => l.background.finish(),
+            _ => {}
         }
     }
 
@@ -659,6 +670,18 @@ impl Geom {
             KindState::Label(l) => l,
             _ => panic!("a label geometry"),
         }
+    }
+
+    /// A label's Background (Label kind only).
+    pub fn background(&mut self) -> Background {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        l.background.get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a label's Background (Label kind only).
+    pub fn set_background(&mut self, c: Color) {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        l.background.set(Background { color: c, empty: false }, self.now, &self.transitions, &mut self.valid)
     }
 
     pub fn label_ref(&self) -> &LabelState {
@@ -2441,6 +2464,27 @@ impl Ctx<'_> {
         let pad = self.sc.geoms[g].padding();
         let content_width = w - pad.l - pad.r;
         let state = self.sc.paints[paint].state(paint.key(), self.rec);
+        // LabelGeometry.Draw: DrawLabel(this, Opacity * context.ActiveOpacity), the background's alpha scaled by it
+        let gm = &mut self.sc.geoms[g];
+        let bg = gm.background();
+        if !bg.empty {
+            let opacity = gm.opacity() * self.active_opacity;
+            let c = bg.color;
+            let bg_paint = PaintState {
+                style: 0,
+                color: Color { r: c.r, g: c.g, b: c.b, a: (c.a as f32 * opacity) as u8 },
+                stroke_width: 0.0,
+                cap: 0,
+                join: 0,
+                miter: 4.0,
+                antialias: false,
+                shader: -1,
+                color_filter: -1,
+                image_filter: -1,
+                path_effect: -1,
+            };
+            self.rec.draw_rect(&bg_paint, rax, ray, rax + w, ray + h);
+        }
         for pb in blobs.blobs.iter() {
             if pb.is_new_line {
                 continue;
