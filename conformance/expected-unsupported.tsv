@@ -18,9 +18,6 @@ samples/Axes.Shared	anim
 samples/General.Scrollable	settled
 samples/General.Scrollable	hover
 samples/General.Scrollable	anim
-samples/General.TemplatedTooltips	settled
-samples/General.TemplatedTooltips	hover
-samples/General.TemplatedTooltips	anim
 samples/Pies.AngularGauge	settled
 samples/Pies.AngularGauge	hover
 samples/Pies.AngularGauge	anim
