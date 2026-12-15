@@ -94,6 +94,14 @@ pub fn dump(path: &std::path::Path, frames: &[(String, Vec<f32>)]) -> std::io::R
     std::fs::write(path, b)
 }
 
+/// A forced update (a globe rotating: one measure per validated frame) is measured at once, at the frame's time.
+fn forced(h: usize) -> Result<(), Error> {
+    if api::forced(h)? {
+        api::measure(h)?;
+    }
+    Ok(())
+}
+
 fn frame(h: usize) -> Result<Vec<f32>, Error> {
     Ok(api::frame(h, |f| f.to_vec())?.unwrap_or_default())
 }
@@ -189,6 +197,7 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
         api::set_clock(time as f64).expect("the engine is idle");
         for (i, &h) in charts.iter().enumerate() {
             out.push((format!("anim.c{i}.t{time}"), frame(h)?));
+            forced(h)?;
         }
         time += step;
     }
