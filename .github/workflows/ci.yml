@@ -132,6 +132,9 @@ jobs:
       - name: wasm build
         run: cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm
 
+      - name: native library build (profile native, panic = unwind)
+        run: cargo build --profile native -p livecharts-wasm
+
   conformance:
     needs: oracle
     runs-on: ubuntu-24.04
