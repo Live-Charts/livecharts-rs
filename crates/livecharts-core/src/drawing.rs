@@ -41,6 +41,108 @@ pub enum Kind {
     Vector,
     /// StepLineAreaGeometry.
     StepVector,
+    /// StackLayout (CoreStackLayout).
+    Stack,
+    /// TableLayout (CoreTableLayout).
+    Table,
+    /// Container (BaseContainer with a RectangleGeometry or a PopUpGeometry shape).
+    Container,
+    /// PopUpGeometry (the default tooltip's shape).
+    PopUp,
+}
+
+/// ContainerOrientation.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+/// CoreStackLayout's state.
+pub struct StackState {
+    pub children: Vec<Rc<Geom>>,
+    pub orientation: Orientation,
+    pub v_align: Align,
+    pub h_align: Align,
+    pub max_width: f64,
+    pub max_height: f64,
+}
+
+/// CoreTableLayout.TableCell.
+pub struct TableCell {
+    pub row: i32,
+    pub column: i32,
+    pub drawable: Rc<Geom>,
+    pub v_align: Option<Align>,
+    pub h_align: Option<Align>,
+}
+
+/// CoreTableLayout's state: the rows in the dictionary's order, each with its cells in their dictionary's order.
+pub struct TableState {
+    pub rows: Vec<(i32, Vec<TableCell>)>,
+    pub h_align: Align,
+    pub v_align: Align,
+    max_row: i32,
+    max_column: i32,
+    /// _measuredSizes, (maxRow + 2) x (maxColumn + 2), row major.
+    sizes: Vec<(f32, f32)>,
+}
+
+impl TableState {
+    /// CoreTableLayout.AddChild.
+    pub fn add_child(&mut self, child: Rc<Geom>, row: i32, column: i32, h: Option<Align>, v: Option<Align>) {
+        let cell = TableCell { row, column, drawable: child, v_align: v, h_align: h };
+        let r = match self.rows.iter().position(|(k, _)| *k == row) {
+            Some(i) => i,
+            None => {
+                self.rows.push((row, Vec::new()));
+                self.rows.len() - 1
+            }
+        };
+        let cells = &mut self.rows[r].1;
+        // r[column] = cell: a replaced key keeps its slot
+        match cells.iter().position(|c| c.column == column) {
+            Some(i) => cells[i] = cell,
+            None => cells.push(cell),
+        }
+        if row > self.max_row {
+            self.max_row = row;
+        }
+        if column > self.max_column {
+            self.max_column = column;
+        }
+    }
+}
+
+/// BaseContainer's state: its content and its shape (a RectangleGeometry, or a PopUpGeometry).
+pub struct ContainerState {
+    pub content: Option<Rc<Geom>>,
+    pub shape: Rc<Geom>,
+}
+
+/// The drawn layouts (Layout subclasses).
+pub enum LayoutState {
+    Stack(StackState),
+    Table(TableState),
+    Container(ContainerState),
+}
+
+/// PopUpGeometry's settings.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PopUpState {
+    pub wedge: f64,
+    pub wedge_thickness: f64,
+    pub border_radius: f64,
+    pub placement: Placement,
+}
+
+/// PopUpPlacement.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Placement {
+    Top,
+    Bottom,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -89,6 +191,18 @@ pub struct Geom {
     pub label: RefCell<Option<LabelState>>,
     pub commands: RefCell<Vec<Rc<Segment>>>,
     pub closing: Cell<Closing>,
+    /// IDrawnElement.Parent: X and Y are relative to it (the layouts set it when they draw).
+    parent: RefCell<Option<std::rc::Weak<Geom>>>,
+    has_parent: Cell<bool>,
+    /// DrawnGeometry.Fill / Stroke: the element's own paints (a label's Fill is its Paint, in `label`).
+    pub fill: RefCell<Option<Rc<Paint>>>,
+    pub stroke: RefCell<Option<Rc<Paint>>>,
+    /// The layouts' state (Stack, Table, Container kinds).
+    pub layout: RefCell<Option<LayoutState>>,
+    /// PopUpGeometry's settings (PopUp kind).
+    pub popup: Cell<PopUpState>,
+    /// BaseLineGeometry.IsRelativeToLocation: X1 and Y1 are relative to X and Y.
+    pub relative: Cell<bool>,
 }
 
 impl Geom {
@@ -135,7 +249,123 @@ impl Geom {
             }),
             commands: RefCell::new(Vec::new()),
             closing: Cell::new(Closing::NotClosed),
+            parent: RefCell::new(None),
+            has_parent: Cell::new(false),
+            fill: RefCell::new(None),
+            stroke: RefCell::new(None),
+            layout: RefCell::new(None),
+            popup: Cell::new(PopUpState {
+                wedge: 15.0,
+                wedge_thickness: 2.0,
+                border_radius: 10.0,
+                placement: Placement::Bottom,
+            }),
+            relative: Cell::new(false),
         })
+    }
+
+    /// A layout element: a StackLayout (vertical/horizontal, middle aligned, no max size).
+    pub fn stack(orientation: Orientation) -> Rc<Geom> {
+        let g = Geom::new(Kind::Stack);
+        *g.layout.borrow_mut() = Some(LayoutState::Stack(StackState {
+            children: Vec::new(),
+            orientation,
+            v_align: Align::Middle,
+            h_align: Align::Middle,
+            max_width: f64::MAX,
+            max_height: f64::MAX,
+        }));
+        g
+    }
+
+    /// A TableLayout (middle aligned).
+    pub fn table() -> Rc<Geom> {
+        let g = Geom::new(Kind::Table);
+        *g.layout.borrow_mut() = Some(LayoutState::Table(TableState {
+            rows: Vec::new(),
+            h_align: Align::Middle,
+            v_align: Align::Middle,
+            max_row: 0,
+            max_column: 0,
+            sizes: Vec::new(),
+        }));
+        g
+    }
+
+    /// A Container with a shape (Kind::Rect for Container, Kind::PopUp for the default tooltip).
+    pub fn container(shape: Kind) -> Rc<Geom> {
+        let g = Geom::new(Kind::Container);
+        *g.layout.borrow_mut() =
+            Some(LayoutState::Container(ContainerState { content: None, shape: Geom::new(shape) }));
+        g
+    }
+
+    pub fn is_layout(&self) -> bool {
+        matches!(self.kind, Kind::Stack | Kind::Table | Kind::Container)
+    }
+
+    /// The stack layout's state (panics for other kinds).
+    pub fn with_stack<R>(&self, f: impl FnOnce(&mut StackState) -> R) -> R {
+        match self.layout.borrow_mut().as_mut() {
+            Some(LayoutState::Stack(s)) => f(s),
+            _ => panic!("not a stack layout"),
+        }
+    }
+
+    pub fn with_table<R>(&self, f: impl FnOnce(&mut TableState) -> R) -> R {
+        match self.layout.borrow_mut().as_mut() {
+            Some(LayoutState::Table(s)) => f(s),
+            _ => panic!("not a table layout"),
+        }
+    }
+
+    /// The container's shape.
+    pub fn shape(&self) -> Rc<Geom> {
+        match self.layout.borrow().as_ref() {
+            Some(LayoutState::Container(c)) => c.shape.clone(),
+            _ => panic!("not a container"),
+        }
+    }
+
+    pub fn set_content(&self, content: Option<Rc<Geom>>) {
+        match self.layout.borrow_mut().as_mut() {
+            Some(LayoutState::Container(c)) => c.content = content,
+            _ => panic!("not a container"),
+        }
+    }
+
+    /// IDrawnElement.Parent = parent.
+    pub fn set_parent(&self, parent: &Rc<Geom>) {
+        *self.parent.borrow_mut() = Some(Rc::downgrade(parent));
+        self.has_parent.set(true);
+    }
+
+    fn parent_geom(&self) -> Option<Rc<Geom>> {
+        if !self.has_parent.get() {
+            return None;
+        }
+        self.parent.borrow().as_ref().and_then(|w| w.upgrade())
+    }
+
+    /// DrawnGeometry.Stroke = paint (the setter sets the paint's style).
+    pub fn set_stroke(&self, p: Option<Rc<Paint>>) {
+        if let Some(p) = &p {
+            p.style.set(STYLE_STROKE);
+        }
+        *self.stroke.borrow_mut() = p;
+    }
+
+    /// DrawnGeometry.Fill = paint (the setter sets the paint's style); a label's Fill is its Paint.
+    pub fn set_fill(&self, p: Option<Rc<Paint>>) {
+        if self.kind == Kind::Label {
+            // BaseLabelGeometry's Fill is its Paint (whose setter leaves the style)
+            self.with_label(|l| l.paint = p);
+            return;
+        }
+        if let Some(p) = &p {
+            p.style.set(STYLE_FILL);
+        }
+        *self.fill.borrow_mut() = p;
     }
 
     pub fn is_vector(&self) -> bool {
@@ -143,26 +373,43 @@ impl Geom {
     }
 
     // ---- motion accessors (getter/setter pairs of the generated properties)
+    /// X, plus the parent's X when the element has a parent.
     pub fn x(&self) -> f32 {
-        self.x.get(&self.valid)
+        let v = self.x.get(&self.valid);
+        match self.parent_geom() {
+            None => v,
+            Some(p) => v + p.x(),
+        }
     }
     pub fn set_x(&self, v: f32) {
         self.x.set(v, &self.valid)
     }
     pub fn y(&self) -> f32 {
-        self.y.get(&self.valid)
+        let v = self.y.get(&self.valid);
+        match self.parent_geom() {
+            None => v,
+            Some(p) => v + p.y(),
+        }
     }
     pub fn set_y(&self, v: f32) {
         self.y.set(v, &self.valid)
     }
     pub fn x1(&self) -> f32 {
-        self.x1.get(&self.valid)
+        if self.relative.get() {
+            self.x1.get(&self.valid) + self.x()
+        } else {
+            self.x1.get(&self.valid)
+        }
     }
     pub fn set_x1(&self, v: f32) {
         self.x1.set(v, &self.valid)
     }
     pub fn y1(&self) -> f32 {
-        self.y1.get(&self.valid)
+        if self.relative.get() {
+            self.y1.get(&self.valid) + self.y()
+        } else {
+            self.y1.get(&self.valid)
+        }
     }
     pub fn set_y1(&self, v: f32) {
         self.y1.set(v, &self.valid)
@@ -199,7 +446,25 @@ impl Geom {
     }
     pub fn set_translate(&self, v: Pt) {
         self.translate.set(v, &self.valid);
-        self.has_transform.set(true);
+        if !self.is_layout() {
+            self.has_transform.set(true);
+        }
+    }
+    pub fn set_stroke_thickness(&self, v: f32) {
+        self.stroke_thickness.set(v, &self.valid)
+    }
+    /// ScaleTransform (a geometry's OnScaleTransformChanged marks the transform; a layout's HasTransform stays false).
+    pub fn set_scale(&self, v: Pt) {
+        self.scale.set(v, &self.valid);
+        if !self.is_layout() {
+            self.has_transform.set(true);
+        }
+    }
+    pub fn set_skew(&self, v: Pt) {
+        self.skew.set(v, &self.valid);
+        if !self.is_layout() {
+            self.has_transform.set(true);
+        }
     }
     pub fn rotate(&self) -> f32 {
         self.rotate.get(&self.valid)
@@ -207,7 +472,9 @@ impl Geom {
     /// RotateTransform (OnRotateTransformChanged: any set marks the transform).
     pub fn set_rotate(&self, v: f32) {
         self.rotate.set(v, &self.valid);
-        self.has_transform.set(true);
+        if !self.is_layout() {
+            self.has_transform.set(true);
+        }
     }
 
     fn all_motions_f32(&self) -> [&Motion<f32>; 11] {
@@ -325,8 +592,161 @@ impl Geom {
             }
             Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
             Kind::Vector | Kind::StepVector => (0.0, 0.0),
+            Kind::Stack => self.measure_stack(),
+            Kind::Table => self.measure_table(),
+            Kind::Container => {
+                let content = match self.layout.borrow().as_ref() {
+                    Some(LayoutState::Container(c)) => c.content.clone(),
+                    _ => None,
+                };
+                content.expect("Content not found").measure()
+            }
             _ => (self.width(), self.height()),
         }
+    }
+
+    /// CoreStackLayout.Measure: places the children (X along the line, Y aligned in the line, or the transpose).
+    fn measure_stack(&self) -> (f32, f32) {
+        let padding = self.padding.get(&self.valid);
+        let (children, orientation, v_align, h_align, max_width, max_height) = match self.layout.borrow().as_ref() {
+            Some(LayoutState::Stack(s)) => {
+                (s.children.clone(), s.orientation, s.v_align, s.h_align, s.max_width, s.max_height)
+            }
+            _ => unreachable!(),
+        };
+        let mut xl = padding.l;
+        let mut yl = padding.t;
+        let mut row_height = -1f32;
+        let mut column_width = -1f32;
+        let mut mx = 0f32;
+        let mut my = 0f32;
+        let mut line: Vec<(Rc<Geom>, (f32, f32))> = Vec::new();
+        let align_current_line =
+            |line: &mut Vec<(Rc<Geom>, (f32, f32))>, xl: f32, yl: f32, row_height: f32, column_width: f32| {
+                let mut mx = -1f32;
+                let mut my = -1f32;
+                for (child, size) in line.iter() {
+                    if orientation == Orientation::Horizontal {
+                        child.set_y(match v_align {
+                            Align::Start => yl,
+                            Align::Middle => yl + (row_height - size.1) / 2.0,
+                            Align::End => yl + row_height - size.1,
+                        });
+                    } else {
+                        child.set_x(match h_align {
+                            Align::Start => xl,
+                            Align::Middle => xl + (column_width - size.0) / 2.0,
+                            Align::End => xl + column_width - size.0,
+                        });
+                    }
+                    let cs = child.measure();
+                    if cs.0 > mx {
+                        mx = cs.0;
+                    }
+                    if cs.1 > my {
+                        my = cs.1;
+                    }
+                }
+                line.clear();
+                (mx, my)
+            };
+        for child in children.iter() {
+            let cs = child.measure();
+            if orientation == Orientation::Horizontal {
+                if ((xl + cs.0) as f64) > max_width {
+                    let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+                    xl = padding.l;
+                    yl += ls.1;
+                    row_height = -1.0;
+                }
+                if row_height < cs.1 {
+                    row_height = cs.1;
+                }
+                child.set_x(xl);
+                xl += cs.0;
+            } else {
+                if ((yl + cs.1) as f64) > max_height {
+                    let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+                    yl = padding.t;
+                    xl += ls.0;
+                    column_width = -1.0;
+                }
+                if column_width < cs.0 {
+                    column_width = cs.0;
+                }
+                child.set_y(yl);
+                yl += cs.1;
+            }
+            if xl > mx {
+                mx = xl;
+            }
+            if yl > my {
+                my = yl;
+            }
+            line.push((child.clone(), cs));
+        }
+        if !line.is_empty() {
+            let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+            if orientation == Orientation::Horizontal {
+                yl += ls.1;
+            } else {
+                xl += ls.0;
+            }
+            if xl > mx {
+                mx = xl;
+            }
+            if yl > my {
+                my = yl;
+            }
+        }
+        (mx + padding.r, my + padding.b)
+    }
+
+    /// CoreTableLayout.Measure: the size of every cell, row (last column) and column (last row).
+    fn measure_table(&self) -> (f32, f32) {
+        let padding = self.padding.get(&self.valid);
+        let mut layout = self.layout.borrow_mut();
+        let t = match layout.as_mut() {
+            Some(LayoutState::Table(t)) => t,
+            _ => unreachable!(),
+        };
+        let (max_row, max_column) = (t.max_row, t.max_column);
+        let cols = (max_column + 2) as usize;
+        let mut sizes = vec![(0f32, 0f32); ((max_row + 2) as usize) * cols];
+        let mut max_h = padding.t;
+        let mr = (max_row + 1) as usize;
+        let mc = (max_column + 1) as usize;
+        for r in 0..=max_row {
+            let Some((_, row)) = t.rows.iter().find(|(k, _)| *k == r) else { continue };
+            let ru = r as usize;
+            for c in 0..=max_column {
+                let cu = c as usize;
+                let cell_size = sizes[ru * cols + cu];
+                let row_size = sizes[ru * cols + mc];
+                let column_size = sizes[mr * cols + cu];
+                let Some(cell) = row.iter().find(|x| x.column == c) else { continue };
+                let child = cell.drawable.measure();
+                if cell_size.0 < child.0 {
+                    sizes[ru * cols + cu] = (child.0, sizes[ru * cols + cu].1);
+                }
+                if cell_size.1 < child.1 {
+                    sizes[ru * cols + cu] = (sizes[ru * cols + cu].0, child.1);
+                }
+                if row_size.1 < child.1 {
+                    sizes[ru * cols + mc] = (0.0, child.1);
+                }
+                if column_size.0 < child.0 {
+                    sizes[mr * cols + cu] = (child.0, 0.0);
+                }
+            }
+            max_h += sizes[ru * cols + mc].1;
+        }
+        let mut max_w = padding.l;
+        for c in 0..=max_column {
+            max_w += sizes[mr * cols + c as usize].0;
+        }
+        t.sizes = sizes;
+        (max_w + padding.r, max_h + padding.b)
     }
 }
 
@@ -659,6 +1079,8 @@ pub const ZONE_DRAW_MARGIN: usize = 0;
 pub const ZONE_NO_CLIP: usize = 1;
 pub const ZONE_X_CROSSHAIR: usize = 2;
 pub const ZONE_Y_CROSSHAIR: usize = 3;
+pub const ZONE_OVERLAY: usize = 4;
+pub const ZONE_UNDERLAY: usize = 5;
 const DRAW_ORDER: [usize; 6] = [5, 0, 1, 2, 3, 4];
 
 #[derive(Default)]
@@ -779,24 +1201,37 @@ impl Ctx<'_> {
             let m = build_transform(g);
             self.rec.concat(&m);
         }
-        let label_paint = if g.kind == Kind::Label { g.with_label(|l| l.paint.clone()) } else { None };
-        match self.active_paint.clone() {
-            None => {
-                // element.Fill (a label's Paint), element.Stroke (none here), element.Paint (the same as Fill)
-                if let Some(fill) = label_paint {
-                    self.draw_by_paint(&fill, g, opacity);
-                }
-            }
-            Some(active) => {
-                let style = active.style.get();
-                if style & STYLE_FILL != 0 {
-                    match &label_paint {
-                        None => self.draw_element(g, opacity),
-                        Some(fill) => self.draw_by_paint(fill, g, opacity),
+        if g.is_layout() {
+            // a layout's Stroke is MeasureTask.Instance (its Fill and Paint are null): DrawByPaint(MeasureTask) draws
+            // the element without starting a paint (the layouts are drawn by drawn tasks, no active paint)
+            self.draw_element(g, opacity);
+        } else {
+            // element.Fill (a label's Paint), element.Stroke, element.Paint (a label's is its Fill: drawn once)
+            let fill = if g.kind == Kind::Label { g.with_label(|l| l.paint.clone()) } else { g.fill.borrow().clone() };
+            let stroke = g.stroke.borrow().clone();
+            match self.active_paint.clone() {
+                None => {
+                    if let Some(fill) = fill {
+                        self.draw_by_paint(&fill, g, opacity);
+                    }
+                    if let Some(stroke) = stroke {
+                        self.draw_by_paint(&stroke, g, opacity);
                     }
                 }
-                if style & STYLE_STROKE != 0 {
-                    self.draw_element(g, opacity);
+                Some(active) => {
+                    let style = active.style.get();
+                    if style & STYLE_FILL != 0 {
+                        match &fill {
+                            None => self.draw_element(g, opacity),
+                            Some(fill) => self.draw_by_paint(fill, g, opacity),
+                        }
+                    }
+                    if style & STYLE_STROKE != 0 {
+                        match &stroke {
+                            None => self.draw_element(g, opacity),
+                            Some(stroke) => self.draw_by_paint(stroke, g, opacity),
+                        }
+                    }
                 }
             }
         }
@@ -867,7 +1302,133 @@ impl Ctx<'_> {
             Kind::Vector => self.draw_vector(g),
             Kind::StepVector => self.draw_step_vector(g),
             Kind::Label => self.draw_label(g),
+            Kind::Stack => self.draw_stack(g),
+            Kind::Table => self.draw_table(g),
+            Kind::Container => self.draw_container(g),
+            Kind::PopUp => self.draw_popup(g),
         }
+    }
+
+    /// CoreStackLayout.Draw.
+    fn draw_stack(&mut self, g: &Rc<Geom>) {
+        let _ = g.measure();
+        let active_opacity = self.active_opacity;
+        let children = g.with_stack(|s| s.children.clone());
+        for child in children.iter() {
+            child.set_parent(g);
+            self.active_opacity = active_opacity * child.opacity();
+            self.draw(child);
+        }
+    }
+
+    /// CoreTableLayout.Draw: places every cell, then draws the children in the dictionaries' order.
+    fn draw_table(&mut self, g: &Rc<Geom>) {
+        let _ = g.measure();
+        let padding = g.padding.get(&g.valid);
+        let children: Vec<Rc<Geom>> = g.with_table(|t| {
+            let cols = (t.max_column + 2) as usize;
+            let mr = (t.max_row + 1) as usize;
+            let mc = (t.max_column + 1) as usize;
+            let mut h = padding.t;
+            for r in 0..=t.max_row {
+                let Some((_, row)) = t.rows.iter().find(|(k, _)| *k == r) else { continue };
+                let ru = r as usize;
+                let row_height = t.sizes[ru * cols + mc].1;
+                let mut w = padding.l;
+                for c in 0..=t.max_column {
+                    let cu = c as usize;
+                    let column_width = t.sizes[mr * cols + cu].0;
+                    let Some(cell) = row.iter().find(|x| x.column == c) else {
+                        w += column_width;
+                        continue;
+                    };
+                    let size = t.sizes[ru * cols + cu];
+                    cell.drawable.set_x(match cell.h_align.unwrap_or(t.h_align) {
+                        Align::Start => w,
+                        Align::Middle => w + (column_width - size.0) * 0.5,
+                        Align::End => w + column_width - size.0,
+                    });
+                    cell.drawable.set_y(match cell.v_align.unwrap_or(t.v_align) {
+                        Align::Start => h,
+                        Align::Middle => h + (row_height - size.1) * 0.5,
+                        Align::End => h + row_height - size.1,
+                    });
+                    cell.drawable.set_parent(g);
+                    w += column_width;
+                }
+                h += row_height;
+            }
+            t.rows.iter().flat_map(|(_, cells)| cells.iter().map(|c| c.drawable.clone())).collect()
+        });
+        let active_opacity = self.active_opacity;
+        for child in children.iter() {
+            child.set_parent(g);
+            self.active_opacity = active_opacity * child.opacity();
+            self.draw(child);
+        }
+    }
+
+    /// BaseContainer.Draw: the shape at the content's size, then the content.
+    fn draw_container(&mut self, g: &Rc<Geom>) {
+        let (content, shape) = match g.layout.borrow().as_ref() {
+            Some(LayoutState::Container(c)) => (c.content.clone().expect("Content not found"), c.shape.clone()),
+            _ => unreachable!(),
+        };
+        let size = content.measure();
+        shape.set_parent(g);
+        shape.set_width(size.0);
+        shape.set_height(size.1);
+        self.draw(&shape);
+        content.set_parent(g);
+        self.draw(&content);
+    }
+
+    /// PopUpGeometry.Draw: a rounded rectangle with a wedge on the side of its placement.
+    fn draw_popup(&mut self, g: &Rc<Geom>) {
+        let st = g.popup.get();
+        let wedge = st.wedge as f32;
+        let br = st.border_radius as f32;
+        let wf = st.wedge_thickness as f32;
+        let pl = st.placement;
+        let one = |b: bool| if b { 1.0f32 } else { 0.0 };
+        let x = g.x() + one(pl == Placement::Right) * wedge;
+        let y = g.y() + one(pl == Placement::Bottom) * wedge;
+        let w = g.width() - one(matches!(pl, Placement::Right | Placement::Left)) * wedge;
+        let h = g.height() - one(matches!(pl, Placement::Bottom | Placement::Top)) * wedge;
+        let mut c: Vec<f32> = Vec::with_capacity(96);
+        c.extend_from_slice(&[verb::MOVE, x + br, y]);
+        if pl == Placement::Bottom {
+            c.extend_from_slice(&[verb::LINE, x + (w * 0.5 - wedge * wf * 0.5), y]);
+            c.extend_from_slice(&[verb::LINE, x + w * 0.5, y - wedge]);
+            c.extend_from_slice(&[verb::LINE, x + (w * 0.5 + wedge * wf * 0.5), y]);
+        }
+        c.extend_from_slice(&[verb::LINE, x + w - br, y]);
+        c.extend_from_slice(&[verb::ARC_TO_OVAL, x + w - br, y, x + w, y + br, 270.0, 90.0, 0.0]);
+        if pl == Placement::Left {
+            c.extend_from_slice(&[verb::LINE, x + w, y + (h * 0.5 - wedge * wf * 0.5)]);
+            c.extend_from_slice(&[verb::LINE, x + w + wedge, y + h * 0.5]);
+            c.extend_from_slice(&[verb::LINE, x + w, y + (h * 0.5 + wedge * wf * 0.5)]);
+        }
+        c.extend_from_slice(&[verb::LINE, x + w, y + h - br]);
+        c.extend_from_slice(&[verb::ARC_TO_OVAL, x + w - br, y + h - br, x + w, y + h, 0.0, 90.0, 0.0]);
+        if pl == Placement::Top {
+            c.extend_from_slice(&[verb::LINE, x + (w * 0.5 + wedge * wf * 0.5), y + h]);
+            c.extend_from_slice(&[verb::LINE, x + w * 0.5, y + h + wedge]);
+            c.extend_from_slice(&[verb::LINE, x + (w * 0.5 - wedge * wf * 0.5), y + h]);
+        }
+        c.extend_from_slice(&[verb::LINE, x + br, y + h]);
+        c.extend_from_slice(&[verb::ARC_TO_OVAL, x, y + h - br, x + br, y + h, 90.0, 90.0, 0.0]);
+        if pl == Placement::Right {
+            c.extend_from_slice(&[verb::LINE, x, y + (h * 0.5 + wedge * wf * 0.5)]);
+            c.extend_from_slice(&[verb::LINE, x - wedge, y + h * 0.5]);
+            c.extend_from_slice(&[verb::LINE, x, y + (h * 0.5 - wedge * wf * 0.5)]);
+        }
+        c.extend_from_slice(&[verb::LINE, x, y + br]);
+        c.extend_from_slice(&[verb::ARC_TO_OVAL, x, y, x + br, y + br, 180.0, 90.0, 0.0]);
+        c.push(verb::CLOSE);
+        let id = self.rec.path(&c);
+        let p = self.skia_state();
+        self.rec.draw_path(&p, id);
     }
 
     /// Svg.Draw (FitToSize false): fit the path's tight bounds to the max dimension.
@@ -1129,23 +1690,63 @@ fn rotation_degrees(degrees: f32, px: f32, py: f32) -> [f32; 9] {
     [cos, -sin, sin * py + c * px, sin, cos, -sin * px + c * py, 0.0, 0.0, 1.0]
 }
 
-/// BuildTransform: translate, then rotate about the transform origin (scale and skew are not ported: no spec
-/// of the ported steps sets them).
+/// SKMatrix.CreateScale(x, y, pivotX, pivotY).
+fn scale_matrix(x: f32, y: f32, px: f32, py: f32) -> [f32; 9] {
+    if x == 1.0 && y == 1.0 {
+        return IDENTITY;
+    }
+    [x, 0.0, px - x * px, 0.0, y, py - y * py, 0.0, 0.0, 1.0]
+}
+
+/// SKMatrix.CreateTranslation(x, y).
+fn translation(x: f32, y: f32) -> [f32; 9] {
+    if x == 0.0 && y == 0.0 {
+        return IDENTITY;
+    }
+    [1.0, 0.0, x, 0.0, 1.0, y, 0.0, 0.0, 1.0]
+}
+
+/// SkiaSharpDrawingContext.BuildTransform: translate, then rotate, scale and skew about the transform origin (the
+/// origin is measured only when one of these needs it: measuring has no effect of its own).
 fn build_transform(g: &Geom) -> [f32; 9] {
     let mut m = IDENTITY;
     let t = g.translate.get(&g.valid);
     if t.x != 0.0 || t.y != 0.0 {
-        // concat(IDENTITY, translation) takes the scale/translate fast path: 1 * t + 0
-        m[2] = t.x + 0.0;
-        m[5] = t.y + 0.0;
+        m = concat(&m, &translation(t.x, t.y));
     }
     let r = g.rotate.get(&g.valid);
-    if r.abs() > 0.0 {
-        // the transform origin needs the measured size only when there is a rotation
-        let (mw, mh) = g.measure();
-        let o = g.origin.get(&g.valid);
-        let origin = (g.x() + mw * o.x, g.y() + mh * o.y);
+    let sc = g.scale.get(&g.valid);
+    let sk = g.skew.get(&g.valid);
+    let has_rotation = r.abs() > 0.0;
+    let has_scale = sc.x != 1.0 || sc.y != 1.0;
+    let has_skew = sk.x != 1.0 || sk.y != 1.0;
+    if !(has_rotation || has_scale || has_skew) {
+        return m;
+    }
+    let (mw, mh) = g.measure();
+    let o = g.origin.get(&g.valid);
+    let origin = (g.x() + mw * o.x, g.y() + mh * o.y);
+    if has_rotation {
         m = concat(&m, &rotation_degrees(r, origin.0, origin.1));
+    }
+    if has_scale {
+        m = concat(&m, &scale_matrix(sc.x, sc.y, origin.0, origin.1));
+    }
+    if has_skew {
+        let skew = [
+            1.0,
+            (sk.x as f64 * std::f64::consts::PI / 180.0).tan() as f32,
+            0.0,
+            (sk.y as f64 * std::f64::consts::PI / 180.0).tan() as f32,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ];
+        m = concat(&m, &translation(origin.0, origin.1));
+        m = concat(&m, &skew);
+        m = concat(&m, &translation(-origin.0, -origin.1));
     }
     m
 }

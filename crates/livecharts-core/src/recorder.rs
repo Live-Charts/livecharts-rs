@@ -34,6 +34,7 @@ pub mod verb {
     pub const MOVE: f32 = 1.0;
     pub const LINE: f32 = 2.0;
     pub const CUBIC: f32 = 5.0;
+    pub const ARC_TO_OVAL: f32 = 7.0;
     pub const CLOSE: f32 = 6.0;
     pub const SVG: f32 = 14.0;
 }
