@@ -7,7 +7,7 @@ use crate::drawing::{
 };
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
-use crate::series::{Series, SeriesKind};
+use crate::series::{Series, SeriesContext, SeriesKind};
 use std::rc::Rc;
 
 /// Kernel.Bounds.
@@ -118,6 +118,57 @@ impl Title {
     }
 }
 
+/// CoreDrawMarginFrame<RectangleGeometry>: a fill and a stroke rectangle over the draw margin.
+#[derive(Default)]
+pub struct DrawMarginFrame {
+    pub fill: Option<Rc<Paint>>,
+    pub stroke: Option<Rc<Paint>>,
+    fill_geometry: Option<Rc<Geom>>,
+    stroke_geometry: Option<Rc<Geom>>,
+    initialized: bool,
+}
+
+impl DrawMarginFrame {
+    /// CoreDrawMarginFrame.Invalidate.
+    fn invalidate(&mut self, st: &mut ChartState) {
+        let (x, y) = st.draw_margin_location;
+        let (w, h) = st.draw_margin_size;
+        if let Some(fill) = &self.fill {
+            if fill.zindex.get() == 0.0 {
+                fill.zindex.set(-3.0); // PaintConstants.DrawMarginFrameFillZIndex
+            }
+            let g = self.fill_geometry.get_or_insert_with(|| Geom::new(Kind::Rect)).clone();
+            g.set_x(x);
+            g.set_y(y);
+            g.set_width(w);
+            g.set_height(h);
+            fill.add_geometry(&g);
+            st.canvas.add_task(fill, ZONE_DRAW_MARGIN);
+        }
+        if let Some(stroke) = &self.stroke {
+            if stroke.zindex.get() == 0.0 {
+                stroke.zindex.set(-0.9); // PaintConstants.DrawMarginFrameStrokeZIndex
+            }
+            let g = self.stroke_geometry.get_or_insert_with(|| Geom::new(Kind::Rect)).clone();
+            g.set_x(x);
+            g.set_y(y);
+            g.set_width(w);
+            g.set_height(h);
+            stroke.add_geometry(&g);
+            st.canvas.add_task(stroke, ZONE_NO_CLIP);
+        }
+        if !self.initialized {
+            if let Some(g) = &self.fill_geometry {
+                g.animate_all(st.animation);
+            }
+            if let Some(g) = &self.stroke_geometry {
+                g.animate_all(st.animation);
+            }
+            self.initialized = true;
+        }
+    }
+}
+
 pub struct Chart {
     pub spec_id: String,
     pub st: ChartState,
@@ -126,7 +177,10 @@ pub struct Chart {
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
     pub title: Option<Title>,
+    pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
+    /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
+    pub defaults: Vec<(String, crate::json::Json)>,
     pub width: f32,
     pub height: f32,
     next_series_id: i32,
@@ -147,7 +201,7 @@ impl Chart {
             spec_id,
             st: ChartState {
                 canvas,
-                animation: Anim { duration: 0, easing: Some(Easing::QuadraticOut) },
+                animation: Anim::new(0, Easing::QuadraticOut),
                 control_size: (900.0, 600.0),
                 draw_margin_location: (0.0, 0.0),
                 draw_margin_size: (0.0, 0.0),
@@ -157,7 +211,9 @@ impl Chart {
             series: Vec::new(),
             removed_series: Vec::new(),
             title: None,
+            draw_margin_frame: None,
             background: None,
+            defaults: Vec::new(),
             width: 900.0,
             height: 600.0,
             next_series_id: 0,
@@ -190,7 +246,7 @@ impl Chart {
             self.y_axes.push(Axis::new());
         }
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
-        self.st.animation = Anim { duration: 800, easing: Some(Easing::ExponentialOut) };
+        self.st.animation = Anim::new(800, Easing::ExponentialOut);
 
         for a in self.x_axes.iter_mut() {
             a.on_measure_started(Orientation::X);
@@ -207,17 +263,25 @@ impl Chart {
             }
         }
         self.set_draw_margin(Padding::all(0.0));
+        let mut ctx = SeriesContext::new(&self.series);
         let mut are_all_columns = true;
-        for s in self.series.iter_mut() {
+        for (i, s) in self.series.iter_mut().enumerate() {
             if s.series_id == -1 {
                 s.series_id = self.next_series_id;
                 self.next_series_id += 1;
+            }
+            // #1923: the stacked series register their stack positions first
+            if s.stacked {
+                ctx.stack_position(i, s);
             }
             if !s.themed {
                 s.apply_theme();
                 s.themed = true;
             }
-            let b = s.get_bounds(&self.st, &mut self.x_axes[0], &mut self.y_axes[0]);
+            if !s.is_visible {
+                continue;
+            }
+            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[0], &mut self.y_axes[0]);
             if b.is_empty {
                 continue;
             }
@@ -401,24 +465,26 @@ impl Chart {
         self.st.canvas.zones[ZONE_Y_CROSSHAIR].clip = Some((0.0, y, cw, h));
 
         // series: AddVisual (Invalidate) and mark drawn
-        let count = self.series.iter().filter(|s| s.kind == SeriesKind::Column).count();
-        let mut pos = 0;
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let (xa, ya) = (&self.x_axes[0], &self.y_axes[0]);
             let s = &mut self.series[i];
             match s.kind {
-                SeriesKind::Line => s.invalidate_line(&mut self.st, xa, ya, first),
-                SeriesKind::Column => {
-                    s.invalidate_column(&mut self.st, xa, ya, first, pos, count);
-                    pos += 1;
-                }
+                SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
+                SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
+                SeriesKind::Column => s.invalidate_column(&mut self.st, &ctx, i, xa, ya, first),
+                SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
             }
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
                 self.drawn_series.push(id);
             }
+        }
+
+        // the draw margin frame (AddVisual when visible)
+        if let Some(f) = self.draw_margin_frame.as_mut() {
+            f.invalidate(&mut self.st);
         }
 
         // CollectVisuals: series no longer in the chart

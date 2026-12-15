@@ -1,15 +1,17 @@
-//! The JSON spec (spec/SPEC.md), the subset this slice runs: a cartesian chart (or a layout of them) with "line"
-//! and "column" series, "axis" axes and a "label" title; the update operations append / insert / remove /
-//! replace / clear / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
-//! differently in silence.
+//! The JSON spec (spec/SPEC.md), the subset the port runs: a cartesian chart (or a layout of them) with line, step
+//! line, column, scatter and stacked (area, step area, column) series over numbers, ObservableValue,
+//! ObservablePoint, WeightedPoint or object models (with a mapping), "axis" axes, a "label" title, a draw margin
+//! frame and "defaults"; the update operations append / insert / remove / replace / clear / set / addSeries /
+//! removeSeries. Anything else is rejected with a message, so a spec never renders differently in silence.
 
 use crate::axis::Axis;
-use crate::chart::{Chart, Title};
+use crate::chart::{Chart, DrawMarginFrame, Title};
+use crate::expr::{Expr, Val};
 use crate::json::{self, Json};
-use crate::motion::{Color, Padding};
-use crate::series::{Entity, Item, Series, SeriesKind};
+use crate::motion::{Color, Easing, Padding};
+use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
 use crate::{Document, Engine};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 type R<T> = Result<T, String>;
@@ -170,72 +172,277 @@ fn axis_from(v: &Json) -> R<Axis> {
     Ok(a)
 }
 
-fn values_from(v: &Json, entities: bool) -> R<(Vec<Item>, bool)> {
+/// Data.ModelType: the model a series' values are (a "modelType", or inferred from the values).
+fn model_of(v: &Json) -> R<ModelKind> {
+    if let Some(m) = v.get("modelType") {
+        return match m.as_str() {
+            Some("number") => Ok(ModelKind::Number),
+            Some("observableValue") => Ok(ModelKind::ObservableValue),
+            Some("point") => Ok(ModelKind::ObservablePoint),
+            Some("weightedPoint") => Ok(ModelKind::WeightedPoint),
+            Some("object") => Ok(ModelKind::Object),
+            Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
+            None => Err("'modelType' must be a string".into()),
+        };
+    }
+    let items = match v.get("values").and_then(|x| x.as_arr()) {
+        Some(a) if !a.is_empty() => a,
+        _ => return Ok(ModelKind::Number),
+    };
+    if items.iter().all(|i| matches!(i, Json::Num(_) | Json::Null)) {
+        return Ok(ModelKind::Number);
+    }
+    let first = items.iter().find(|i| !i.is_null()).unwrap();
+    match first {
+        Json::Arr(a) => Ok(if a.len() == 3 { ModelKind::WeightedPoint } else { ModelKind::ObservablePoint }),
+        Json::Obj(o) => {
+            let keys: Vec<String> = o.iter().map(|(k, _)| k.to_lowercase()).collect();
+            let has = |k: &str| keys.iter().any(|x| x == k);
+            if has("weight") {
+                return Ok(ModelKind::WeightedPoint);
+            }
+            if has("datetime") || has("timespan") || (has("high") && has("date")) {
+                return Err("date and time models are step 2 (axes: date-time)".into());
+            }
+            if keys.len() == 2 && has("low") && has("high") {
+                return Err("RangeValue (range series) is not in the Rust port yet".into());
+            }
+            if has("x") || has("y") {
+                return Ok(ModelKind::ObservablePoint);
+            }
+            if keys.iter().all(|k| k == "value") {
+                return Ok(ModelKind::ObservableValue);
+            }
+            Ok(ModelKind::Object)
+        }
+        _ => Err("cannot infer the model type of the values".into()),
+    }
+}
+
+fn values_from(v: &Json, model: ModelKind) -> R<Vec<Item>> {
     let arr = v.as_arr().ok_or("'values' must be an array")?;
-    // objects with only "value" are ObservableValues (Data.ModelOf)
-    let entities = entities || arr.iter().any(|x| matches!(x, Json::Obj(_)));
     let mut out = Vec::with_capacity(arr.len());
     for x in arr {
-        out.push(item(x, entities)?);
+        out.push(item(x, model)?);
     }
-    Ok((out, entities))
+    Ok(out)
 }
 
-fn item(x: &Json, entities: bool) -> R<Item> {
-    let value = match x {
-        Json::Null => None,
-        Json::Num(n) => Some(*n),
-        Json::Obj(o) => {
-            if o.iter().any(|(k, _)| k != "value") {
-                return Err("only {\"value\"} objects are in the Rust slice".into());
-            }
-            match x.get("value") {
-                Some(Json::Num(n)) => Some(*n),
-                _ => None,
-            }
-        }
-        _ => return Err("a value must be a number, null or {\"value\"}".into()),
-    };
-    if entities {
-        if matches!(x, Json::Null) {
-            return Err("null ObservableValue items are not in the Rust slice".into());
-        }
-        Ok(Item::Entity(Rc::new(Entity { value: Cell::new(value), point: RefCell::new(None) })))
-    } else {
-        Ok(Item::Plain(value))
+fn opt_num(v: Option<&Json>, what: &str) -> R<Option<f64>> {
+    match v {
+        None | Some(Json::Null) => Ok(None),
+        Some(x) => Ok(Some(num(x, what)?)),
     }
 }
 
-fn series_from(v: &Json) -> R<Series> {
-    let kind = match v.get("type").and_then(|t| t.as_str()) {
-        Some("line") => SeriesKind::Line,
-        Some("column") => SeriesKind::Column,
-        Some(t) => return Err(format!("series type '{t}' is not in the Rust slice (line, column)")),
-        None => return Err("a series needs a \"type\"".into()),
-    };
-    let mut s = Series::new(kind);
-    let entities = match v.get("modelType").and_then(|t| t.as_str()) {
-        None => false,
-        Some("observableValue") => true,
-        Some(m) => return Err(format!("modelType '{m}' is not in the Rust slice")),
-    };
+/// A named field of an object item, case-insensitive (Spec.Convert sets properties by name).
+fn field<'a>(o: &'a [(String, Json)], name: &str) -> Option<&'a Json> {
+    o.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
+}
+
+/// Data.Item: a value of the series model.
+fn item(x: &Json, model: ModelKind) -> R<Item> {
+    let entity = |m: Model| Ok(Item::Entity(Rc::new(Entity { model: RefCell::new(m), point: RefCell::new(None) })));
+    match model {
+        ModelKind::Number => match x {
+            Json::Null => Ok(Item::Plain(None)),
+            Json::Num(n) => Ok(Item::Plain(Some(*n))),
+            Json::Obj(o) if o.iter().all(|(k, _)| k == "value") => Ok(Item::Plain(opt_num(x.get("value"), "value")?)),
+            _ => Err("a value must be a number or null".into()),
+        },
+        _ if x.is_null() => Ok(Item::Null),
+        ModelKind::ObservableValue => match x {
+            Json::Num(n) => entity(Model::Value(Some(*n))),
+            Json::Obj(o) => {
+                if let Some((k, _)) = o.iter().find(|(k, _)| !k.eq_ignore_ascii_case("value")) {
+                    return Err(format!("ObservableValue property '{k}' is not in the Rust port yet"));
+                }
+                entity(Model::Value(opt_num(field(o, "value"), "value")?))
+            }
+            _ => Err("an ObservableValue must be a number or {\"value\"}".into()),
+        },
+        ModelKind::ObservablePoint | ModelKind::WeightedPoint => {
+            let weighted = model == ModelKind::WeightedPoint;
+            let (px, py, pw) = match x {
+                Json::Arr(a) => {
+                    let n = if weighted { 3 } else { 2 };
+                    if a.len() != n {
+                        return Err(format!("a point array needs {n} numbers"));
+                    }
+                    (
+                        opt_num(a.first(), "x")?,
+                        opt_num(a.get(1), "y")?,
+                        if weighted { opt_num(a.get(2), "weight")? } else { None },
+                    )
+                }
+                Json::Obj(o) => {
+                    let allowed: &[&str] = if weighted { &["x", "y", "weight"] } else { &["x", "y"] };
+                    if let Some((k, _)) = o.iter().find(|(k, _)| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))) {
+                        return Err(format!("point property '{k}' is not in the Rust port yet"));
+                    }
+                    (opt_num(field(o, "x"), "x")?, opt_num(field(o, "y"), "y")?, opt_num(field(o, "weight"), "weight")?)
+                }
+                _ => return Err("a point must be an array or an object".into()),
+            };
+            if weighted {
+                entity(Model::Weighted(px, py, pw))
+            } else {
+                entity(Model::Point(px, py))
+            }
+        }
+        ModelKind::Object => match x {
+            Json::Obj(o) => entity(Model::Object(o.clone())),
+            _ => Err("an object model item must be an object".into()),
+        },
+    }
+}
+
+/// Mappings.Build: {"x", "y", "weight"} expressions (the financial and the 'primary' forms are not ported).
+fn mapping_from(v: &Json) -> R<Mapping> {
+    let mut m = Mapping { x: None, y: None, weight: None };
     for (k, x) in obj(v)? {
-        let line_only = |s: &Series| -> R<()> {
-            if s.kind != SeriesKind::Line {
-                Err(format!("'{k}' is a line series property"))
-            } else {
+        let e = Expr::parse(x.as_str().ok_or("a mapping entry must be an expression")?)?;
+        match k.as_str() {
+            "x" => m.x = Some(e),
+            "y" => m.y = Some(e),
+            "weight" => m.weight = Some(e),
+            _ => return Err(format!("mapping '{k}' is not in the Rust port yet")),
+        }
+    }
+    Ok(m)
+}
+
+/// An easing by name (oracle Animations.Easing): the ones the port has.
+fn easing_from(v: &Json) -> R<Easing> {
+    let text = v.as_str().ok_or("an easing must be a name")?.trim();
+    let (name, args) = match text.find('(') {
+        Some(i) => (
+            text[..i].trim(),
+            text[i + 1..text.rfind(')').ok_or("an easing builder needs ')'")?]
+                .split(',')
+                .map(|a| a.trim().parse::<f32>().map_err(|_| format!("'{a}' is not a number")))
+                .collect::<R<Vec<f32>>>()?,
+        ),
+        None => (text, Vec::new()),
+    };
+    match (name, args.as_slice()) {
+        ("exponentialOut", []) => Ok(Easing::ExponentialOut),
+        ("quadraticOut", []) => Ok(Easing::QuadraticOut),
+        ("customElasticOut", [a, p]) => Ok(Easing::elastic_out(*a, *p)),
+        _ => Err(format!("easing '{text}' is not in the Rust port yet")),
+    }
+}
+
+/// "pointAnimation": {"duration", "easing", "delay"}.
+fn point_animation_from(v: &Json) -> R<PointAnimation> {
+    let mut pa = PointAnimation { duration: 800, easing: Easing::ExponentialOut, delay: None };
+    let mut has_easing = false;
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "duration" => {
+                let d = num(x, k)?;
+                pa.duration = d as i64;
+            }
+            "easing" => {
+                pa.easing = easing_from(x)?;
+                has_easing = true;
+            }
+            "delay" => {
+                let text = match x {
+                    Json::Num(n) => format!("{n}"),
+                    Json::Str(s) => s.clone(),
+                    _ => return Err("'delay' must be a number or an expression".into()),
+                };
+                let e = Expr::parse(&text)?;
+                // the names a point gives (Templates.Names) that are numbers, and count
+                let check = |h: &str, m: Option<&str>| -> R<Val> {
+                    match (h, m) {
+                        ("index" | "value" | "secondary" | "tertiary" | "count", None) => Ok(Val::Num(1.0)),
+                        _ => Err(format!("the name '{h}' in a point animation delay is step 3 (expressions)")),
+                    }
+                };
+                e.eval(&check)?;
+                pa.delay = Some(e);
+            }
+            _ => return Err(format!("pointAnimation property '{k}' is not in the Rust port yet")),
+        }
+    }
+    if !has_easing {
+        return Err("the default point animation easing (EasingFunctions.EaseOut) is not in the Rust port yet".into());
+    }
+    Ok(pa)
+}
+
+/// The series keys that are not properties (Registry: values, mapping, the series keys).
+const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
+
+/// The "defaults" entries the port applies: every series ("series") and the series types it has.
+const DEFAULT_KEYS: [&str; 8] =
+    ["series", "line", "stepLine", "column", "scatter", "stackedArea", "stackedStepArea", "stackedColumn"];
+
+/// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
+fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
+    let type_name = v.get("type").and_then(|t| t.as_str()).ok_or("a series needs a \"type\"")?;
+    let mut s = Series::of_type(type_name).ok_or_else(|| {
+        format!(
+            "series type '{type_name}' is not in the Rust port yet (line, stepLine, column, scatter, stackedArea, \
+             stackedStepArea, stackedColumn)"
+        )
+    })?;
+    s.model = model_of(v)?;
+    for key in ["series", type_name] {
+        if let Some((_, d)) = defaults.iter().find(|(k, _)| k == key) {
+            if let Some((k, _)) = obj(d)?.iter().find(|(k, _)| SERIES_KEYS.contains(&k.as_str())) {
+                return Err(format!("'{k}' in \"defaults\" is not in the Rust port yet"));
+            }
+            series_props(&mut s, d)?;
+        }
+    }
+    series_props(&mut s, v)?;
+    if let Some(m) = v.get("mapping") {
+        s.mapping = Some(mapping_from(m)?);
+    } else if s.model == ModelKind::Object {
+        s.mapping = Some(Mapping::default_object());
+    }
+    if let Some(vals) = v.get("values") {
+        s.values = values_from(vals, s.model)?;
+    }
+    check_mapping(&s)?;
+    if let Some(pa) = v.get("pointAnimation") {
+        s.point_animation = Some(point_animation_from(pa)?);
+    }
+    Ok(s)
+}
+
+/// The mapping of an object series reads numbers only in this port (text fields are step 3).
+fn check_mapping(s: &Series) -> R<()> {
+    let Some(m) = &s.mapping else { return Ok(()) };
+    if s.model != ModelKind::Object {
+        return Err("a mapping on a non-object model is not in the Rust port yet".into());
+    }
+    for (i, it) in s.values.iter().enumerate() {
+        if let Item::Entity(e) = it {
+            if let Model::Object(fields) = &*e.model.borrow() {
+                m.map(fields, i as i32)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn series_props(s: &mut Series, v: &Json) -> R<()> {
+    let kind = s.kind;
+    for (k, x) in obj(v)? {
+        let only = |ok: bool| -> R<()> {
+            if ok {
                 Ok(())
+            } else {
+                Err(format!("'{k}' is not a property of a {} series", s.type_name))
             }
         };
-        let col_only = |s: &Series| -> R<()> {
-            if s.kind != SeriesKind::Column {
-                Err(format!("'{k}' is a column series property"))
-            } else {
-                Ok(())
-            }
-        };
+        let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine);
         let key: &'static str = match k.as_str() {
-            "type" | "$comment" | "modelType" => continue,
+            "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" => continue,
             "id" => {
                 s.spec_id = x.as_str().map(String::from);
                 continue;
@@ -244,12 +451,8 @@ fn series_from(v: &Json) -> R<Series> {
                 s.name = x.as_str().map(String::from);
                 continue;
             }
-            "values" => {
-                let (vals, e) = values_from(x, entities)?;
-                s.values = vals;
-                s.entity_model = e;
-                continue;
-            }
+            // hover only (step 4): no effect on what is drawn
+            "isHoverable" | "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => continue,
             "fill" => {
                 s.fill = paint(x, crate::drawing::STYLE_FILL, k)?;
                 "fill"
@@ -258,67 +461,113 @@ fn series_from(v: &Json) -> R<Series> {
                 s.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?;
                 "stroke"
             }
+            "isVisible" => {
+                s.is_visible = boolean(x, k)?;
+                "isVisible"
+            }
             "geometryFill" => {
-                line_only(&s)?;
+                only(lines)?;
                 s.geometry_fill = paint(x, crate::drawing::STYLE_FILL, k)?;
                 "geometryFill"
             }
             "geometryStroke" => {
-                line_only(&s)?;
+                only(lines)?;
                 s.geometry_stroke = paint(x, crate::drawing::STYLE_STROKE, k)?;
                 "geometryStroke"
             }
             "geometrySize" => {
-                line_only(&s)?;
-                s.geometry_size = num(x, k)? as f32;
+                only(lines || kind == SeriesKind::Scatter)?;
+                if kind == SeriesKind::Scatter {
+                    s.scatter_geometry_size = num(x, k)?;
+                } else {
+                    s.geometry_size = num(x, k)? as f32;
+                }
                 "geometrySize"
             }
+            "minGeometrySize" => {
+                only(kind == SeriesKind::Scatter)?;
+                s.min_geometry_size = num(x, k)?;
+                "minGeometrySize"
+            }
             "lineSmoothness" => {
-                line_only(&s)?;
+                only(kind == SeriesKind::Line)?;
                 s.line_smoothness = num(x, k)?.clamp(0.0, 1.0) as f32;
                 "lineSmoothness"
             }
+            "dataPadding" => {
+                let a = x.as_arr().filter(|a| a.len() == 2).ok_or("'dataPadding' must be [x, y]")?;
+                s.data_padding = (num(&a[0], k)? as f32, num(&a[1], k)? as f32);
+                "dataPadding"
+            }
             "geometry" => {
-                line_only(&s)?;
+                only(kind == SeriesKind::Line)?;
                 match x.as_str() {
                     Some("star") => s.star = true,
                     Some("circle") => s.star = false,
-                    _ => return Err("'geometry': circle or star in the Rust slice".into()),
+                    _ => return Err("'geometry': circle or star in the Rust port".into()),
                 }
                 "geometry"
             }
             "rx" => {
-                col_only(&s)?;
+                only(kind == SeriesKind::Column)?;
                 s.rx = num(x, k)?;
                 "rx"
             }
             "ry" => {
-                col_only(&s)?;
+                only(kind == SeriesKind::Column)?;
                 s.ry = num(x, k)?;
                 "ry"
             }
             "padding" => {
-                col_only(&s)?;
+                only(kind == SeriesKind::Column)?;
                 s.padding = num(x, k)?;
                 "padding"
             }
             "maxBarWidth" => {
-                col_only(&s)?;
+                only(kind == SeriesKind::Column)?;
                 s.max_bar_width = num(x, k)?;
                 "maxBarWidth"
+            }
+            "ignoresBarPosition" => {
+                only(kind == SeriesKind::Column)?;
+                s.ignores_bar_position = boolean(x, k)?;
+                "ignoresBarPosition"
+            }
+            "stackGroup" => {
+                match kind {
+                    SeriesKind::Column if s.stacked => s.stack_group = num(x, k)? as i32,
+                    SeriesKind::Scatter => {
+                        s.scatter_stack_group = if x.is_null() { None } else { Some(num(x, k)? as i32) }
+                    }
+                    _ => only(false)?,
+                }
+                "stackGroup"
             }
             "zIndex" => {
                 s.zindex = num(x, k)?;
                 "zIndex"
             }
-            _ => return Err(format!("series property '{k}' is not in the Rust slice")),
+            _ => return Err(format!("series property '{k}' is not in the Rust port yet")),
         };
-        s.user_set.push(key);
+        if !s.user_set.contains(&key) {
+            s.user_set.push(key);
+        }
     }
-    if entities {
-        s.entity_model = true;
+    Ok(())
+}
+
+/// "drawMarginFrame": {"type": "drawMarginFrame", "fill", "stroke"}.
+fn frame_from(v: &Json) -> R<DrawMarginFrame> {
+    let mut f = DrawMarginFrame::default();
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "type" | "$comment" => {}
+            "fill" => f.fill = paint(x, crate::drawing::STYLE_FILL, k)?,
+            "stroke" => f.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?,
+            _ => return Err(format!("drawMarginFrame property '{k}' is not in the Rust port yet")),
+        }
     }
-    Ok(s)
+    Ok(f)
 }
 
 fn title_from(v: &Json) -> R<Title> {
@@ -354,13 +603,27 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
     }
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations);
+    if let Some(d) = v.get("defaults") {
+        c.defaults = obj(d)?.clone();
+        if let Some((k, _)) = c.defaults.iter().find(|(k, _)| !DEFAULT_KEYS.contains(&k.as_str())) {
+            return Err(format!("\"defaults\" for '{k}' are not in the Rust port yet"));
+        }
+    }
     for (k, x) in obj(v)? {
         match k.as_str() {
-            "chart" | "$comment" | "test" | "id" | "row" | "column" | "rowSpan" | "columnSpan" => {}
+            "chart" | "$comment" | "test" | "id" | "row" | "column" | "rowSpan" | "columnSpan" | "defaults" => {}
             "title" => c.title = Some(title_from(x)?),
+            "drawMarginFrame" => {
+                if !x.is_null() {
+                    if x.get("type").and_then(|t| t.as_str()) != Some("drawMarginFrame") {
+                        return Err("the draw margin frame must be a \"drawMarginFrame\"".into());
+                    }
+                    c.draw_margin_frame = Some(frame_from(x)?);
+                }
+            }
             "series" => {
                 for s in x.as_arr().ok_or("'series' must be an array")? {
-                    c.series.push(series_from(s)?);
+                    c.series.push(series_from(s, &c.defaults)?);
                 }
             }
             "xAxes" => {
@@ -469,11 +732,11 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
     match (name, si) {
         ("append" | "insert" | "remove" | "replace" | "clear", Some(si)) => {
             let s = &mut chart.series[si];
-            let entities = s.entity_model;
+            let model = s.model;
             match name {
                 "append" => {
                     for v in op.get("values").and_then(|x| x.as_arr()).ok_or("'values' must be an array")? {
-                        s.values.push(item(v, entities)?);
+                        s.values.push(item(v, model)?);
                     }
                 }
                 "insert" => {
@@ -482,7 +745,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                         if i > s.values.len() {
                             return Err("index out of range".into());
                         }
-                        s.values.insert(i, item(v, entities)?);
+                        s.values.insert(i, item(v, model)?);
                         i += 1;
                     }
                 }
@@ -501,7 +764,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                     if i >= s.values.len() {
                         return Err("index out of range".into());
                     }
-                    s.values[i] = item(op.get("value").ok_or("'value' is required")?, entities)?;
+                    s.values[i] = item(op.get("value").ok_or("'value' is required")?, model)?;
                 }
                 _ => s.values.clear(),
             }
@@ -512,8 +775,10 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
             let v = op.get("value").ok_or("'value' is required")?;
             let s = &mut chart.series[si];
-            let kind = if s.kind == SeriesKind::Line { "line" } else { "column" };
-            let tmp = series_from(&Json::Obj(vec![("type".into(), Json::Str(kind.into())), (path.into(), v.clone())]))?;
+            let mut tmp = Series::of_type(&s.type_name).unwrap();
+            if path != "values" {
+                series_props(&mut tmp, &Json::Obj(vec![(path.into(), v.clone())]))?;
+            }
             let replace = |slot: &mut Option<Rc<crate::drawing::Paint>>,
                            new: Option<Rc<crate::drawing::Paint>>,
                            deleting: &mut Vec<Rc<crate::drawing::Paint>>| {
@@ -523,9 +788,16 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 *slot = new;
             };
             match path {
-                "values" => s.values = values_from(v, s.entity_model)?.0,
+                "values" => {
+                    s.values = values_from(v, s.model)?;
+                    check_mapping(s)?;
+                }
                 "lineSmoothness" => s.line_smoothness = tmp.line_smoothness,
-                "geometrySize" => s.geometry_size = tmp.geometry_size,
+                "geometrySize" => {
+                    s.geometry_size = tmp.geometry_size;
+                    s.scatter_geometry_size = tmp.scatter_geometry_size;
+                }
+                "isVisible" => s.is_visible = tmp.is_visible,
                 "rx" => s.rx = tmp.rx,
                 "ry" => s.ry = tmp.ry,
                 "padding" => s.padding = tmp.padding,
@@ -538,8 +810,8 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 "geometryStroke" => replace(&mut s.geometry_stroke, tmp.geometry_stroke, &mut s.deleting),
                 _ => return Err(format!("'set {path}' is not in the Rust slice")),
             }
-            if !s.user_set.contains(&path) {
-                if let Some(k) = tmp.user_set.first() {
+            if let Some(k) = tmp.user_set.last() {
+                if !s.user_set.contains(k) {
                     s.user_set.push(k);
                 }
             }
@@ -547,7 +819,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             Ok(())
         }
         ("addSeries", None) => {
-            let s = series_from(op.get("value").ok_or("'value' is required")?)?;
+            let s = series_from(op.get("value").ok_or("'value' is required")?, &chart.defaults)?;
             match op.get("index") {
                 Some(x) => {
                     let i = num(x, "index")? as usize;
