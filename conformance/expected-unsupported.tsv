@@ -86,15 +86,6 @@ samples/Pies.AngularGauge	anim
 samples/Pies.Icons	settled
 samples/Pies.Icons	hover
 samples/Pies.Icons	anim
-samples/Polar.Basic	settled
-samples/Polar.Basic	hover
-samples/Polar.Basic	anim
-samples/Polar.Coordinates	settled
-samples/Polar.Coordinates	hover
-samples/Polar.Coordinates	anim
-samples/Polar.RadialArea	settled
-samples/Polar.RadialArea	hover
-samples/Polar.RadialArea	anim
 samples/Sankeys.Basic	settled
 samples/Sankeys.Basic	hover
 samples/Sankeys.Basic	anim
@@ -113,6 +104,3 @@ samples/Test.Dispose	anim
 samples/Treemaps.Basic	settled
 samples/Treemaps.Basic	hover
 samples/Treemaps.Basic	anim
-samples/VisualTest.ReattachVisual	settled
-samples/VisualTest.ReattachVisual	hover
-samples/VisualTest.ReattachVisual	anim

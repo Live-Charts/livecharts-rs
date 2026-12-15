@@ -70,7 +70,7 @@ impl Tooltip {
     fn initialize(&mut self, sc: &mut Scene, background: PaintId) {
         let shape = sc.geoms[self.container].shape();
         sc.set_fill(shape, Some(background));
-        let popup = &mut sc.geoms[shape].popup;
+        let popup = sc.geoms[shape].popup_mut();
         popup.wedge = self.wedge as f64;
         popup.wedge_thickness = 3.0;
         sc.set_fill(shape, Some(background));
@@ -168,7 +168,7 @@ impl Tooltip {
     /// AlignWedge: the shape's placement and the layout's padding on the wedge's side.
     fn align_wedge(&self, sc: &mut Scene, placement: Placement, layout: GeomId) {
         let shape = sc.geoms[self.container].shape();
-        sc.geoms[shape].popup.placement = placement;
+        sc.geoms[shape].popup_mut().placement = placement;
         let w = self.wedge as f32;
         sc.geoms[layout].set_padding(match placement {
             Placement::Top => Padding { l: PX, t: PY, r: PX, b: PY + w },

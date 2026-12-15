@@ -495,12 +495,20 @@ fn ownership_and_leaks(md: &mut String, i: &Inputs) {
         show(base, &|c| bytes(c.3 as f64)),
         show(head, &|c| bytes(c.3 as f64))
     );
+    // the long-lived charts are the leak test's `stream/` cases
+    let streams = i
+        .leak_head
+        .as_ref()
+        .and_then(|v| v["specs"].as_object())
+        .map(|specs| specs.keys().filter(|k| k.starts_with("stream/")).count())
+        .unwrap_or(0);
     let _ = writeln!(
         md,
         "\nThe counts are identifier uses in the engine's sources (crates/livecharts-core, crates/livecharts-wasm), \
          outside comments, strings and tests. The leak test (`conformance leak`) loads, updates and removes each \
-         benchmarked spec repeatedly on one engine, and keeps three charts alive while their data, series and pointer \
-         change; a case passes when the live heap returns to its baseline, byte for byte, after every cycle.\n"
+         passing spec repeatedly on one engine, and keeps {streams} long-lived charts alive while their data, series \
+         and pointer change; a case passes when the live heap returns to its baseline, byte for byte, after every \
+         cycle.\n"
     );
 }
 

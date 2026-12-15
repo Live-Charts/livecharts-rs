@@ -87,8 +87,15 @@ pub const PIE_STREAM: &str = r#"{"id": "chart", "chart": "pie", "series": [
     {"type": "gauge", "id": "g2", "gaugeValue": 70},
     {"type": "gaugeBackground"}]}"#;
 
+/// The polar stream's chart: no axes (a polar chart makes new default axes on every measure, the old ones leave),
+/// a line of values and a line of polar points with data labels.
+pub const POLAR_STREAM: &str = r#"{"id": "chart", "chart": "polar", "series": [
+    {"type": "polarLine", "id": "p", "values": [3, 5, 2, 6, 4, 7, 5, 8, 6, 9]},
+    {"type": "polarLine", "id": "q", "modelType": "polarPoint", "showDataLabels": true, "values": [
+        {"angle": 0, "radius": 4}, {"angle": 1, "radius": 6}, {"angle": 2, "radius": 3}, {"angle": 3, "radius": 5}]}]}"#;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 6] = [
+pub const STREAMS: [(&str, &str); 7] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -98,6 +105,11 @@ pub const STREAMS: [(&str, &str); 6] = [
     ),
     ("stream/pie", "a pie slice added, its value updated in place, the pointer over the slices, then removed"),
     ("stream/gauge", "the gauge values set in place, a ring added and removed (the rings re-slot)"),
+    (
+        "stream/polar",
+        "a polar line's value appended and the oldest removed, a polar line added and removed, the pointer over the \
+         points; the default axes are new on every measure",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -109,7 +121,12 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
         let mut clock = 0.0;
         api::set_clock(clock).expect("the engine is idle");
         let pie = name == "stream/pie" || name == "stream/gauge";
-        let doc = api::load(if pie { PIE_STREAM } else { STREAM }, true)?;
+        let spec = match name {
+            _ if pie => PIE_STREAM,
+            "stream/polar" => POLAR_STREAM,
+            _ => STREAM,
+        };
+        let doc = api::load(spec, true)?;
         let h = api::charts(doc)?[0];
         api::resize(h, drive::WIDTH, drive::HEIGHT)?;
         api::measure(h)?;
@@ -209,6 +226,32 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     } else if v == (PERIOD - 1) as f64 {
                         api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "g3"}"#)?;
                     }
+                    settle(&mut clock)?;
+                }
+                "stream/polar" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "append", "target": "p", "values": [{v}]}}, {{"op": "remove", "target": "p", "index": 0}},
+                               {{"op": "append", "target": "q", "values": [{{"angle": {}, "radius": {v}}}]}},
+                               {{"op": "remove", "target": "q", "index": 0}}]"#,
+                            (i + 4) % PERIOD
+                        ),
+                    )?;
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            &format!(
+                                r#"{{"op": "addSeries", "target": "chart", "value": {{"type": "polarLine", "id": "extra",
+                                    "values": [1, {v}, 3, 2]}}}}"#
+                            ),
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "extra"}"#)?;
+                    }
+                    // around the center, over the points and between them
+                    let a = v as f32 * 0.7;
+                    api::pointer(h, 0, 450.0 + a.cos() * 120.0, 300.0 + a.sin() * 120.0, 0.0)?;
                     settle(&mut clock)?;
                 }
                 _ => {

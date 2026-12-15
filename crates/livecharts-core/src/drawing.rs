@@ -2,7 +2,7 @@
 //! (Paint + SkiaPaint + SolidColorPaint + DrawnTask), the motion canvas and its frame (CoreMotionCanvas.DrawFrame,
 //! CanvasZone) and the drawing context (SkiaSharpDrawingContext), recording into buffer v2.
 
-use crate::motion::{Anim, Color, Motion, Padding, Pt, Transitions};
+use crate::motion::{Anim, Background, Color, Motion, Padding, Pt, Transitions};
 use crate::netset::NetMap;
 use crate::recorder::{verb, PaintState, Recorder};
 use crate::scene::{GeomId, Keys, Marker, PaintId, Scene, SegmentId};
@@ -55,7 +55,7 @@ pub enum DProp {
     CornerRadius = 6,
 }
 
-/// A DoughnutGeometry's own state: boxed in its geometry, so the other kinds do not grow.
+/// A DoughnutGeometry's own state (in its geometry's [`KindState`]).
 pub struct DoughnutState {
     pub m: [Motion<f32>; 7],
     pub inverted_corner_radius: bool,
@@ -169,6 +169,8 @@ pub struct LabelState {
     pub lines_alignment: Align,
     pub paint: Option<PaintId>,
     pub max_width: f32,
+    /// BaseLabelGeometry.Background (LvcColor.Empty until set: then a rectangle is drawn under the text).
+    pub background: Motion<Background>,
     /// The laid-out text, shared with the callers that measure and draw it: `Rc` because it is immutable once
     /// built and holds no scene ids (a cache, not a part of the scene graph).
     blobs: Option<Rc<BlobArray>>,
@@ -208,7 +210,8 @@ pub struct Geom {
     drop_shadow: Option<Box<Motion<Option<Shadow>>>>,
     /// The transition (index) of the drop shadow, kept until the shadow is created.
     drop_shadow_anim: u8,
-    pub label: Option<Box<LabelState>>,
+    /// The state only the geometry's kind has.
+    pub state: KindState,
     pub commands: Vec<SegmentId>,
     /// IBandVectorGeometry.LowCommands.
     pub low_commands: Vec<SegmentId>,
@@ -219,16 +222,31 @@ pub struct Geom {
     /// DrawnGeometry.Fill / Stroke: the element's own paints (a label's Fill is its Paint, in `label`).
     pub fill: Option<PaintId>,
     pub stroke: Option<PaintId>,
-    /// The layouts' state (Stack, Table, Container kinds).
-    pub layout: Option<Box<LayoutState>>,
-    /// PopUpGeometry's settings (PopUp kind).
-    pub popup: PopUpState,
     /// BaseLineGeometry.IsRelativeToLocation: X1 and Y1 are relative to X and Y.
     pub relative: bool,
     /// Animatable._statesTracker: the visual states active on the element.
     pub states: Option<Box<crate::states::StatesTracker>>,
-    /// The Doughnut kind's own properties.
-    pub doughnut: Option<Box<DoughnutState>>,
+}
+
+/// The state only one kind of geometry has, boxed, so a geometry carries one pointer (and a tag) for all of them.
+pub enum KindState {
+    None,
+    /// LabelGeometry's text, paint and blob cache.
+    Label(Box<LabelState>),
+    /// The layouts' state (Stack, Table, Container kinds), set when the layout is created.
+    Layout(Box<LayoutState>),
+    /// PopUpGeometry's settings.
+    PopUp(Box<PopUpState>),
+    /// DoughnutGeometry's motion properties.
+    Doughnut(Box<DoughnutState>),
+}
+
+/// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
+fn doughnut_of(state: &mut KindState) -> &mut DoughnutState {
+    match state {
+        KindState::Doughnut(d) => d,
+        _ => panic!("a doughnut geometry"),
+    }
 }
 
 impl Geom {
@@ -261,38 +279,38 @@ impl Geom {
             padding: Motion::new(Padding::all(0.0)),
             drop_shadow: None,
             drop_shadow_anim: 0,
-            label: if label {
-                Some(Box::new(LabelState {
-                    text: String::new(),
-                    h_align: Align::Middle,
-                    v_align: Align::Middle,
-                    lines_alignment: Align::Start,
-                    paint: None,
-                    max_width: f32::MAX,
-                    blobs: None,
-                    key: None,
-                    prev_paint: None,
-                }))
-            } else {
-                None
-            },
             commands: Vec::new(),
             low_commands: Vec::new(),
             closing: Closing::NotClosed,
             parent: None,
             fill: None,
             stroke: None,
-            layout: None,
-            popup: PopUpState { wedge: 15.0, wedge_thickness: 2.0, border_radius: 10.0, placement: Placement::Bottom },
             relative: false,
             states: None,
-            doughnut: if kind == Kind::Doughnut {
-                Some(Box::new(DoughnutState {
+            state: match kind {
+                Kind::Label => KindState::Label(Box::new(LabelState {
+                    text: String::new(),
+                    h_align: Align::Middle,
+                    v_align: Align::Middle,
+                    lines_alignment: Align::Start,
+                    paint: None,
+                    max_width: f32::MAX,
+                    background: Motion::new(Background::EMPTY),
+                    blobs: None,
+                    key: None,
+                    prev_paint: None,
+                })),
+                Kind::PopUp => KindState::PopUp(Box::new(PopUpState {
+                    wedge: 15.0,
+                    wedge_thickness: 2.0,
+                    border_radius: 10.0,
+                    placement: Placement::Bottom,
+                })),
+                Kind::Doughnut => KindState::Doughnut(Box::new(DoughnutState {
                     m: std::array::from_fn(|_| Motion::new(0.0)),
                     inverted_corner_radius: false,
-                }))
-            } else {
-                None
+                })),
+                _ => KindState::None,
             },
         }
     }
@@ -301,13 +319,13 @@ impl Geom {
     pub fn trace(&self, m: &mut Marker) {
         m.paint_opt(self.fill);
         m.paint_opt(self.stroke);
-        if let Some(l) = &self.label {
+        if let KindState::Label(l) = &self.state {
             m.paint_opt(l.paint);
         }
         for &s in self.commands.iter().chain(self.low_commands.iter()) {
             m.segment(s);
         }
-        match self.layout.as_deref() {
+        match self.layout() {
             Some(LayoutState::Stack(s)) => s.children.iter().for_each(|&c| m.geom(c)),
             Some(LayoutState::Table(t)) => t.rows.iter().flat_map(|(_, r)| r.iter()).for_each(|c| m.geom(c.drawable)),
             Some(LayoutState::Container(c)) => {
@@ -327,14 +345,14 @@ impl Geom {
 
     /// The stack layout's state (panics for other kinds).
     pub fn stack_mut(&mut self) -> &mut StackState {
-        match self.layout.as_deref_mut() {
+        match self.layout_mut() {
             Some(LayoutState::Stack(s)) => s,
             _ => panic!("not a stack layout"),
         }
     }
 
     pub fn table_mut(&mut self) -> &mut TableState {
-        match self.layout.as_deref_mut() {
+        match self.layout_mut() {
             Some(LayoutState::Table(s)) => s,
             _ => panic!("not a table layout"),
         }
@@ -342,14 +360,14 @@ impl Geom {
 
     /// The container's shape.
     pub fn shape(&self) -> GeomId {
-        match self.layout.as_deref() {
+        match self.layout() {
             Some(LayoutState::Container(c)) => c.shape,
             _ => panic!("not a container"),
         }
     }
 
     pub fn set_content(&mut self, content: Option<GeomId>) {
-        match self.layout.as_deref_mut() {
+        match self.layout_mut() {
             Some(LayoutState::Container(c)) => c.content = content,
             _ => panic!("not a container"),
         }
@@ -475,8 +493,10 @@ impl Geom {
         if let Some(m) = self.drop_shadow.as_mut() {
             m.set_anim(a);
         }
-        if let Some(d) = self.doughnut.as_deref_mut() {
-            d.m.iter_mut().for_each(|m| m.set_anim(a));
+        match &mut self.state {
+            KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.set_anim(a)),
+            KindState::Label(l) => l.background.set_anim(a),
+            _ => {}
         }
     }
 
@@ -503,10 +523,14 @@ impl Geom {
         if let Some(m) = &self.drop_shadow {
             used |= 1 << m.anim();
         }
-        if let Some(d) = self.doughnut.as_deref() {
-            for m in d.m.iter() {
-                used |= 1 << m.anim();
+        match &self.state {
+            KindState::Doughnut(d) => {
+                for m in d.m.iter() {
+                    used |= 1 << m.anim();
+                }
             }
+            KindState::Label(l) => used |= 1 << l.background.anim(),
+            _ => {}
         }
         used
     }
@@ -530,36 +554,38 @@ impl Geom {
         if let Some(m) = self.drop_shadow.as_mut() {
             m.finish();
         }
-        if let Some(d) = self.doughnut.as_deref_mut() {
-            d.m.iter_mut().for_each(|m| m.finish());
+        match &mut self.state {
+            KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.finish()),
+            KindState::Label(l) => l.background.finish(),
+            _ => {}
         }
     }
 
     /// A doughnut property's value (Doughnut kind only).
     pub fn dget(&mut self, p: DProp) -> f32 {
-        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        let d = doughnut_of(&mut self.state);
         d.m[p as usize].get(self.now, &self.transitions, &mut self.valid)
     }
 
     /// Sets a doughnut property (Doughnut kind only).
     pub fn dset(&mut self, p: DProp, v: f32) {
-        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        let d = doughnut_of(&mut self.state);
         d.m[p as usize].set(v, self.now, &self.transitions, &mut self.valid)
     }
 
     /// A doughnut property's motion target (ToValue).
     pub fn dtarget(&self, p: DProp) -> f32 {
-        self.doughnut.as_deref().expect("a doughnut geometry").m[p as usize].to_value()
+        self.doughnut().expect("a doughnut geometry").m[p as usize].to_value()
     }
 
     /// Animate(animation, StartAngle, SweepAngle): a gauge's slices.
     pub fn animate_angles(&mut self, a: Anim) {
-        let d = self.doughnut.as_deref_mut().expect("a doughnut geometry");
+        let d = doughnut_of(&mut self.state);
         for i in [DProp::StartAngle as usize, DProp::SweepAngle as usize] {
             d.m[i].set_anim(0);
         }
         let a = self.transition(a);
-        let d = self.doughnut.as_deref_mut().unwrap();
+        let d = doughnut_of(&mut self.state);
         for i in [DProp::StartAngle as usize, DProp::SweepAngle as usize] {
             d.m[i].set_anim(a);
             d.m[i].finish();
@@ -640,11 +666,76 @@ impl Geom {
     // ---- labels
 
     pub fn label_mut(&mut self) -> &mut LabelState {
-        self.label.as_deref_mut().unwrap()
+        match &mut self.state {
+            KindState::Label(l) => l,
+            _ => panic!("a label geometry"),
+        }
+    }
+
+    /// A label's Background (Label kind only).
+    pub fn background(&mut self) -> Background {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        l.background.get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a label's Background (Label kind only).
+    pub fn set_background(&mut self, c: Color) {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        l.background.set(Background { color: c, empty: false }, self.now, &self.transitions, &mut self.valid)
     }
 
     pub fn label_ref(&self) -> &LabelState {
-        self.label.as_deref().unwrap()
+        match &self.state {
+            KindState::Label(l) => l,
+            _ => panic!("a label geometry"),
+        }
+    }
+
+    // ---- the other kinds' own state
+
+    /// A layout's state (None before the layout is created, and for the other kinds).
+    pub fn layout(&self) -> Option<&LayoutState> {
+        match &self.state {
+            KindState::Layout(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    pub fn layout_mut(&mut self) -> Option<&mut LayoutState> {
+        match &mut self.state {
+            KindState::Layout(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// A PopUpGeometry's settings (panics for the other kinds).
+    pub fn popup(&self) -> &PopUpState {
+        match &self.state {
+            KindState::PopUp(p) => p,
+            _ => panic!("a pop-up geometry"),
+        }
+    }
+
+    pub fn popup_mut(&mut self) -> &mut PopUpState {
+        match &mut self.state {
+            KindState::PopUp(p) => p,
+            _ => panic!("a pop-up geometry"),
+        }
+    }
+
+    /// A doughnut's state (None for the other kinds).
+    pub fn doughnut(&self) -> Option<&DoughnutState> {
+        match &self.state {
+            KindState::Doughnut(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub fn doughnut_mut(&mut self) -> Option<&mut DoughnutState> {
+        match &mut self.state {
+            KindState::Doughnut(d) => Some(d),
+            _ => None,
+        }
     }
 }
 
@@ -657,7 +748,7 @@ impl Scene {
     /// A layout element: a StackLayout (vertical/horizontal, middle aligned, no max size).
     pub fn stack(&mut self, orientation: Orientation) -> GeomId {
         let g = self.geom(Kind::Stack);
-        self.geoms[g].layout = Some(Box::new(LayoutState::Stack(StackState {
+        self.geoms[g].state = KindState::Layout(Box::new(LayoutState::Stack(StackState {
             children: Vec::new(),
             orientation,
             v_align: Align::Middle,
@@ -671,7 +762,7 @@ impl Scene {
     /// A TableLayout (middle aligned).
     pub fn table(&mut self) -> GeomId {
         let g = self.geom(Kind::Table);
-        self.geoms[g].layout = Some(Box::new(LayoutState::Table(TableState {
+        self.geoms[g].state = KindState::Layout(Box::new(LayoutState::Table(TableState {
             rows: Vec::new(),
             h_align: Align::Middle,
             v_align: Align::Middle,
@@ -686,7 +777,8 @@ impl Scene {
     pub fn container(&mut self, shape: Kind) -> GeomId {
         let shape = self.geom(shape);
         let g = self.geom(Kind::Container);
-        self.geoms[g].layout = Some(Box::new(LayoutState::Container(ContainerState { content: None, shape })));
+        self.geoms[g].state =
+            KindState::Layout(Box::new(LayoutState::Container(ContainerState { content: None, shape })));
         g
     }
 
@@ -798,7 +890,7 @@ impl Scene {
         let gm = &mut self.geoms[g];
         let text_size = gm.text_size.get(gm.now, &gm.transitions, &mut gm.valid);
         let padding = gm.padding.get(gm.now, &gm.transitions, &mut gm.valid);
-        let ls = gm.label.as_deref_mut().unwrap();
+        let KindState::Label(ls) = &mut gm.state else { panic!("a label geometry") };
         let key = (
             ls.text.clone(),
             text_size.to_bits(),
@@ -837,7 +929,7 @@ impl Scene {
             Kind::Stack => self.measure_stack(g),
             Kind::Table => self.measure_table(g),
             Kind::Container => {
-                let content = match self.geoms[g].layout.as_deref() {
+                let content = match self.geoms[g].layout() {
                     Some(LayoutState::Container(c)) => c.content,
                     _ => None,
                 };
@@ -854,7 +946,7 @@ impl Scene {
     fn measure_stack(&mut self, g: GeomId) -> (f32, f32) {
         let gm = &mut self.geoms[g];
         let padding = gm.padding();
-        let (children, orientation, v_align, h_align, max_width, max_height) = match gm.layout.as_deref() {
+        let (children, orientation, v_align, h_align, max_width, max_height) = match gm.layout() {
             Some(LayoutState::Stack(s)) => {
                 (s.children.clone(), s.orientation, s.v_align, s.h_align, s.max_width, s.max_height)
             }
@@ -1869,7 +1961,7 @@ impl Ctx<'_> {
         let pushout = gm.dget(DProp::PushOut);
         let inner_radius = gm.dget(DProp::InnerRadius);
         let corner_radius = gm.dget(DProp::CornerRadius);
-        let inverted = gm.doughnut.as_deref().unwrap().inverted_corner_radius;
+        let inverted = gm.doughnut().unwrap().inverted_corner_radius;
         const TO_RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
         let r = w * 0.5;
         // (float)(c + Math.Cos(angle) * radius): the angle in float, the rest in double
@@ -2052,7 +2144,7 @@ impl Ctx<'_> {
 
     /// BaseContainer.Draw: the shape at the content's size, then the content.
     fn draw_container(&mut self, g: GeomId) {
-        let (content, shape) = match self.sc.geoms[g].layout.as_deref() {
+        let (content, shape) = match self.sc.geoms[g].layout() {
             Some(LayoutState::Container(c)) => (c.content.expect("Content not found"), c.shape),
             _ => unreachable!(),
         };
@@ -2068,7 +2160,7 @@ impl Ctx<'_> {
 
     /// PopUpGeometry.Draw: a rounded rectangle with a wedge on the side of its placement.
     fn draw_popup(&mut self, g: GeomId) {
-        let st = self.sc.geoms[g].popup;
+        let st = *self.sc.geoms[g].popup();
         let wedge = st.wedge as f32;
         let br = st.border_radius as f32;
         let wf = st.wedge_thickness as f32;
@@ -2372,6 +2464,27 @@ impl Ctx<'_> {
         let pad = self.sc.geoms[g].padding();
         let content_width = w - pad.l - pad.r;
         let state = self.sc.paints[paint].state(paint.key(), self.rec);
+        // LabelGeometry.Draw: DrawLabel(this, Opacity * context.ActiveOpacity), the background's alpha scaled by it
+        let gm = &mut self.sc.geoms[g];
+        let bg = gm.background();
+        if !bg.empty {
+            let opacity = gm.opacity() * self.active_opacity;
+            let c = bg.color;
+            let bg_paint = PaintState {
+                style: 0,
+                color: Color { r: c.r, g: c.g, b: c.b, a: (c.a as f32 * opacity) as u8 },
+                stroke_width: 0.0,
+                cap: 0,
+                join: 0,
+                miter: 4.0,
+                antialias: false,
+                shader: -1,
+                color_filter: -1,
+                image_filter: -1,
+                path_effect: -1,
+            };
+            self.rec.draw_rect(&bg_paint, rax, ray, rax + w, ray + h);
+        }
         for pb in blobs.blobs.iter() {
             if pb.is_new_line {
                 continue;

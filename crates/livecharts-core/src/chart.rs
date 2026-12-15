@@ -182,18 +182,37 @@ impl DrawMarginFrame {
     }
 }
 
+/// CartesianChartEngine's own state: its axes, its sections and the draw margin frame.
+#[derive(Default)]
+pub struct CartesianView {
+    pub x_axes: Vec<Axis>,
+    pub y_axes: Vec<Axis>,
+    pub sections: Vec<crate::section::Section>,
+    pub draw_margin_frame: Option<DrawMarginFrame>,
+}
+
+/// The state only one kind of chart has (the chart engine's subclass: CartesianChartEngine, PieChartEngine).
+pub enum ChartKind {
+    Cartesian(CartesianView),
+    Pie(crate::pie::PieView),
+    Polar(crate::polar::PolarView),
+}
+
+impl Default for ChartKind {
+    /// An empty cartesian chart (no allocation: a measure takes the kind out while it runs).
+    fn default() -> Self {
+        ChartKind::Cartesian(CartesianView::default())
+    }
+}
+
 pub struct Chart {
     pub spec_id: String,
     pub st: ChartState,
-    /// A pie chart's view (PieChartEngine); a cartesian chart has none.
-    pub pie: Option<crate::pie::PieView>,
-    pub x_axes: Vec<Axis>,
-    pub y_axes: Vec<Axis>,
+    /// The chart kind's own state.
+    pub kind: ChartKind,
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
-    pub sections: Vec<crate::section::Section>,
     pub title: Option<Title>,
-    pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
     pub legend: crate::legend::Legend,
     pub legend_position: LegendPosition,
@@ -272,14 +291,10 @@ impl Chart {
                 draw_margin_size: (0.0, 0.0),
                 finding_strategy: crate::hover::FindingStrategy::Automatic,
             },
-            pie: None,
-            x_axes: Vec::new(),
-            y_axes: Vec::new(),
+            kind: ChartKind::default(),
             series: Vec::new(),
             removed_series: Vec::new(),
-            sections: Vec::new(),
             title: None,
-            draw_margin_frame: None,
             background: None,
             legend,
             legend_position: LegendPosition::Hidden,
@@ -319,34 +334,78 @@ impl Chart {
         self.st.draw_margin_location = (m.l, m.t);
     }
 
-    /// CartesianChartEngine.Measure (or PieChartEngine.Measure).
+    /// A cartesian chart's state (panics for the other kinds).
+    pub fn cartesian(&self) -> &CartesianView {
+        match &self.kind {
+            ChartKind::Cartesian(v) => v,
+            _ => panic!("a cartesian chart"),
+        }
+    }
+
+    pub fn cartesian_mut(&mut self) -> &mut CartesianView {
+        match &mut self.kind {
+            ChartKind::Cartesian(v) => v,
+            _ => panic!("a cartesian chart"),
+        }
+    }
+
+    pub fn is_pie(&self) -> bool {
+        matches!(self.kind, ChartKind::Pie(_))
+    }
+
+    pub fn is_polar(&self) -> bool {
+        matches!(self.kind, ChartKind::Polar(_))
+    }
+
+    /// A polar chart's state (panics for the other kinds).
+    pub fn polar(&self) -> &crate::polar::PolarView {
+        match &self.kind {
+            ChartKind::Polar(v) => v,
+            _ => panic!("a polar chart"),
+        }
+    }
+
+    /// The Measure of the chart's engine (CartesianChartEngine, PieChartEngine). The kind's state leaves the chart
+    /// while its measure runs, so the measure borrows it next to the rest of the chart; it is back before the
+    /// tooltip is drawn.
     pub fn measure(&mut self) {
         if !self.loaded {
             return;
         }
-        if self.pie.is_some() {
-            self.measure_pie();
-            return;
+        let mut kind = std::mem::take(&mut self.kind);
+        let drawn = match &mut kind {
+            ChartKind::Cartesian(v) => self.measure_cartesian(v),
+            ChartKind::Pie(v) => self.measure_pie(v),
+            ChartKind::Polar(v) => self.measure_polar(v),
+        };
+        self.kind = kind;
+        if drawn && self.is_tooltip_open {
+            let _ = self.draw_tooltip();
         }
+        self.st.canvas.invalidate();
+    }
+
+    /// CartesianChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
+    fn measure_cartesian(&mut self, v: &mut CartesianView) -> bool {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
-        if self.x_axes.is_empty() {
-            self.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
+        if v.x_axes.is_empty() {
+            v.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
         }
-        if self.y_axes.is_empty() {
-            self.y_axes.push(Axis::new());
+        if v.y_axes.is_empty() {
+            v.y_axes.push(Axis::new());
         }
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
 
-        for a in self.x_axes.iter_mut() {
+        for a in v.x_axes.iter_mut() {
             a.on_measure_started(Orientation::X);
             if !a.themed {
                 a.apply_theme(&mut self.st.scene);
                 a.themed = true;
             }
         }
-        for a in self.y_axes.iter_mut() {
+        for a in v.y_axes.iter_mut() {
             a.on_measure_started(Orientation::Y);
             if !a.themed {
                 a.apply_theme(&mut self.st.scene);
@@ -373,22 +432,22 @@ impl Chart {
                 continue;
             }
             // GetXAxis / GetYAxis: an index out of range is the first axis
-            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
-            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
+            let xi = if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut v.x_axes[xi], &mut v.y_axes[yi]);
             if b.is_empty {
                 continue;
             }
             // AppendLimits
-            let x = &mut self.x_axes[xi];
+            let x = &mut v.x_axes[xi];
             x.data_bounds.append_bounds(&b.secondary);
             x.visible_data_bounds.append_bounds(&b.visible_secondary);
-            let y = &mut self.y_axes[yi];
+            let y = &mut v.y_axes[yi];
             y.data_bounds.append_bounds(&b.primary);
             y.visible_data_bounds.append_bounds(&b.visible_primary);
             are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
-        for a in self.x_axes.iter_mut().chain(self.y_axes.iter_mut()) {
+        for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
                 continue;
             }
@@ -424,7 +483,7 @@ impl Chart {
 
         let (cw, ch) = self.st.control_size;
         let dms = self.st.draw_margin_size;
-        for a in self.x_axes.iter_mut() {
+        for a in v.x_axes.iter_mut() {
             if !a.is_visible {
                 continue;
             }
@@ -467,7 +526,7 @@ impl Chart {
                 }
             }
         }
-        for a in self.y_axes.iter_mut() {
+        for a in v.y_axes.iter_mut() {
             if !a.is_visible {
                 continue;
             }
@@ -506,15 +565,14 @@ impl Chart {
         }
         self.set_draw_margin(m);
         if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
-            self.st.canvas.invalidate();
-            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
         }
 
         self.add_title_to_chart();
 
-        let n_x = self.x_axes.len();
-        for i in 0..(n_x + self.y_axes.len()) {
-            let a = if i < n_x { &mut self.x_axes[i] } else { &mut self.y_axes[i - n_x] };
+        let n_x = v.x_axes.len();
+        for i in 0..(n_x + v.y_axes.len()) {
+            let a = if i < n_x { &mut v.x_axes[i] } else { &mut v.y_axes[i - n_x] };
             if a.data_bounds.max == a.data_bounds.min {
                 let c = a.data_bounds.min * 0.3;
                 a.data_bounds.min -= c;
@@ -576,9 +634,9 @@ impl Chart {
         self.st.canvas.zones[ZONE_Y_CROSSHAIR].clip = Some((0.0, y, cw, h));
 
         // sections (AddVisual when visible)
-        for sec in self.sections.iter_mut() {
+        for sec in v.sections.iter_mut() {
             if sec.is_visible {
-                sec.invalidate(&mut self.st, &self.x_axes[0], &self.y_axes[0]);
+                sec.invalidate(&mut self.st, &v.x_axes[0], &v.y_axes[0]);
                 sec.remove_old_paints(&mut self.st);
             }
         }
@@ -588,16 +646,16 @@ impl Chart {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let s = &mut self.series[i];
-            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
-            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let (xa, ya) = (&self.x_axes[xi], &self.y_axes[yi]);
+            let xi = if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let (xa, ya) = (&v.x_axes[xi], &v.y_axes[yi]);
             match s.kind {
                 SeriesKind::Line if s.range => s.invalidate_range_line(&mut self.st, xa, ya, first),
                 SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
-                SeriesKind::Pie => unreachable!("a pie series in a cartesian chart"),
+                SeriesKind::Pie | SeriesKind::PolarLine => unreachable!("a pie or polar series in a cartesian chart"),
             }
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
@@ -606,23 +664,20 @@ impl Chart {
         }
 
         // the draw margin frame (AddVisual when visible)
-        if let Some(f) = self.draw_margin_frame.as_mut() {
+        if let Some(f) = v.draw_margin_frame.as_mut() {
             f.invalidate(&mut self.st);
         }
 
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
-            let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
+            let (xa, ya) = (v.x_axes.get(s.scales_x_at), v.y_axes.get(s.scales_y_at));
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
             // _everMeasuredElements.Remove(visual)
             self.drawn_series.retain(|&id| id != s.series_id);
         }
 
-        if self.is_tooltip_open {
-            let _ = self.draw_tooltip();
-        }
-        self.st.canvas.invalidate();
+        true
     }
 
     /// Chart.AddTitleToChart: the title centered at the top, its drawn task added once.
@@ -654,14 +709,13 @@ impl Chart {
         }
     }
 
-    /// PieChartEngine.Measure.
-    fn measure_pie(&mut self) {
+    /// PieChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
+    fn measure_pie(&mut self, view: &mut crate::pie::PieView) -> bool {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
         let mut ctx = SeriesContext::new(&self.series);
-        let mut view = self.pie.take().unwrap();
         view.value_bounds = Bounds::new();
         view.index_bounds = Bounds::new();
         view.pushout_bounds = Bounds::new();
@@ -703,9 +757,7 @@ impl Chart {
         m.r = rs;
         self.set_draw_margin(m);
         if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
-            self.pie = Some(view);
-            self.st.canvas.invalidate();
-            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
         }
         // ResetPlotZoneClips: a pie does not clip
         for z in [ZONE_DRAW_MARGIN, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR] {
@@ -727,13 +779,12 @@ impl Chart {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let s = &mut self.series[i];
-            s.invalidate_pie(&mut self.st, &ctx, i, &view, outer_labels_space, first);
+            s.invalidate_pie(&mut self.st, &ctx, i, view, outer_labels_space, first);
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
                 self.drawn_series.push(id);
             }
         }
-        self.pie = Some(view);
 
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
@@ -741,11 +792,308 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, None, None);
             self.drawn_series.retain(|&id| id != s.series_id);
         }
+        true
+    }
 
-        if self.is_tooltip_open {
-            let _ = self.draw_tooltip();
+    /// PolarChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
+    fn measure_polar(&mut self, v: &mut crate::polar::PolarView) -> bool {
+        use crate::polar::{Element, PolarCtx, PolarOrientation, PolarScaler};
+        self.measures += 1; // Measuring
+        self.st.control_size = (self.width, self.height);
+        // a view without angle (radius) axes gets a new default axis on every measure; the previous one is
+        // collected with the visuals
+        let mut retired = Vec::new();
+        if v.default_angle {
+            let a = v.new_axis();
+            retired.extend(std::mem::replace(&mut v.angle_axes, vec![a]));
         }
-        self.st.canvas.invalidate();
+        if v.default_radius {
+            let a = v.new_axis();
+            retired.extend(std::mem::replace(&mut v.radius_axes, vec![a]));
+        }
+        // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
+        self.st.animation = Anim::new(800, Easing::ExponentialOut);
+        let ctx = PolarCtx {
+            total_angle: v.total_angle as f32,
+            inner_radius: v.inner_radius as f32,
+            initial_rotation: v.initial_rotation as f32,
+        };
+        for (axes, orientation) in
+            [(&mut v.angle_axes, PolarOrientation::Angle), (&mut v.radius_axes, PolarOrientation::Radius)]
+        {
+            for a in axes.iter_mut() {
+                a.initialize(orientation);
+                if !a.themed {
+                    a.apply_theme(&mut self.st.scene);
+                    a.themed = true;
+                }
+            }
+        }
+        self.set_draw_margin(Padding::all(0.0));
+        // every series takes the theme (the legend shows the invisible ones too)
+        for s in self.series.iter_mut() {
+            if s.series_id == -1 {
+                s.series_id = self.next_series_id;
+                self.next_series_id += 1;
+            }
+            if !s.themed {
+                s.apply_theme(&mut self.st.scene);
+                s.themed = true;
+            }
+            if !s.is_visible {
+                continue;
+            }
+            let ai = v.angle_axis_index(s.polar().scales_angle_at);
+            let ri = v.radius_axis_index(s.polar().scales_radius_at);
+            let b = s.get_polar_bounds(&mut self.st, &v.angle_axes[ai], &v.radius_axes[ri], ctx);
+            if b.is_empty {
+                continue;
+            }
+            // the visible bounds take the data bounds (LiveCharts' own choice, kept)
+            let a = &mut v.angle_axes[ai];
+            a.data_bounds.append_bounds(&b.secondary);
+            a.visible_data_bounds.append_bounds(&b.secondary);
+            let r = &mut v.radius_axes[ri];
+            r.data_bounds.append_bounds(&b.primary);
+            r.visible_data_bounds.append_bounds(&b.primary);
+        }
+        for a in v.angle_axes.iter_mut().chain(v.radius_axes.iter_mut()) {
+            if !a.data_bounds.is_empty {
+                continue;
+            }
+            let max = 10.0 * a.unit_width;
+            a.data_bounds.append_value(max);
+            a.data_bounds.append_value(0.0);
+            a.visible_data_bounds.append_value(max);
+            a.visible_data_bounds.append_value(0.0);
+            if a.data_bounds.min_delta < max {
+                a.data_bounds.min_delta = max;
+            }
+        }
+
+        // InitializeVisualsCollector
+        let mut to_delete: Vec<Element> = v.ever_measured.iter().map(|(&e, _)| e).collect();
+
+        if v.fit_to_bounds {
+            let (mut mt, mut mb, mut ml, mut mr) = (0f32, 0f32, 0f32, 0f32);
+            let now = self.st.scene.time.now_ticks();
+            for s in self.series.iter_mut().filter(|s| s.is_visible) {
+                let (ai, ri) = (s.polar().scales_angle_at, s.polar().scales_radius_at);
+                let scaler = PolarScaler::new(
+                    self.st.draw_margin_location,
+                    self.st.draw_margin_size,
+                    &v.angle_axes[ai],
+                    &v.radius_axes[ri],
+                    ctx,
+                );
+                for p in s.fetch(&mut self.st.scene.points, now) {
+                    let p = &self.st.scene.points[p];
+                    let (px, py) = scaler.to_pixels(p.x, p.y);
+                    let mut dx = px - scaler.center_x;
+                    let mut dy = py - scaler.center_y;
+                    if dx > 0.0 {
+                        if dx > mr {
+                            mr = dx;
+                        }
+                    } else {
+                        dx *= -1.0;
+                        if dx > ml {
+                            ml = dx;
+                        }
+                    }
+                    if dy > 0.0 {
+                        if dy > mb {
+                            mb = dy;
+                        }
+                    } else {
+                        dy *= -1.0;
+                        if dy > mt {
+                            mt = dy;
+                        }
+                    }
+                }
+            }
+            let (cw, ch) = self.st.control_size;
+            let (cx, cy) = (cw * 0.5, ch * 0.5);
+            // a negative margin: the scaler fits the plot to the data
+            self.set_draw_margin(Padding { l: -(cx - ml), t: -(cy - mt), r: -(cx - mr), b: -(cy - mb) });
+        } else {
+            let mut m = Padding::all(0.0);
+            let (mut ts, mut bs, mut ls, mut rs) = (0f32, 0f32, 0f32, 0f32);
+            if let Some(t) = self.title.as_mut() {
+                t.apply_theme(&mut self.st.scene);
+                let size = t.hit_box_size(&mut self.st.scene);
+                m.t = size.1;
+                ts = size.1;
+                self.title_height = size.1;
+            }
+            self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+            m.t = ts;
+            m.b = bs;
+            m.l = ls;
+            m.r = rs;
+            for i in 0..v.angle_axes.len() {
+                if !v.angle_axes[i].is_visible {
+                    continue;
+                }
+                let a = &mut v.angle_axes[i];
+                if a.data_bounds.max == a.data_bounds.min {
+                    let c = a.unit_width * 0.5;
+                    a.data_bounds.min -= c;
+                    a.data_bounds.max += c;
+                    a.visible_data_bounds.min -= c;
+                    a.visible_data_bounds.max += c;
+                }
+                // GetNameLabelSize is not used by a polar chart
+                let scaler = PolarScaler::new(
+                    self.st.draw_margin_location,
+                    self.st.draw_margin_size,
+                    &v.angle_axes[i],
+                    &v.radius_axes[0],
+                    ctx,
+                );
+                let control_size = self.st.control_size;
+                let radius = v.angle_axes[i].get_possible_size(&mut self.st.scene, control_size, ctx, &scaler);
+                v.angle_axes[i].ro = m.t + radius;
+                m.t += radius;
+                m.b += radius;
+                m.l += radius;
+                m.r += radius;
+            }
+            for a in v.radius_axes.iter_mut() {
+                if !a.is_visible {
+                    continue;
+                }
+                if a.data_bounds.max == a.data_bounds.min {
+                    let c = a.unit_width * 0.5;
+                    a.data_bounds.min -= c;
+                    a.data_bounds.max += c;
+                    a.visible_data_bounds.min -= c;
+                    a.visible_data_bounds.max += c;
+                }
+            }
+            // DrawMargin: auto
+            self.set_draw_margin(m);
+        }
+        if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
+        }
+        // ResetPlotZoneClips: a polar chart does not clip
+        for z in [ZONE_DRAW_MARGIN, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR] {
+            self.st.canvas.zones[z].clip = None;
+        }
+        self.add_title_to_chart();
+
+        // the radius axes, then the angle axes: the padding, then AddVisual (an axis' scaler reads the other
+        // axes as they are when it is measured)
+        let n_radius = v.radius_axes.len();
+        for k in 0..(n_radius + v.angle_axes.len()) {
+            let (is_radius, i) = if k < n_radius { (true, k) } else { (false, k - n_radius) };
+            let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
+            if a.data_bounds.max == a.data_bounds.min {
+                let c = a.data_bounds.min * 0.3;
+                a.data_bounds.min -= c;
+                a.data_bounds.max += c;
+            }
+            if a.min_limit.is_none() {
+                let mut p = 0.0;
+                if a.data_bounds.padding_min > p {
+                    p = a.data_bounds.padding_min;
+                }
+                a.data_bounds.min -= p;
+                a.visible_data_bounds.min -= p;
+            }
+            if a.max_limit.is_none() {
+                let mut p = 0.0;
+                if a.data_bounds.padding_max > p {
+                    p = a.data_bounds.padding_max;
+                }
+                a.data_bounds.max += p;
+                a.visible_data_bounds.max += p;
+            }
+            if a.is_visible {
+                let scaler = if is_radius {
+                    PolarScaler::new(
+                        self.st.draw_margin_location,
+                        self.st.draw_margin_size,
+                        &v.angle_axes[0],
+                        &v.radius_axes[i],
+                        ctx,
+                    )
+                } else {
+                    PolarScaler::new(
+                        self.st.draw_margin_location,
+                        self.st.draw_margin_size,
+                        &v.angle_axes[i],
+                        &v.radius_axes[0],
+                        ctx,
+                    )
+                };
+                let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
+                a.invalidate(&mut self.st, ctx, &scaler);
+                // AddVisual: RemoveOldPaints, then the element is measured
+                a.remove_old_paints(&mut self.st);
+                let e = Element::Axis(a.uid);
+                v.ever_measured.add(e, ());
+                to_delete.retain(|&d| d != e);
+            }
+            let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
+            a.remove_old_paints(&mut self.st);
+        }
+
+        // series: AddVisual (Invalidate) and mark drawn, the invisible ones too (they animate when hidden)
+        for i in 0..self.series.len() {
+            let id = self.series[i].series_id;
+            let first = !self.drawn_series.contains(&id);
+            let s = &mut self.series[i];
+            let ai = v.angle_axis_index(s.polar().scales_angle_at);
+            let ri = v.radius_axis_index(s.polar().scales_radius_at);
+            let scaler = PolarScaler::new(
+                self.st.draw_margin_location,
+                self.st.draw_margin_size,
+                &v.angle_axes[ai],
+                &v.radius_axes[ri],
+                ctx,
+            );
+            s.invalidate_polar_line(&mut self.st, &scaler, first);
+            s.remove_old_paints(&mut self.st);
+            let e = Element::Series(id);
+            v.ever_measured.add(e, ());
+            to_delete.retain(|&d| d != e);
+            if !self.drawn_series.contains(&id) {
+                self.drawn_series.push(id);
+            }
+        }
+
+        // CollectVisuals: the elements not measured again leave, in the collector's order
+        let mut removed = std::mem::take(&mut self.removed_series);
+        for e in to_delete {
+            match e {
+                Element::Series(id) => {
+                    if let Some(k) = removed.iter().position(|s| s.series_id == id) {
+                        let mut s = removed.remove(k);
+                        let (ai, ri) = (s.polar().scales_angle_at, s.polar().scales_radius_at);
+                        let (ai, ri) = (v.angle_axis_index(ai), v.radius_axis_index(ri));
+                        let scaler = PolarScaler::new(
+                            self.st.draw_margin_location,
+                            self.st.draw_margin_size,
+                            &v.angle_axes[ai],
+                            &v.radius_axes[ri],
+                            ctx,
+                        );
+                        s.polar_soft_delete_or_dispose(&mut self.st, &scaler);
+                    }
+                    self.drawn_series.retain(|&d| d != id);
+                }
+                Element::Axis(uid) => {
+                    if let Some(k) = retired.iter().position(|a| a.uid == uid) {
+                        retired[k].remove_from_ui(&mut self.st);
+                    }
+                }
+            }
+            v.ever_measured.remove(&e);
+        }
+        true
     }
 
     /// Internals.MovePointer (the oracle's hook): the pointer moves into the chart, then the hover pipeline the
@@ -801,7 +1149,7 @@ impl Chart {
                 view_background: self.tooltip_background_paint,
                 theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
-                pie: self.pie.is_some(),
+                pie: self.is_pie(),
             };
             self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
             self.is_tooltip_open = true;
@@ -828,13 +1176,29 @@ impl Chart {
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
     fn find_hovered_points(&mut self) -> Vec<(usize, PointId)> {
-        if self.pie.is_some() {
+        if self.is_polar() {
+            // PolarChartEngine.FindHoveredPointsBy: the visible, hoverable series, CompareAll
+            let pointer = self.pointer_position;
+            let now = self.st.scene.time.now_ticks();
+            let mut out = Vec::new();
+            for (i, s) in self.series.iter_mut().enumerate() {
+                if !s.is_visible || !s.is_hoverable {
+                    continue;
+                }
+                for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)
+                {
+                    out.push((i, p));
+                }
+            }
+            return out;
+        }
+        if self.is_pie() {
             // PieChartEngine.FindHoveredPointsBy: the visible, hoverable series but the fill ones, CompareAll
             let pointer = self.pointer_position;
             let now = self.st.scene.time.now_ticks();
             let mut out = Vec::new();
             for (i, s) in self.series.iter_mut().enumerate() {
-                if !s.is_visible || s.pie.is_fill_series || !s.is_hoverable {
+                if !s.is_visible || s.pie().is_fill_series || !s.is_hoverable {
                     continue;
                 }
                 for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)
@@ -914,20 +1278,29 @@ impl Chart {
         if s.kind == SeriesKind::Pie {
             return s.pie_tooltip_text(p, now);
         }
+        if s.kind == SeriesKind::PolarLine {
+            // CorePolarLineSeries.GetPrimaryToolTipText: the RadiusToolTipLabelFormatter, or the radius axis' labels
+            if let Some(t) = &s.polar().radius_tooltip_formatter {
+                return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
+            }
+            let axes = &self.polar().radius_axes;
+            let ax = axes.get(s.polar().scales_radius_at).unwrap_or(&axes[0]);
+            return ax.labels.as_ref().unwrap_or(&ax.labeler).label(p.y, now);
+        }
         if let Some(t) = &s.y_tooltip_formatter {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
         if s.range {
             let axis = if s.horizontal && s.is_column() {
-                Self::axis_at(&self.x_axes, s.scales_x_at)
+                Self::axis_at(&self.cartesian().x_axes, s.scales_x_at)
             } else {
-                Self::axis_at(&self.y_axes, s.scales_y_at)
+                Self::axis_at(&self.cartesian().y_axes, s.scales_y_at)
             };
             let low = Self::axis_label(axis, p.w, now);
             let high = Self::axis_label(axis, p.y, now);
             return format!("{low} → {high}");
         }
-        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y, now)
+        Self::axis_label(Self::axis_at(&self.cartesian().y_axes, s.scales_y_at), p.y, now)
     }
 
     /// GetSecondaryToolTipText: the XToolTipLabelFormatter, or the X axis' named labels or labeler (nothing for the
@@ -937,17 +1310,31 @@ impl Chart {
         if s.kind == SeriesKind::Pie {
             return IGNORE_TOOLTIP_LABEL.to_string();
         }
+        if s.kind == SeriesKind::PolarLine {
+            // GetSecondaryToolTipText: the AngleToolTipLabelFormatter, or the angle axis' labels (nothing for the
+            // default labeler)
+            if let Some(t) = &s.polar().angle_tooltip_formatter {
+                return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
+            }
+            let axes = &self.polar().angle_axes;
+            let ax = axes.get(s.polar().scales_angle_at).unwrap_or(&axes[0]);
+            return match (&ax.labels, &ax.labeler) {
+                (Some(l), _) => l.label(p.x, now),
+                (None, crate::axis::Labeler::Default) => IGNORE_TOOLTIP_LABEL.to_string(),
+                (None, l) => l.label(p.x, now),
+            };
+        }
         if let Some(t) = &s.x_tooltip_formatter {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
         if s.range && s.horizontal && s.is_column() {
-            let axis = Self::axis_at(&self.y_axes, s.scales_y_at);
+            let axis = Self::axis_at(&self.cartesian().y_axes, s.scales_y_at);
             return match &axis.labels {
                 Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
                 None => IGNORE_TOOLTIP_LABEL.to_string(),
             };
         }
-        let axis = Self::axis_at(&self.x_axes, s.scales_x_at);
+        let axis = Self::axis_at(&self.cartesian().x_axes, s.scales_x_at);
         match &axis.labels {
             Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
             None => match axis.labeler {
@@ -1011,20 +1398,26 @@ impl Chart {
     /// Everything the chart holds in its scene (the collector's roots).
     fn trace(&self, m: &mut Marker) {
         self.st.canvas.trace(m);
-        for a in self.x_axes.iter().chain(self.y_axes.iter()) {
-            a.trace(m);
+        match &self.kind {
+            ChartKind::Cartesian(v) => {
+                for a in v.x_axes.iter().chain(v.y_axes.iter()) {
+                    a.trace(m);
+                }
+                for s in v.sections.iter() {
+                    s.trace(m);
+                }
+                if let Some(f) = &v.draw_margin_frame {
+                    f.trace(m);
+                }
+            }
+            ChartKind::Pie(_) => {}
+            ChartKind::Polar(v) => v.trace(m),
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {
             s.trace(m);
         }
-        for s in self.sections.iter() {
-            s.trace(m);
-        }
         if let Some(t) = &self.title {
             t.trace(m);
-        }
-        if let Some(f) = &self.draw_margin_frame {
-            f.trace(m);
         }
         self.legend.trace(m);
         self.tooltip.trace(m);
