@@ -190,6 +190,8 @@ pub struct Geom {
     pub skew: Motion<Pt>,
     pub border_radius: Motion<Pt>,
     pub padding: Motion<Padding>,
+    /// IDrawnElement.DropShadow (a motion property of geometries and labels).
+    pub drop_shadow: Motion<Option<Shadow>>,
     pub label: RefCell<Option<LabelState>>,
     pub commands: RefCell<Vec<Rc<Segment>>>,
     /// IBandVectorGeometry.LowCommands.
@@ -236,6 +238,7 @@ impl Geom {
             skew: Motion::new(Pt::new(1.0, 1.0)),
             border_radius: Motion::new(Pt::new(8.0, 8.0)),
             padding: Motion::new(Padding::all(0.0)),
+            drop_shadow: Motion::new(None),
             label: RefCell::new(if label {
                 Some(LabelState {
                     text: String::new(),
@@ -507,6 +510,7 @@ impl Geom {
             m.set_anim(a);
         }
         self.padding.set_anim(a);
+        self.drop_shadow.set_anim(a);
     }
 
     /// CompleteTransition(null) (a vector geometry completes its segments too).
@@ -523,6 +527,7 @@ impl Geom {
             m.finish();
         }
         self.padding.finish();
+        self.drop_shadow.finish();
     }
 
     /// Animatable.Animate(animation) = SetTransition + CompleteTransition, every property.
@@ -936,6 +941,25 @@ pub struct Shadow {
     pub color: Color,
 }
 
+impl crate::motion::Lerp for Option<Shadow> {
+    // DropShadowMotionProperty: a null end is LvcDropShadow.Empty; the same object on both ends is returned as is
+    // (two nulls are two Empty objects: the result is an empty shadow, not null)
+    fn lerp(from: Self, to: Self, p: f32) -> Self {
+        if from.is_some() && from == to {
+            return from;
+        }
+        let empty = Shadow { dx: 0.0, dy: 0.0, sigma_x: 0.0, sigma_y: 0.0, color: Color::rgba(0, 0, 0, 0) };
+        let (f, t) = (from.unwrap_or(empty), to.unwrap_or(empty));
+        Some(Shadow {
+            dx: f.dx + p * (t.dx - f.dx),
+            dy: f.dy + p * (t.dy - f.dy),
+            sigma_x: f.sigma_x + p * (t.sigma_x - f.sigma_x),
+            sigma_y: f.sigma_y + p * (t.sigma_y - f.sigma_y),
+            color: Color::lerp(f.color, t.color, p),
+        })
+    }
+}
+
 /// LinearGradientPaint's stops and points (relative to the clip bounds).
 pub struct Gradient {
     pub stops: Vec<Color>,
@@ -1188,6 +1212,33 @@ impl Paint {
         self.skia.set(Some(s));
     }
 
+    /// DrawElement's per-element shadow: a new SKImageFilter on the native paint (floored by the paint's own drop
+    /// shadow: its radius grows from the base's, the offset and color are the base's). Returns the filter it
+    /// replaced.
+    fn element_shadow(&self, shadow: Shadow) -> Option<(u32, Shadow)> {
+        let mut s = self.skia.get()?;
+        let original = s.image_filter;
+        let mut f = shadow;
+        if let Some((base, _)) = self.image_filter.get() {
+            // Math.Max(float, float): NaN wins
+            let max = |a: f32, b: f32| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) };
+            f.sigma_x = max(f.sigma_x, base.sigma_x);
+            f.sigma_y = max(f.sigma_y, base.sigma_y);
+            f.dx = base.dx;
+            f.dy = base.dy;
+            f.color = base.color;
+        }
+        s.image_filter = Some((next_id(), f));
+        self.skia.set(Some(s));
+        original
+    }
+
+    fn restore_image_filter(&self, original: Option<(u32, Shadow)>) {
+        let Some(mut s) = self.skia.get() else { return };
+        s.image_filter = original;
+        self.skia.set(Some(s));
+    }
+
     fn restore_opacity_mask(&self) {
         let Some(mut s) = self.skia.get() else { return };
         if self.gradient.is_some() {
@@ -1421,10 +1472,20 @@ impl Ctx<'_> {
 
     fn draw_element(&mut self, g: &Rc<Geom>, opacity: f32) {
         let has_geometry_opacity = self.active_paint.is_some() && opacity < 1.0;
+        // `DropShadow != LvcDropShadow.Empty` compares references: any shadow
+        let shadow = if self.active_paint.is_some() { g.drop_shadow.get(&g.valid) } else { None };
         if has_geometry_opacity {
             self.active_paint.as_ref().unwrap().apply_opacity_mask(opacity);
         }
+        let mut original_filter = None;
+        if let Some(shadow) = shadow {
+            let paint = self.active_paint.as_ref().unwrap();
+            original_filter = Some(paint.element_shadow(shadow));
+        }
         self.draw_geometry(g);
+        if let Some(original) = original_filter {
+            self.active_paint.as_ref().unwrap().restore_image_filter(original);
+        }
         if has_geometry_opacity {
             self.active_paint.as_ref().unwrap().restore_opacity_mask();
         }
