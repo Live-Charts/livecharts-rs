@@ -204,11 +204,47 @@ Decisions:
   its immutable arguments, so a Rust caller cannot re-enter it at all (an engine call holds `&mut Engine`). The FFI
   edge keeps one engine per thread behind a single entry point (`livecharts_core::with` takes it with
   `try_borrow_mut` and returns "the engine is busy" when it is already taken), instead of a second `RefCell` borrow,
-  which panics, and with `panic = "abort"` in release builds would end the host process. Tested by
+  which panics (and in a wasm build, which cannot unwind, traps the instance; see Panics below). Tested by
   `host_function_reentry_is_an_error` (crates/livecharts-core/src/lib.rs: load, charts, measure, reset and
   registering a function from inside a host function each return the error, and the label still draws). The same
   rule will cover event handlers that run inside an engine call. The function registry belongs to the engine, so a
   callback registers functions after the engine call returns, for later loads.
+
+## Panics: no panic crosses the API (the Rust engine)
+
+A panic is a bug in the engine (or in a host function it called), never a result the host should act on, but it
+must not take the host down with it: no panic crosses the exports. The C API's status for it is
+`LVC_ERR_INTERNAL` (what an exception inside the .NET engine returns today) with `lvc_last_error` = "the engine
+panicked: <message>"; the spike's `lvc_*` wasm exports return their usual error status: -1 with the message as
+`lvc_text`, `{"ok":false,"error":"the engine panicked: ..."}` for `lvc_apply`, a null pointer for the pointer
+exports.
+
+- **Native (unwinding).** `livecharts_core::with`, the single entry of the edge's engine, runs every engine call
+  under `catch_unwind`, and every export runs its own code under it too (`guard` in crates/livecharts-wasm). Catching
+  needs `panic = "unwind"`: the tests, the conformance runner (profile `bench-native`) and the exports built as a
+  native library (`cargo build --profile native -p livecharts-wasm`, opt-level 3; CI builds it) unwind. The release
+  profile aborts, for wasm. The process's panic hook still runs (by default it prints the panic to stderr); a host
+  that does not want that installs its own.
+- **The engine after a panic: the documents are dropped, the engine keeps working.** A panic can leave a chart half
+  updated (a measure stopped in the middle), so the engine drops every document and chart, not only the one in the
+  call; it keeps the host, the host functions, the clock and its handle counters. A handle of a dropped document or
+  chart then fails like any unknown handle (handles are never reused), and the next load works and gets a new handle.
+  Tested by `a_panic_is_an_error_and_drops_the_documents` (crates/livecharts-core/src/lib.rs: a host function that
+  panics while the chart measures) and `an_engine_panic_is_the_exports_error` (crates/livecharts-wasm). The
+  alternative, a poisoned engine that refuses every call until a reset, was not chosen: the host would need a reset
+  call it does not have today, and dropping the documents gives the same safety (nothing half updated is used again).
+- **wasm (no unwinding).** wasm32-unknown-unknown cannot unwind on stable Rust, so a panic traps the instance. Before
+  the trap, a panic hook (installed by the first export call) writes "the engine panicked: <message> (at
+  <file:line:col>)" into a static buffer (1,024 UTF-16 units, no allocation: the panic may have come from the
+  allocator), which `lvc_panic_text`, `lvc_panic_length` (-1 when nothing was recorded) and `lvc_panic_capacity`
+  read. The JS glue (crates/livecharts-wasm/web/lvc-rust-glue.js) calls every export through a guard that catches the
+  `WebAssembly.RuntimeError`: the export returns its error status with that message (plus "the engine stopped; reload
+  the page") as `lvc_text`, `printErr` gets it once, and the instance is dead: every later call returns the same
+  error without entering it, because a trapped instance's state (a half-updated chart, a held borrow) cannot be
+  trusted. A trap that is not a panic (out of memory, a stack overflow) reports "the engine trapped: <the
+  RuntimeError's message>". Recovering means a new instance (a page reload; the glue could re-instantiate, but the
+  page would have to load its documents again). Tested in CI by `test-glue/trap.mjs`, which loads a build with the
+  test-only `lvc_test_panic` export (feature `panic-test`) through the glue in node.
 
 ## Thread model
 
