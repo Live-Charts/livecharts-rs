@@ -1809,7 +1809,9 @@ impl Chart {
         let theme = &self.theme;
         // the templates were checked when parsed: their names are a point's, a layout has none
         let l = match &t.layout {
-            Some(l) => l.build(sc, &Env { names: None, series: None, point: None, theme, now }).expect("a tooltip layout"),
+            Some(l) => {
+                l.build(sc, &Env { names: None, series: None, point: None, theme, now }).expect("a tooltip layout")
+            }
             None => {
                 let s = sc.stack(crate::drawing::Orientation::Vertical);
                 let st = sc.geoms[s].stack_mut();

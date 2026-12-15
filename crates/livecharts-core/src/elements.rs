@@ -3,9 +3,9 @@
 //! paints, text templates ("{series}") or "=expressions" evaluated with the item's names.
 
 use crate::drawing::{Align, Kind, Orientation};
-use crate::motion::Anim;
 use crate::expr::{Expr, Val};
 use crate::json::Json;
+use crate::motion::Anim;
 use crate::motion::Padding;
 use crate::scene::{GeomId, PaintId, Scene};
 use crate::series::Series;
@@ -82,8 +82,17 @@ pub struct Env<'a> {
     pub now: i64,
 }
 
-const STACK_PROPS: [&str; 9] =
-    ["orientation", "padding", "horizontalAlignment", "verticalAlignment", "maxWidth", "maxHeight", "opacity", "x", "y"];
+const STACK_PROPS: [&str; 9] = [
+    "orientation",
+    "padding",
+    "horizontalAlignment",
+    "verticalAlignment",
+    "maxWidth",
+    "maxHeight",
+    "opacity",
+    "x",
+    "y",
+];
 const ABSOLUTE_PROPS: [&str; 5] = ["x", "y", "width", "height", "opacity"];
 const TABLE_PROPS: [&str; 6] = ["x", "y", "padding", "horizontalAlignment", "verticalAlignment", "opacity"];
 const CONTAINER_PROPS: [&str; 3] = ["x", "y", "opacity"];
@@ -101,8 +110,18 @@ const LABEL_PROPS: [&str; 12] = [
     "rotateTransform",
     "translateTransform",
 ];
-const GEOMETRY_PROPS: [&str; 10] =
-    ["x", "y", "width", "height", "fill", "stroke", "strokeThickness", "opacity", "translateTransform", "rotateTransform"];
+const GEOMETRY_PROPS: [&str; 10] = [
+    "x",
+    "y",
+    "width",
+    "height",
+    "fill",
+    "stroke",
+    "strokeThickness",
+    "opacity",
+    "translateTransform",
+    "rotateTransform",
+];
 const SVG_PROPS: [&str; 11] = [
     "x",
     "y",

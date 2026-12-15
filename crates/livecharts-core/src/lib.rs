@@ -55,8 +55,8 @@ pub mod states;
 pub mod template;
 pub mod text;
 pub mod tooltip;
-pub mod visual;
 pub mod treemap;
+pub mod visual;
 
 pub use engine::{Document, Engine};
 
