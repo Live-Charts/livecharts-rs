@@ -117,6 +117,15 @@ jobs:
             exit 1
           fi
 
+      - name: Upload the regenerated tight-bounds table (when it differs)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tightbounds
+          path: artifacts/tightbounds.tsv
+          retention-days: 14
+          if-no-files-found: ignore
+
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
