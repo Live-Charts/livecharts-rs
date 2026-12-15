@@ -114,7 +114,7 @@ geometries), the hover pipeline (`FindHoveredPointsBy`, tooltip throttling on th
 (hover styling) and crosshairs. The oracle's *hover* frames (pointer at the chart's center) start passing here.
 The range series (`rangeLine`, `rangeColumn`, `rangeRow`) and the row series (`RowSeries`, `StackedRowSeries`)
 come with their specs here, and so do multiple axes and linear gradients (moved from step 2 with their specs).
-Specs (20): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Axes.Multiple`, `samples/Design.LinearGradients`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
+Specs (19): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Axes.Multiple`, `samples/Design.LinearGradients`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
 
 The step lands as two stacked pull requests. The first (4a) ports what draws without the pointer: the layouts
 (stack, table, container), element paints and the full `BuildTransform`, the default legend (`SKDefaultLegend`) and
@@ -126,6 +126,21 @@ samples/General.FirstChart, dynamic/Bars.Race, animation/Bars.Race and animation
 and animation suites, and samples/StackedBars.Basic, samples/Bars.Waterfall, samples/Bars.Gantt and
 samples/Lines.Range their animation suites (their settled suites hover a point). The second (4c) ports the hover
 pipeline, the tooltips, visual states and crosshairs, and every hover suite.
+
+4c: a pointer move runs `Chart.DrawToolTip` (the oracle's `Internals.MovePointer`): the hover areas of every series
+kind so far, `FindHoveredPointsBy` with the finding strategies, the series' visual states (`OnPointerEnter`,
+`OnPointerLeft`, the theme's Hover states and the spec's `visualStates`, with per-element drop shadows) and the
+default tooltip (`SKDefaultTooltip`, `GetTooltipLocation`). The expressions' `now()` reads the controlled clock, in
+the oracle and in the engine, so samples/General.RealTime's hover suite leaves `oracle/skip.tsv` and passes. Every
+step 4 spec passes, and so does every hover suite of the cartesian specs that load (the specs of the later steps
+included), and the settled suites that hover a point (samples/Axes.LabelsRotation, samples/Axes.NamedLabels,
+samples/General.UserDefinedTypes, samples/Axes.LabelsFormat, samples/Axes.LabelsFormat2). The crosshair keys load, but no reference draws a
+crosshair: only a measure after a pointer move draws one (`InvalidateCrosshair`), and the driver never measures
+then. A measure that would draw one fails as not ported yet, until a spec checks it (step 12, with the pointer
+events).
+
+Deferred, with reason: samples/General.TemplatedTooltips moves to step 11. Its tooltip template draws a
+`variableSVGPathGeometry`, and an SVG path geometry needs the `SKPath.GetTightBounds` port of step 11.
 
 ### 4b. Rust-native architecture
 
@@ -196,7 +211,7 @@ Visual elements (`visualElements`: drawn geometries, labels, needles, angular ti
 (`drawnTasks`), custom point geometries on every series, and SVG path geometries. The `SKPath.GetTightBounds` port
 (SkPathOps' `TightBounds`, about 1,900 lines of C# in the oracle's shim) lands here. The spike's slice computes the
 bounds of only one path (the star marker).
-Specs (11): `samples/General.VisualElements`, `samples/General.DrawOnCanvas`, `samples/Bars.Custom`, `samples/Lines.Custom`, `samples/Lines.CustomPoints`, `samples/Scatter.Custom`, `samples/StepLines.Custom`, `samples/Pies.Icons`, `samples/Pies.AngularGauge`, `animation/General.DrawOnCanvas`, `animation/Pies.AngularGauge`.
+Specs (12): `samples/General.VisualElements`, `samples/General.DrawOnCanvas`, `samples/General.TemplatedTooltips`, `samples/Bars.Custom`, `samples/Lines.Custom`, `samples/Lines.CustomPoints`, `samples/Scatter.Custom`, `samples/StepLines.Custom`, `samples/Pies.Icons`, `samples/Pies.AngularGauge`, `animation/General.DrawOnCanvas`, `animation/Pies.AngularGauge`.
 
 ### 12. Pointer interaction, zoom and pan
 
