@@ -67,12 +67,8 @@ samples/Axes.Crosshairs	hover
 samples/Axes.Crosshairs	anim
 samples/Axes.CustomSeparatorsInterval	hover
 samples/Axes.DateTimeScaled	hover
-samples/Axes.LabelsFormat	settled
 samples/Axes.LabelsFormat	hover
-samples/Axes.LabelsFormat	anim
-samples/Axes.LabelsFormat2	settled
 samples/Axes.LabelsFormat2	hover
-samples/Axes.LabelsFormat2	anim
 samples/Axes.LabelsRotation	settled
 samples/Axes.LabelsRotation	hover
 samples/Axes.Logarithmic	hover
@@ -155,8 +151,6 @@ samples/General.MapPoints	anim
 samples/General.MultiThreading	hover
 samples/General.MultiThreading2	hover
 samples/General.NullPoints	hover
-samples/General.RealTime	settled
-samples/General.RealTime	anim
 samples/General.Scrollable	settled
 samples/General.Scrollable	hover
 samples/General.Scrollable	anim
