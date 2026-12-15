@@ -1,8 +1,15 @@
 # Conformance
 
 The Rust engine is compared with LiveCharts float for float, on every spec of the corpus and in three suites
-(settled, hover, anim). The references come from the oracle (`oracle/README.md`). The runner is
-`crates/conformance`.
+(settled, hover, anim), plus a fourth (steps) for the specs with a dynamic test (`test.steps`). The references come
+from the oracle (`oracle/README.md`), which describes what each suite runs. The runner is `crates/conformance`.
+
+The runner drives each suite the way the oracle does: the hover suites move the pointer with the hover pipeline alone
+(`api::hover`, the oracle's `Internals.MovePointer`); the anim suites' clicks add the spec's pointer events
+(`api::pointer_event`, the oracle's `Runtime.Pointer`), which run the spec's behaviors; the steps suites forward
+pointer input through the chart's own handlers (`api::pointer`: crosshairs, `DataPointerDown`, then the pointer
+events), apply the step's operations (an operation the oracle logged as failed may fail here too), reattach the charts
+(`api::detach`, `api::attach`) and drain the events (`api::events`), as a host would.
 
 ```sh
 # the references: build the oracle and run it (or download the "references" artifact of a CI run)
@@ -73,7 +80,7 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 
 | case | one cycle |
 |---|---|
-| each passing spec | its anim suite (load with animations, the schedule's operations and pointer input, every frame), then the document is removed |
+| each passing spec | its anim suite (load with animations, the schedule's operations and pointer input, every frame), then the document is removed; then its steps suite when it has one that passes (pointer input through the chart's handlers and the spec's behaviors, series instances changed, charts detached and attached), and that document is removed |
 | `stream/data` | one chart lives on: a value appended to and the oldest removed from a line and a column series, measured and drawn until the animations end |
 | `stream/series` | a scatter series added, drawn, then removed |
 | `stream/hover` | the pointer moves over the chart (tooltips, hover states) |
@@ -83,6 +90,12 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/polar` | a polar chart lives on with default axes (new on every measure, the old ones collected): a value appended to and the oldest removed from a polar line and a line of polar points with data labels, a polar line added and removed, the pointer around the center |
 | `stream/financial` | candlesticks and a column series with error bars live on: a candle and an error column appended a day later and the oldest removed while the pointer is over them (the date axis scrolls), a box series on its own axis added and removed |
 | `stream/heat` | a heat series with the heat legend lives on: a cell appended and the oldest removed while the pointer is over the cells (new weight bounds, a new legend layout on every measure) |
+| `stream/behaviors` | a chart with behaviors lives on: the pointer moves, goes down and up (and leaves every other step); the spec's handlers append a point where it went down and remove the oldest, style the clicked and hovered columns (`forEach`, `if`, `style`), toggle a state value and set a watched axis limit (`propertyChanged`) |
+| `stream/instances` | the chart's series collection is replaced by new instances every step (a column and a line, then a scatter and a step line: the old ones leave, the ids restart), the pointer over them |
+| `stream/reattach` | the chart is detached (its canvas disposed), its data changed while detached, attached again and measured, the pointer over it |
+
+Every stream drains the document's events after each step, as a host does; a host that never drains keeps at most
+the newest 4,096 (`EVENT_CAPACITY`, as lvc.h's queue).
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind

@@ -14,6 +14,46 @@ use crate::scene::{GeomId, Marker, PaintId, Scene};
 use crate::series::{Point, PointId, Series, SeriesContext, SeriesKind};
 use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
 
+/// An event as a chart raises it: its name and payload, without the JSON around them, so an event nobody handles
+/// (UpdateStarted on every measure) costs no allocation until the host reads it.
+pub struct Event {
+    pub name: &'static str,
+    pub payload: Vec<(String, crate::json::Json)>,
+}
+
+/// The hovered points between the two steps of the hover pipeline ([`Chart::hover_enter`], [`Chart::hover_show`]).
+pub struct Hover {
+    hovered: Vec<(usize, PointId)>,
+    changed: bool,
+}
+
+/// ZoomAndPanMode flags.
+pub const ZOOM_PAN_X: u8 = 1;
+pub const ZOOM_X: u8 = 2;
+pub const ZOOM_PAN_Y: u8 = 4;
+pub const ZOOM_Y: u8 = 8;
+pub const ZOOM_NO_FIT: u8 = 16;
+pub const ZOOM_NO_ZOOM_BY_SECTION: u8 = 32;
+pub const ZOOM_INVERT_PANNING_TRIGGER: u8 = 64;
+
+/// ZoomAndPanMode by its spec name (camelCase, case-insensitive).
+pub fn zoom_mode(name: &str) -> Option<u8> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "none" => 0,
+        "panx" => ZOOM_PAN_X,
+        "zoomx" => ZOOM_X,
+        "x" => ZOOM_PAN_X | ZOOM_X,
+        "pany" => ZOOM_PAN_Y,
+        "zoomy" => ZOOM_Y,
+        "y" => ZOOM_PAN_Y | ZOOM_Y,
+        "both" => ZOOM_PAN_X | ZOOM_X | ZOOM_PAN_Y | ZOOM_Y,
+        "nofit" => ZOOM_NO_FIT,
+        "nozoombysection" => ZOOM_NO_ZOOM_BY_SECTION,
+        "invertpanningpointertrigger" => ZOOM_INVERT_PANNING_TRIGGER,
+        _ => return None,
+    })
+}
+
 /// Kernel.Bounds.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
@@ -187,6 +227,10 @@ impl DrawMarginFrame {
 pub struct CartesianView {
     pub x_axes: Vec<Axis>,
     pub y_axes: Vec<Axis>,
+    /// The axes are the chart's virtual ones (_virtualX, _virtualY: no axes in the spec), created by the first
+    /// measure after a load (or a reattach).
+    pub virtual_x: bool,
+    pub virtual_y: bool,
     pub sections: Vec<crate::section::Section>,
     pub draw_margin_frame: Option<DrawMarginFrame>,
 }
@@ -235,8 +279,18 @@ pub struct Chart {
     active_points: Vec<(usize, PointId)>,
     /// AutoToolTipsInfo.ToolTipPlacement.
     auto_placement: Placement,
-    /// A measure had to draw a crosshair (a measure after the pointer moved into the chart), not ported yet.
-    pub crosshair_not_ported: bool,
+    /// ZoomMode (ZoomAndPanMode flags, [`ZOOM_PAN_X`]...).
+    pub zoom_mode: u8,
+    /// _isPointerDown, _isPanning and _pointerPreviousPanningPosition.
+    pointer_down: bool,
+    panning: bool,
+    pan_start: (f32, f32),
+    /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
+    crosshair_ready: bool,
+    /// The events the chart raised since the engine last took them (Chart's DataPointerDown, HoveredPointsChanged
+    /// and UpdateStarted, and the spec's pointer events; spec/SPEC.md 5b): the engine moves them to the document's
+    /// outbox and runs the spec's behaviors after the call that raised them.
+    pub events: Vec<Event>,
     title_height: f32,
     legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
@@ -312,7 +366,12 @@ impl Chart {
             is_tooltip_open: false,
             active_points: Vec::new(),
             auto_placement: Placement::Top,
-            crosshair_not_ported: false,
+            zoom_mode: 0,
+            pointer_down: false,
+            panning: false,
+            pan_start: (0.0, 0.0),
+            crosshair_ready: false,
+            events: Vec::new(),
             title_height: 0.0,
             legend_size: (0.0, 0.0),
             defaults: Vec::new(),
@@ -368,9 +427,14 @@ impl Chart {
     /// The Measure of the chart's engine (CartesianChartEngine, PieChartEngine). The kind's state leaves the chart
     /// while its measure runs, so the measure borrows it next to the rest of the chart; it is back before the
     /// tooltip is drawn.
-    pub fn measure(&mut self) {
+    ///
+    /// The measure's end raises events whose handlers run in the middle of it in LiveCharts (an open tooltip is
+    /// drawn again, which can raise HoveredPointsChanged; then UpdateStarted), so it is in steps the engine runs
+    /// with the behaviors between them: this layout (true when something was drawn), then, when it drew,
+    /// [`Chart::tooltip_open`] → [`Chart::hover_enter`] / [`Chart::hover_show`], then [`Chart::measured`].
+    pub fn measure(&mut self) -> bool {
         if !self.loaded {
-            return;
+            return false;
         }
         let mut kind = std::mem::take(&mut self.kind);
         let drawn = match &mut kind {
@@ -379,8 +443,32 @@ impl Chart {
             ChartKind::Polar(v) => self.measure_polar(v),
         };
         self.kind = kind;
-        if drawn && self.is_tooltip_open {
-            let _ = self.draw_tooltip();
+        drawn
+    }
+
+    /// A removed series' id leaves _drawnSeries (C# keeps it forever, but ids are not reused, so only the memory
+    /// differs), unless a series in the chart has it: a new series collection restarts the ids.
+    fn forget_drawn(&mut self, id: i32) {
+        if !self.series.iter().any(|s| s.series_id == id) {
+            self.drawn_series.retain(|&d| d != id);
+        }
+    }
+
+    /// Chart.ResetNextSeriesId (the view's Series property changed): the ids restart and no series is drawn.
+    pub fn reset_next_series_id(&mut self) {
+        self.next_series_id = 0;
+        self.drawn_series.clear();
+    }
+
+    /// _isToolTipOpen.
+    pub fn tooltip_open(&self) -> bool {
+        self.is_tooltip_open
+    }
+
+    /// The end of a measure: UpdateStarted (when it drew) and the canvas invalidation.
+    pub fn measured(&mut self, drawn: bool) {
+        if drawn {
+            self.raise("updateStarted", Vec::new()); // InvokeOnUpdateStarted
         }
         self.st.canvas.invalidate();
     }
@@ -390,10 +478,12 @@ impl Chart {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
         if v.x_axes.is_empty() {
-            v.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
+            v.x_axes.push(Axis::new()); // the virtual axis (kept between measures, until an unload)
+            v.virtual_x = true;
         }
         if v.y_axes.is_empty() {
             v.y_axes.push(Axis::new());
+            v.virtual_y = true;
         }
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
@@ -412,6 +502,8 @@ impl Chart {
                 a.themed = true;
             }
         }
+        // _crosshair.Add(axis) for the axes with a crosshair paint
+        self.crosshair_ready = true;
         self.set_draw_margin(Padding::all(0.0));
         let mut ctx = SeriesContext::new(&self.series);
         let mut are_all_columns = true;
@@ -618,14 +710,11 @@ impl Chart {
             }
             if a.is_visible {
                 a.invalidate(&mut self.st);
-                // InvalidateCrosshair: drawn when the last pointer position is in the draw margin
-                let (px, py) = self.pointer_position;
-                let (lx, ly) = self.st.draw_margin_location;
-                let (w, h) = self.st.draw_margin_size;
-                if a.crosshair_paint.is_some() && px >= lx && px <= lx + w && py >= ly && py <= ly + h {
-                    self.crosshair_not_ported = true;
-                }
+                let pointer = self.pointer_position;
+                let (orientation, index) = if i < n_x { (Orientation::X, i) } else { (Orientation::Y, i - n_x) };
+                Self::invalidate_crosshair(&mut self.st, &mut self.series, v, orientation, index, pointer);
             }
+            let a = if i < n_x { &mut v.x_axes[i] } else { &mut v.y_axes[i - n_x] };
             a.remove_old_paints(&mut self.st);
         }
 
@@ -680,8 +769,7 @@ impl Chart {
         for mut s in removed {
             let (xa, ya) = (v.x_axes.get(s.scales_x_at), v.y_axes.get(s.scales_y_at));
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
-            // _everMeasuredElements.Remove(visual)
-            self.drawn_series.retain(|&id| id != s.series_id);
+            self.forget_drawn(s.series_id);
         }
 
         true
@@ -797,7 +885,7 @@ impl Chart {
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
             s.soft_delete_or_dispose(&mut self.st, None, None);
-            self.drawn_series.retain(|&id| id != s.series_id);
+            self.forget_drawn(s.series_id);
         }
         true
     }
@@ -1053,6 +1141,11 @@ impl Chart {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let s = &mut self.series[i];
+            if s.uid == 0 {
+                s.uid = v.next_series_uid;
+                v.next_series_uid += 1;
+            }
+            let uid = s.uid;
             let ai = v.angle_axis_index(s.polar().scales_angle_at);
             let ri = v.radius_axis_index(s.polar().scales_radius_at);
             let scaler = PolarScaler::new(
@@ -1064,7 +1157,7 @@ impl Chart {
             );
             s.invalidate_polar_line(&mut self.st, &scaler, first);
             s.remove_old_paints(&mut self.st);
-            let e = Element::Series(id);
+            let e = Element::Series(uid);
             v.ever_measured.add(e, ());
             to_delete.retain(|&d| d != e);
             if !self.drawn_series.contains(&id) {
@@ -1076,9 +1169,10 @@ impl Chart {
         let mut removed = std::mem::take(&mut self.removed_series);
         for e in to_delete {
             match e {
-                Element::Series(id) => {
-                    if let Some(k) = removed.iter().position(|s| s.series_id == id) {
+                Element::Series(uid) => {
+                    if let Some(k) = removed.iter().position(|s| s.uid == uid) {
                         let mut s = removed.remove(k);
+                        let id = s.series_id;
                         let (ai, ri) = (s.polar().scales_angle_at, s.polar().scales_radius_at);
                         let (ai, ri) = (v.angle_axis_index(ai), v.radius_axis_index(ri));
                         let scaler = PolarScaler::new(
@@ -1089,8 +1183,8 @@ impl Chart {
                             ctx,
                         );
                         s.polar_soft_delete_or_dispose(&mut self.st, &scaler);
+                        self.forget_drawn(id);
                     }
-                    self.drawn_series.retain(|&d| d != id);
                 }
                 Element::Axis(uid) => {
                     if let Some(k) = retired.iter().position(|a| a.uid == uid) {
@@ -1103,27 +1197,309 @@ impl Chart {
         true
     }
 
-    /// Internals.MovePointer (the oracle's hook): the pointer moves into the chart, then the hover pipeline the
-    /// tooltip throttler runs (TooltipThrottlerUnlocked).
+    /// Internals.MovePointer (the oracle's hook for the hover suites): the pointer moves into the chart, without
+    /// the chart's pointer-move handler (no crosshair); the engine then runs the hover pipeline the tooltip throttler
+    /// runs (TooltipThrottlerUnlocked). A host's pointer input is [`Chart::pointer_move`].
     pub fn move_pointer(&mut self, x: f32, y: f32) {
         self.pointer_position = (x, y);
         self.is_pointer_in = true;
-        if self.draw_tooltip() {
-            self.st.canvas.invalidate();
+    }
+
+    /// Whether the pointer is down (since a pointer down, until the pointer up).
+    pub fn is_pressed(&self) -> bool {
+        self.pointer_down
+    }
+
+    /// IsPanEnabled: a cartesian chart whose ZoomMode pans.
+    fn pan_enabled(&self) -> bool {
+        matches!(self.kind, ChartKind::Cartesian(_)) && self.zoom_mode & (ZOOM_PAN_X | ZOOM_PAN_Y) != 0
+    }
+
+    /// InvokePointerMove (CartesianChartEngine's first: the crosshairs); the engine then runs the pipeline it asks
+    /// its throttler for, the hover. Err (not ported yet) when the move starts panning (step 12).
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> Result<(), String> {
+        if let ChartKind::Cartesian(v) = &mut self.kind {
+            // InvalidateCrosshairs
+            if self.crosshair_ready {
+                let (nx, ny) = (v.x_axes.len(), v.y_axes.len());
+                for i in 0..(nx + ny) {
+                    let (o, k) = if i < nx { (Orientation::X, i) } else { (Orientation::Y, i - nx) };
+                    Self::invalidate_crosshair(&mut self.st, &mut self.series, v, o, k, (x, y));
+                }
+            }
+        }
+        self.pointer_position = (x, y);
+        self.is_pointer_in = true;
+        if self.pointer_down && !self.panning && self.pan_enabled() {
+            let (dx, dy) = (x - self.pan_start.0, y - self.pan_start.1);
+            if dx * dx + dy * dy > 25.0 {
+                return Err("panning (a drag on a chart whose zoomMode pans) is step 12".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// InvokePointerDown: DataPointerDown with the points under the pointer; the engine then runs the hover (a
+    /// press shows the tooltip). Err (not ported yet) for what starts a zooming section (step 12).
+    pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
+        if matches!(self.kind, ChartKind::Cartesian(_)) && self.zoom_mode & ZOOM_INVERT_PANNING_TRIGGER != 0 {
+            return Err("a zooming section (zoomMode invertPanningPointerTrigger) is step 12".into());
+        }
+        self.pointer_down = true;
+        self.pan_start = (x, y);
+        self.pointer_position = (x, y);
+        self.is_pointer_in = true;
+        let strategy = match self.st.finding_strategy {
+            FindingStrategy::Automatic => Self::strategy_of(self.series.iter().filter(|s| s.is_visible)),
+            s => s,
+        };
+        // the series' own ChartPointPointerDown events have no spec form; the chart's event:
+        let mut points = Vec::new();
+        let now = self.st.scene.time.now_ticks();
+        for (i, s) in self.series.iter_mut().enumerate() {
+            if !s.is_visible {
+                continue;
+            }
+            for p in s.find_points_in_position(&mut self.st.scene, (x, y), strategy, now) {
+                points.push((i, p));
+            }
+        }
+        let points = self.points_json(&points);
+        self.raise("dataPointerDown", vec![("points".into(), points)]);
+        Ok(())
+    }
+
+    /// InvokePointerUp. Err (not ported yet) when it would bounce panned axes back or end a pan (step 12).
+    pub fn pointer_up(&mut self, _x: f32, _y: f32) -> Result<(), String> {
+        if matches!(self.kind, ChartKind::Cartesian(_))
+            && self.zoom_mode & ZOOM_NO_FIT == 0
+            && self.zoom_mode & (ZOOM_PAN_X | ZOOM_PAN_Y) != 0
+        {
+            return Err("the pan bounce on pointer up (a zoomMode that pans) is step 12".into());
+        }
+        self.pointer_down = false;
+        if self.panning {
+            return Err("panning is step 12".into());
+        }
+        Ok(())
+    }
+
+    /// InvokePointerLeft, up to its event: HoveredPointsChanged with the hovered points as the previous ones (raised
+    /// even when there are none). The engine runs its behaviors, then [`Chart::pointer_left`].
+    pub fn pointer_leave(&mut self) {
+        let previous = self.points_json(&self.active_points.clone());
+        self.raise(
+            "hoveredPointsChanged",
+            vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
+        );
+    }
+
+    /// InvokePointerLeft, after its event: the hovered points leave, the tooltip closes and the crosshairs clear.
+    pub fn pointer_left(&mut self) {
+        let _ = self.clean_hovered_points(&[]);
+        // CloseTooltip
+        self.is_tooltip_open = false;
+        self.tooltip.hide(&mut self.st);
+        let _ = self.clean_hovered_points(&[]);
+        if let ChartKind::Cartesian(v) = &mut self.kind {
+            for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
+                a.clear_crosshair(&mut self.st.scene);
+            }
+        }
+        self.is_pointer_in = false;
+    }
+
+    /// GetFindingStrategy over a set of series.
+    fn strategy_of<'a>(series: impl Iterator<Item = &'a Series>) -> FindingStrategy {
+        let (mut all_x, mut all_y) = (true, true);
+        for s in series {
+            let (px, py) = s.prefers_strategy();
+            all_x = all_x && px;
+            all_y = all_y && py;
+        }
+        if all_x {
+            FindingStrategy::CompareOnlyXTakeClosest
+        } else if all_y {
+            FindingStrategy::CompareOnlyYTakeClosest
+        } else {
+            FindingStrategy::CompareAllTakeClosest
         }
     }
 
-    /// Chart.DrawToolTip: the hovered points enter (their hover state), the ones left leave, and the tooltip shows
-    /// them (when they changed) or hides.
-    fn draw_tooltip(&mut self) -> bool {
+    /// IChartView.GetPointsAt (the Automatic strategy): every series' points at a position (not only the visible
+    /// series'), as the event payload's "points".
+    pub fn points_at(&mut self, x: f32, y: f32) -> crate::json::Json {
+        let strategy = Self::strategy_of(self.series.iter());
+        let now = self.st.scene.time.now_ticks();
+        let mut points = Vec::new();
+        for (i, s) in self.series.iter_mut().enumerate() {
+            for p in s.find_points_in_position(&mut self.st.scene, (x, y), strategy, now) {
+                points.push((i, p));
+            }
+        }
+        self.points_json(&points)
+    }
+
+    /// ScalePixelsToData (the first axes): None before the first measure, and for the other chart kinds.
+    pub fn pixels_to_data(&self, x: f64, y: f64, xi: usize, yi: usize) -> Option<(f64, f64)> {
+        let ChartKind::Cartesian(v) = &self.kind else { return None };
+        let (xa, ya) = (v.x_axes.get(xi)?, v.y_axes.get(yi)?);
+        Some((xa.next_scaler(&self.st).to_chart_values(x), ya.next_scaler(&self.st).to_chart_values(y)))
+    }
+
+    /// ScaleDataToPixels (the first axes): None before the first measure, and for the other chart kinds.
+    pub fn data_to_pixels(&self, x: f64, y: f64, xi: usize, yi: usize) -> Option<(f64, f64)> {
+        let ChartKind::Cartesian(v) = &self.kind else { return None };
+        let (xa, ya) = (v.x_axes.get(xi)?, v.y_axes.get(yi)?);
+        Some((xa.next_scaler(&self.st).to_pixels(x) as f64, ya.next_scaler(&self.st).to_pixels(y) as f64))
+    }
+
+    /// The runtime's point shape (Runtime.Points): {series, seriesName, index, value, secondary, model}.
+    fn points_json(&self, points: &[(usize, PointId)]) -> crate::json::Json {
+        use crate::json::Json;
+        let num = |v: f64| if v.is_finite() { Json::Num(v) } else { Json::Null };
+        let mut out = Vec::with_capacity(points.len());
+        for &(si, pid) in points {
+            let Some(p) = self.st.scene.points.get(pid) else { continue };
+            let s = self.series.get(si);
+            let text = |t: Option<&String>| t.map(|t| Json::Str(t.clone())).unwrap_or(Json::Null);
+            out.push(Json::Obj(vec![
+                ("series".into(), text(s.and_then(|s| s.spec_id.as_ref()))),
+                ("seriesName".into(), text(s.and_then(|s| s.name.as_ref()))),
+                ("index".into(), Json::Num(p.entity_index as f64)),
+                ("value".into(), num(p.y)),
+                ("secondary".into(), num(p.x)),
+                ("model".into(), s.map(|s| s.model_json(p.entity_index)).unwrap_or(Json::Null)),
+            ]));
+        }
+        Json::Arr(out)
+    }
+
+    /// Raises a chart event (its JSON, {"event", "chart", ...payload}, is built when a behavior or the host reads it).
+    fn raise(&mut self, name: &'static str, payload: Vec<(String, crate::json::Json)>) {
+        self.events.push(Event { name, payload });
+    }
+
+    /// The runtime's pointer event (Runtime.Pointer): {"pointer", "pressed", "data" (a cartesian chart),
+    /// "points"}, raised after the chart's handler ran. `kind`: "pointerDown", "pointerMove" or "pointerUp";
+    /// `pressed`: the host's button state (true from the down, false from the up).
+    pub fn raise_pointer(&mut self, kind: &'static str, x: f32, y: f32, pressed: bool) {
+        use crate::json::Json;
+        let (xd, yd) = (x as f64, y as f64);
+        let mut payload = vec![
+            ("pointer".to_string(), Json::Arr(vec![Json::Num(xd), Json::Num(yd)])),
+            ("pressed".to_string(), Json::Bool(pressed)),
+        ];
+        if matches!(self.kind, ChartKind::Cartesian(_)) {
+            let (dx, dy) = self.pixels_to_data(xd, yd, 0, 0).unwrap_or((f64::NAN, f64::NAN));
+            let num = |v: f64| if v.is_finite() { Json::Num(v) } else { Json::Null };
+            payload.push(("data".to_string(), Json::Arr(vec![num(dx), num(dy)])));
+        }
+        let points = self.points_at(x, y);
+        payload.push(("points".to_string(), points));
+        self.raise(kind, payload);
+    }
+
+    /// CoreAxis.InvalidateCrosshair for one axis of a cartesian chart: nothing without a crosshair paint or with
+    /// the pointer out of the draw margin; with snapping, the line goes to the closest point of the axis' visible
+    /// series (FindClosestPoint).
+    fn invalidate_crosshair(
+        st: &mut ChartState,
+        series: &mut [Series],
+        v: &mut CartesianView,
+        orientation: Orientation,
+        index: usize,
+        pointer: (f32, f32),
+    ) {
+        let axis = if orientation == Orientation::X { &v.x_axes[index] } else { &v.y_axes[index] };
+        if axis.crosshair_paint.is_none() {
+            return;
+        }
+        let (lx, ly) = st.draw_margin_location;
+        let (w, h) = st.draw_margin_size;
+        if pointer.0 < lx || pointer.0 > lx + w || pointer.1 < ly || pointer.1 > ly + h {
+            return;
+        }
+        let scale = axis.next_scaler(st);
+        let px = if orientation == Orientation::X { pointer.0 } else { pointer.1 };
+        let (at, value) = if axis.crosshair_snap_enabled {
+            // FindClosestPoint over the visible series that scale at this axis
+            let on_axis = |s: &Series| {
+                s.is_visible
+                    && if orientation == Orientation::X { s.scales_x_at == index } else { s.scales_y_at == index }
+            };
+            let strategy = Self::strategy_of(series.iter().filter(|s| on_axis(s)));
+            let now = st.scene.time.now_ticks();
+            let mut closest: Option<(PointId, f64)> = None;
+            for s in series.iter_mut().filter(|s| on_axis(s)) {
+                let Some(&p) = s.find_points_in_position(&mut st.scene, pointer, strategy, now).first() else {
+                    continue;
+                };
+                let d = st.scene.points[p].hover_area.map(|a| a.distance_to(pointer, strategy)).unwrap_or(f64::NAN);
+                if closest.is_none_or(|(_, cd)| d < cd) {
+                    closest = Some((p, d));
+                }
+            }
+            match closest {
+                Some((p, _)) => {
+                    let pm = &st.scene.points[p];
+                    let c = if orientation == Orientation::X { pm.x } else { pm.y };
+                    (scale.to_pixels(c), c)
+                }
+                None => (scale.to_pixels(px as f64), scale.to_chart_values(px as f64)),
+            }
+        } else {
+            (px, scale.to_chart_values(px as f64))
+        };
+        let axis = if orientation == Orientation::X { &mut v.x_axes[index] } else { &mut v.y_axes[index] };
+        axis.draw_crosshair(st, at, value);
+    }
+
+    /// Chart.Unload (a view leaving the visual tree, SourceGenDrawnView's Unloaded): the canvas drops its paint
+    /// tasks (CoreMotionCanvas.Dispose: each paint forgets the canvas' geometries), the visuals collector and the
+    /// hovered points are cleared (without leaving their hover state), and a cartesian chart drops its virtual axes
+    /// and its crosshairs list. Nothing is measured until [`Chart::attach`].
+    pub fn detach(&mut self) {
+        self.loaded = false;
+        self.active_points.clear();
+        // _everMeasuredElements and _toDeleteElements: the series removed before the unload are never collected
+        self.removed_series.clear();
+        match &mut self.kind {
+            ChartKind::Cartesian(v) => {
+                if v.virtual_x {
+                    v.x_axes.clear();
+                    v.virtual_x = false;
+                }
+                if v.virtual_y {
+                    v.y_axes.clear();
+                    v.virtual_y = false;
+                }
+                self.crosshair_ready = false;
+            }
+            ChartKind::Pie(_) => {}
+            ChartKind::Polar(v) => v.ever_measured.clear(),
+        }
+        self.st.canvas.dispose(&mut self.st.scene);
+    }
+
+    /// Chart.Load (the view is in the visual tree again): an update is requested.
+    pub fn attach(&mut self) {
+        self.loaded = true;
+        self.pending = true;
+    }
+
+    /// Chart.DrawToolTip, up to HoveredPointsChanged: the hovered points enter (their hover state) and the ones left
+    /// leave; raises the event when they changed. None when the pointer is out of the draw margin (DrawToolTip
+    /// returns false).
+    pub fn hover_enter(&mut self) -> Option<Hover> {
         let (x, y) = self.pointer_position;
         let (lx, ly) = self.st.draw_margin_location;
         let (w, h) = self.st.draw_margin_size;
         if !self.is_pointer_in || x < lx || x > lx + w || y < ly || y > ly + h {
-            return false;
+            return None;
         }
         let hovered = self.find_hovered_points();
-        let mut added = 0;
+        let mut added: Vec<(usize, PointId)> = Vec::new();
         for &(si, p) in hovered.iter() {
             let active = self.active_points.iter().any(|&(_, a)| a == p);
             let pm = &self.st.scene.points[p];
@@ -1135,11 +1511,29 @@ impl Chart {
             if !active {
                 self.active_points.push((si, p));
             }
-            added += 1;
+            if !added.iter().any(|&(_, a)| a == p) {
+                added.push((si, p));
+            }
             self.st.scene.points[p].hover_key = key;
         }
-        let removed = self.clean_hovered_points(&hovered);
-        let changed = added > 0 || removed > 0;
+        let (removed, removed_points) = self.clean_hovered_points(&hovered);
+        let changed = !added.is_empty() || removed > 0;
+        if changed {
+            // View.OnHoveredPointsChanged(added, removed)
+            let points = self.points_json(&added);
+            let previous = self.points_json(&removed_points);
+            self.raise("hoveredPointsChanged", vec![("points".into(), points), ("previous".into(), previous)]);
+        }
+        Some(Hover { hovered, changed })
+    }
+
+    /// Chart.DrawToolTip, after HoveredPointsChanged: the tooltip shows the hovered points (when they changed) or
+    /// hides. Returns DrawToolTip's result (the tooltip is open). A point whose series an event handler removed in
+    /// between is left out.
+    pub fn hover_show(&mut self, h: Hover) -> bool {
+        let Hover { mut hovered, changed } = h;
+        let n = self.series.len();
+        hovered.retain(|&(si, p)| si < n && self.st.scene.points.get(p).is_some());
         if hovered.is_empty() || self.tooltip_position == TooltipPosition::Hidden {
             self.is_tooltip_open = false;
             self.tooltip.hide(&mut self.st);
@@ -1164,10 +1558,10 @@ impl Chart {
         true
     }
 
-    /// CleanHoveredPoints: the active points no longer hovered leave.
-    fn clean_hovered_points(&mut self, hovered: &[(usize, PointId)]) -> usize {
+    /// CleanHoveredPoints: the active points no longer hovered leave; returns how many, and which.
+    fn clean_hovered_points(&mut self, hovered: &[(usize, PointId)]) -> (usize, Vec<(usize, PointId)>) {
         let active = std::mem::take(&mut self.active_points);
-        let mut removed = 0;
+        let mut removed = Vec::new();
         for (si, p) in active {
             if hovered.iter().any(|&(_, q)| q == p) {
                 self.active_points.push((si, p));
@@ -1176,9 +1570,9 @@ impl Chart {
             if let Some(s) = self.series.get(si) {
                 s.on_pointer_left(&mut self.st.scene, p);
             }
-            removed += 1;
+            removed.push((si, p));
         }
-        removed
+        (removed.len(), removed)
     }
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
@@ -1192,8 +1586,7 @@ impl Chart {
                 if !s.is_visible || !s.is_hoverable {
                     continue;
                 }
-                for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)
-                {
+                for p in s.find_points_in_position(&mut self.st.scene, pointer, FindingStrategy::CompareAll, now) {
                     out.push((i, p));
                 }
             }
@@ -1208,8 +1601,7 @@ impl Chart {
                 if !s.is_visible || s.pie().is_fill_series || !s.is_hoverable {
                     continue;
                 }
-                for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)
-                {
+                for p in s.find_points_in_position(&mut self.st.scene, pointer, FindingStrategy::CompareAll, now) {
                     out.push((i, p));
                 }
             }
@@ -1233,14 +1625,13 @@ impl Chart {
             };
         }
         let pointer = self.pointer_position;
+        let now = self.st.scene.time.now_ticks();
         let mut out = Vec::new();
         for (i, s) in self.series.iter_mut().enumerate() {
             if !s.is_visible || !s.is_hoverable {
                 continue;
             }
-            for p in
-                s.find_points_in_position(&mut self.st.scene.points, pointer, strategy, self.st.scene.time.now_ticks())
-            {
+            for p in s.find_points_in_position(&mut self.st.scene, pointer, strategy, now) {
                 out.push((i, p));
             }
         }

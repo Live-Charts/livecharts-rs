@@ -15,5 +15,8 @@
     "crosshairSnapEnabled": true,
     "labeler": "{value:N2}"
   }],
-  "test": { "pointer": [400, 300] }
+  "test": {
+    "pointer": [400, 300],
+    "steps": [{ "move": [400, 300] }, { "move": [250, 420] }, { "move": [700, 150] }, { "move": [880, 590] }]
+  }
 }

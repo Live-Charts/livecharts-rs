@@ -43,6 +43,7 @@ pub fn run(r: &Reference, suite: &str, spec_json: &str, table: &TableHost) -> Ou
     let mut frames: Vec<(String, Vec<f32>)> = Vec::new();
     let result = match suite {
         "anim" => animated(r, spec_json, &mut frames).map(|_| ()),
+        "steps" => stepped(r, spec_json, &mut frames).map(|_| ()),
         _ => settled(r, suite, spec_json, &mut frames),
     };
     api::set_clock(-1.0).expect("the engine is idle");
@@ -114,9 +115,9 @@ fn point(v: &serde_json::Value) -> Option<(f32, f32)> {
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
 }
 
-/// Pointer move with the hover pipeline (Internals.MovePointer in the oracle).
+/// The hover pipeline at a position, without the chart's pointer handler (Internals.MovePointer in the oracle).
 fn hover(h: usize, p: (f32, f32)) -> Result<(), Error> {
-    api::pointer(h, 0, p.0, p.1, 0.0)
+    api::hover(h, p.0, p.1)
 }
 
 fn settled(r: &Reference, suite: &str, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<(), Error> {
@@ -166,9 +167,12 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
             }
             let click = point(&e["click"]);
             if let Some(c) = click {
+                // the hover pipeline at the point, then the spec's pointer events (the oracle's Runtime.Pointer,
+                // which runs the "on" behaviors), without the chart's handlers
                 hover(charts[0], c)?;
-                api::pointer(charts[0], 1, c.0, c.1, 0.0)?;
-                api::pointer(charts[0], 2, c.0, c.1, 0.0)?;
+                api::pointer_event(charts[0], "move", c.0, c.1, false)?;
+                api::pointer_event(charts[0], "down", c.0, c.1, true)?;
+                api::pointer_event(charts[0], "up", c.0, c.1, false)?;
             }
             for &h in &charts {
                 api::measure(h)?;
@@ -185,6 +189,73 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
         api::set_clock(time as f64).expect("the engine is idle");
         for (i, &h) in charts.iter().enumerate() {
             out.push((format!("anim.c{i}.t{time}"), frame(h)?));
+        }
+        time += step;
+    }
+    Ok(doc)
+}
+
+/// Pointer input as a host forwards it (`lvc_pointer`): 0 move, 1 down, 2 up; a drag is a move while the button is
+/// down (the engine knows it is pressed).
+fn gesture(h: usize, kind: &str, x: f32, y: f32) -> Result<(), Error> {
+    let k = match kind {
+        "move" | "drag" => 0,
+        "down" => 1,
+        "up" => 2,
+        _ => return Err(Error::other(format!("unknown gesture '{kind}'"))),
+    };
+    api::pointer(h, k, x, y, 0.0)
+}
+
+/// The steps suite: the dynamic test's steps as a host forwards them (oracle/README.md): at each step, its pointer
+/// input on the first chart, its operations, a reattach, then one measure per chart; a frame every step of the
+/// clock. Returns the document (still loaded).
+pub fn stepped(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<usize, Error> {
+    let s = &r.doc["steps"];
+    let (from, to, step) =
+        (s["from"].as_i64().unwrap_or(0), s["to"].as_i64().unwrap_or(0), s["step"].as_i64().unwrap_or(50));
+    let empty = vec![];
+    let events = s["events"].as_array().unwrap_or(&empty);
+    let oracle_log: Vec<&str> =
+        r.suite("steps")["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+
+    api::set_clock(0.0).expect("the engine is idle");
+    let (doc, charts) = open(json, true)?;
+    let mut next = 0;
+    let mut time = from;
+    while time <= to {
+        while next < events.len() && events[next]["at"].as_i64().unwrap_or(0) <= time {
+            let e = &events[next];
+            next += 1;
+            let at = e["at"].as_i64().unwrap_or(0);
+            api::set_clock(at as f64).expect("the engine is idle");
+            for g in e["pointer"].as_array().into_iter().flatten() {
+                let (kind, x, y) =
+                    (g[0].as_str().unwrap_or(""), g[1].as_f64().unwrap_or(0.0), g[2].as_f64().unwrap_or(0.0));
+                gesture(charts[0], kind, x as f32, y as f32)?;
+            }
+            for op in e["ops"].as_array().into_iter().flatten() {
+                if let Err(err) = api::apply(doc, &op.to_string()) {
+                    let prefix = format!("t={at} op failed");
+                    if !oracle_log.iter().any(|l| l.starts_with(&prefix)) {
+                        return Err(err);
+                    }
+                }
+            }
+            if e["reattach"].as_bool() == Some(true) {
+                for &h in &charts {
+                    api::detach(h)?;
+                    api::attach(h)?;
+                }
+            }
+            for &h in &charts {
+                api::measure(h)?;
+            }
+            api::events(doc)?; // a host drains them
+        }
+        api::set_clock(time as f64).expect("the engine is idle");
+        for (i, &h) in charts.iter().enumerate() {
+            out.push((format!("steps.c{i}.t{time}"), frame(h)?));
         }
         time += step;
     }

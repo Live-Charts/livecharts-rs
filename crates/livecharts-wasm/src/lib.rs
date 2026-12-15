@@ -406,13 +406,40 @@ pub unsafe extern "C" fn lvc_apply(d: i32, p: *const u16, n: i32) -> i32 {
         |m| set_text(&apply_error(&format!("the engine panicked: {m}"))),
         || {
             let json = read_utf16(p, n);
-            let out = match api::apply(d as usize, &json) {
-                Ok(()) => "{\"ok\":true,\"result\":null}".to_string(),
+            let out = match api::apply_result(d as usize, &json) {
+                Ok(r) => {
+                    let mut s = String::from("{\"ok\":true,\"result\":");
+                    r.write(&mut s);
+                    s.push('}');
+                    s
+                }
                 Err(e) => apply_error(&e.to_string()),
             };
             set_text(&out)
         },
     )
+}
+
+/// The document's events since the last call, oldest first, as a JSON array in the text buffer (lvc_text,
+/// lvc_text_length): [{"event": "dataPointerDown", "chart": "chart0", ...}, ...]. The behaviors ("on") already ran;
+/// a host reads them after the call that raised them returns. Returns the array's length in UTF-16 code units, or
+/// -1 (no such document: lvc_text has the error).
+#[no_mangle]
+pub extern "C" fn lvc_events(d: i32) -> i32 {
+    guard(panicked, || match api::events(d as usize) {
+        Ok(events) => {
+            let mut s = String::from("[");
+            for (i, e) in events.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                s.push_str(e);
+            }
+            s.push(']');
+            set_text(&s)
+        }
+        Err(e) => fail(e),
+    })
 }
 
 #[no_mangle]

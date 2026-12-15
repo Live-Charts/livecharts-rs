@@ -750,6 +750,16 @@ impl Geom {
         l.background.set(Background { color: c, empty: false }, self.now, &self.transitions, &mut self.valid)
     }
 
+    /// Sets a label's Background to a color, or to LvcColor.Empty (None) (Label kind only).
+    pub fn set_background_opt(&mut self, c: Option<Color>) {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        let b = match c {
+            Some(color) => Background { color, empty: false },
+            None => Background::EMPTY,
+        };
+        l.background.set(b, self.now, &self.transitions, &mut self.valid)
+    }
+
     pub fn label_ref(&self) -> &LabelState {
         match &self.state {
             KindState::Label(l) => l,
@@ -1830,6 +1840,20 @@ impl MotionCanvas {
 
     pub fn invalidate(&mut self) {
         self.valid = false;
+    }
+
+    /// CoreMotionCanvas.Dispose (Clean): each paint task forgets its geometries on this canvas (ReleaseCanvas), the
+    /// zones are new (no tasks, no clips), and the canvas is valid (no frame until something invalidates it).
+    pub fn dispose(&mut self, sc: &mut Scene) {
+        for z in self.zones.iter() {
+            for (&p, _) in z.tasks.iter() {
+                if let Some(paint) = sc.paints.get_mut(p) {
+                    paint.release_canvas();
+                }
+            }
+        }
+        self.zones = Default::default();
+        self.valid = true;
     }
 
     /// The paints the canvas draws (the collector's roots).

@@ -2,7 +2,8 @@
 //!
 //! One cycle of a spec is its anim suite (drive.rs): load the spec with animations, run the schedule (the updates
 //! of the dynamic specs add, change and remove data; the pointer moves run the hover pipeline), record every frame,
-//! then remove the document. The engine is not reset between cycles, so whatever a removed document leaves behind
+//! then remove the document; then, for a spec with a steps suite that passes, the same with its steps (pointer input
+//! through the chart's handlers and the spec's behaviors, series instances changed, charts detached and attached). The engine is not reset between cycles, so whatever a removed document leaves behind
 //! stays on the heap. Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer), then
 //! the live heap (the counting allocator, alloc.rs) is the baseline, and every later cycle must end on it, byte for
 //! byte.
@@ -31,16 +32,28 @@ impl SpecLeak {
     }
 }
 
-fn cycle(r: &refs::Reference, json: &str) -> Result<(), String> {
+fn cycle(r: &refs::Reference, json: &str, steps: bool) -> Result<(), String> {
     let mut frames = Vec::new();
     let doc = drive::animated(r, json, &mut frames).map_err(|e| e.to_string())?;
-    drop(frames);
     api::remove(doc).map_err(|e| e.to_string())?;
     api::set_clock(-1.0).expect("the engine is idle");
+    if steps && r.has("steps") && r.error("steps").is_none() {
+        frames.clear();
+        let doc = drive::stepped(r, json, &mut frames).map_err(|e| e.to_string())?;
+        api::remove(doc).map_err(|e| e.to_string())?;
+        api::set_clock(-1.0).expect("the engine is idle");
+    }
+    drop(frames);
     Ok(())
 }
 
-pub fn run(refs_dir: &Path, corpus: &Path, names: &[String], cycles: usize) -> Vec<SpecLeak> {
+pub fn run(
+    refs_dir: &Path,
+    corpus: &Path,
+    names: &[String],
+    steps: &dyn Fn(&str) -> bool,
+    cycles: usize,
+) -> Vec<SpecLeak> {
     let mut out = Vec::new();
     for name in names {
         let r = refs::load(refs_dir, name).unwrap_or_else(|e| crate::fail(e));
@@ -48,8 +61,9 @@ pub fn run(refs_dir: &Path, corpus: &Path, names: &[String], cycles: usize) -> V
         api::reset().expect("the engine is idle between specs");
         // the growth list is allocated before the baseline: it must not count as the engine's
         let mut leak = SpecLeak { name: name.clone(), growth: Vec::with_capacity(cycles), error: None };
+        let steps = steps(name);
         for _ in 0..WARM_UP {
-            if let Err(e) = cycle(&r, &json) {
+            if let Err(e) = cycle(&r, &json, steps) {
                 leak.error = Some(e);
                 break;
             }
@@ -57,7 +71,7 @@ pub fn run(refs_dir: &Path, corpus: &Path, names: &[String], cycles: usize) -> V
         if leak.error.is_none() {
             let baseline = alloc::live() as i64;
             for _ in 0..cycles {
-                if let Err(e) = cycle(&r, &json) {
+                if let Err(e) = cycle(&r, &json, steps) {
                     leak.error = Some(e);
                     break;
                 }
@@ -116,8 +130,34 @@ pub const HEAT_STREAM: &str = r#"{"id": "chart", "legendPosition": "right", "leg
     "series": [{"type": "heat", "id": "heat", "values": [[0, 0, 10], [0, 1, 50], [1, 0, 30], [1, 1, 90], [2, 0, 70],
         [2, 1, 20]]}]}"#;
 
+/// The behaviors stream's chart: the spec's own handlers ("on", "state", "watch", SPEC.md 5d) append a point where
+/// the pointer goes down and remove the oldest, style the clicked and the hovered columns, toggle a state value and
+/// set an axis limit from it (a watched property: propertyChanged), all from pointer input.
+pub const BEHAVIOR_STREAM: &str = r##"{"id": "chart", "findingStrategy": "exactMatch",
+    "series": [
+        {"type": "column", "id": "bars", "values": [3, 5, 2, 6, 4, 7, 5, 8, 6, 9]},
+        {"type": "line", "id": "points", "values": [[0, 5], [3, 8], [7, 9]], "fill": null}],
+    "xAxes": [{"type": "axis", "id": "x"}], "yAxes": [{"type": "axis", "id": "y"}],
+    "state": {"flip": false, "limit": 0},
+    "watch": [{"target": "y", "properties": ["minLimit"]}],
+    "on": {
+        "pointerDown": [
+            {"op": "append", "target": "points", "values": [["=event.data.0", "=event.data.1"]]},
+            {"op": "remove", "target": "points", "index": 0},
+            {"op": "style", "forEach": "=event.points", "if": "=item.series == 'bars'", "target": "=item.series",
+                "index": "=item.index", "set": {"fill": "#ffff00"}}],
+        "pointerUp": [
+            {"op": "state", "set": {"flip": "=!state.flip"}},
+            {"op": "set", "target": "y", "path": "minLimit", "value": "=state.flip ? -2 : -1"}],
+        "hoveredPointsChanged": [
+            {"op": "style", "forEach": "=event.points", "if": "=item.series == 'bars'", "target": "=item.series",
+                "index": "=item.index", "set": {"stroke": {"type": "solid", "color": "#000000", "strokeThickness": 3}}},
+            {"op": "style", "forEach": "=event.previous", "if": "=item.series == 'bars'", "target": "=item.series",
+                "index": "=item.index", "set": {"stroke": null}}],
+        "propertyChanged": [{"op": "state", "set": {"limit": "=event.value"}}]}}"##;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 9] = [
+pub const STREAMS: [(&str, &str); 12] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -141,6 +181,20 @@ pub const STREAMS: [(&str, &str); 9] = [
         "stream/heat",
         "a heat cell appended and the oldest removed while hovered; the heat legend is new on every measure",
     ),
+    (
+        "stream/behaviors",
+        "the pointer moves, goes down and up over the chart (and leaves it every other step); the spec's handlers \
+         append and remove points, style the clicked and hovered columns, toggle state and set a watched axis limit",
+    ),
+    (
+        "stream/instances",
+        "the chart's series collection replaced by new instances (a column and a line, then a scatter and a step \
+         line), the pointer over them",
+    ),
+    (
+        "stream/reattach",
+        "the chart detached, its data changed while detached, attached again, then the pointer over it",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -157,6 +211,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             "stream/polar" => POLAR_STREAM,
             "stream/financial" => FINANCIAL_STREAM,
             "stream/heat" => HEAT_STREAM,
+            "stream/behaviors" => BEHAVIOR_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
@@ -331,11 +386,54 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     api::pointer(h, 0, 100.0 + v as f32 * 60.0, 150.0 + (i % 2) as f32 * 300.0, 0.0)?;
                     settle(&mut clock)?;
                 }
+                "stream/behaviors" => {
+                    let (x, y) = (v as f32 * 85.0 + 60.0, 250.0 + (i % 3) as f32 * 100.0);
+                    api::pointer(h, 0, x, y, 0.0)?;
+                    api::pointer(h, 1, x, y, 0.0)?;
+                    api::pointer(h, 2, x, y, 0.0)?;
+                    if i % 2 == 1 {
+                        api::pointer(h, 3, x, y, 0.0)?;
+                    }
+                    settle(&mut clock)?;
+                }
+                "stream/instances" => {
+                    let series = if i % 2 == 0 {
+                        format!(
+                            r#"[{{"type": "column", "values": [3, 1, {v}, 2, 5]}}, {{"type": "line", "values": [1, 2, 3, {v}, 1]}}]"#
+                        )
+                    } else {
+                        format!(
+                            r#"[{{"type": "scatter", "values": [[0, 1], [1, {v}], [2, 3]]}}, {{"type": "stepLine", "values": [2, {v}, 1, 4]}}]"#
+                        )
+                    };
+                    api::apply(
+                        doc,
+                        &format!(r#"{{"op": "set", "target": "chart", "path": "series", "value": {series}}}"#),
+                    )?;
+                    api::measure(h)?;
+                    api::pointer(h, 0, v as f32 * 90.0 + 10.0, 300.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/reattach" => {
+                    api::detach(h)?;
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "append", "target": "line", "values": [{v}]}}, {{"op": "remove", "target": "line", "index": 0}}]"#
+                        ),
+                    )?;
+                    api::measure(h)?; // detached: nothing happens
+                    api::attach(h)?;
+                    api::pointer(h, 0, v as f32 * 90.0 + 10.0, 300.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
                 _ => {
                     api::pointer(h, 0, v as f32 * 90.0 + 10.0, 300.0, 0.0)?;
                     settle(&mut clock)?;
                 }
             }
+            // a host drains the events (the queue keeps at most EVENT_CAPACITY)
+            api::events(doc)?;
             if (i + 1) % PERIOD == 0 && i + 1 >= PERIOD * WARM_UP {
                 // what the chart no longer reaches is garbage, not a leak: collect it before reading the heap
                 api::collect()?;

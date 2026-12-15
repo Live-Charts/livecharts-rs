@@ -246,6 +246,23 @@ exports.
   page would have to load its documents again). Tested in CI by `test-glue/trap.mjs`, which loads a build with the
   test-only `lvc_test_panic` export (feature `panic-test`) through the glue in node.
 
+## Events in the Rust engine's wasm exports (step 8)
+
+The Rust engine does not implement `lvc.h` yet (PLAN.md step 13); its wasm build keeps the spike's `lvc_*` exports.
+Step 8 adds events to them without changing `lvc.h`, whose event design they follow (queued per document, delivered
+on the host's thread after the call, capped at 4096 with drop-oldest):
+
+- `lvc_pointer(chart, kind, x, y, value)` runs the chart's own handler (0 move, 1 down, 2 up, 3 leave), the hover it
+  requests, and the spec's pointer events with their behaviors (SPEC.md 5b, 5d), before it returns. The wheel (4) and
+  panning stay "not ported yet" (step 12) and, as before, are ignored. The JS glue now schedules the update throttle
+  after it, since a behavior can change the data.
+- `lvc_events(document)` (new) drains the document's events: the text buffer (`lvc_text`) holds a JSON array of
+  them, oldest first, and the call returns its length (-1 and the error for an unknown document).
+- `lvc_apply` returns the last operation's result: `{"ok": true, "result": [x, y]}` for a `pixelsToData` or
+  `dataToPixels` command, `null` otherwise.
+
+The C header test is unchanged: `lvc.h` did not change.
+
 ## Thread model
 
 From the header (THREADS):

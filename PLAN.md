@@ -137,7 +137,8 @@ included), and the settled suites that hover a point (samples/Axes.LabelsRotatio
 samples/General.UserDefinedTypes, samples/Axes.LabelsFormat, samples/Axes.LabelsFormat2). The crosshair keys load, but no reference draws a
 crosshair: only a measure after a pointer move draws one (`InvalidateCrosshair`), and the driver never measures
 then. A measure that would draw one fails as not ported yet, until a spec checks it (step 12, with the pointer
-events).
+events). Step 8 gave the oracle a suite that forwards pointer input through the chart's own handlers, and the
+crosshairs were ported there.
 
 Deferred, with reason: samples/General.TemplatedTooltips moves to step 11. Its tooltip template draws a
 `variableSVGPathGeometry`, and an SVG path geometry needs the `SKPath.GetTightBounds` port of step 11.
@@ -274,7 +275,33 @@ on the new kinds stay unported (no spec covers them). Nothing was deferred.
 The complete update API (SPEC.md 5a: every operation, on every object kind), the event channel (5b), behaviors in
 the spec (5d: event → operations, `forEach`, `if`, `state`), pointer input as a host forwards it (move, down, up),
 changing a series instance, dispose and reattach.
-Specs (8): `samples/Events.AddPointOnClick`, `samples/Events.Tutorial`, `samples/Test.ChangeSeriesInstance`, `samples/Test.Dispose`, `samples/VisualTest.ReattachVisual`, `dynamic/Events.AddPointOnClick`, `dynamic/Events.Tutorial`, `animation/Test.ChangeSeriesInstance`.
+Specs (5): `samples/Events.AddPointOnClick`, `samples/Events.Tutorial`, `samples/VisualTest.ReattachVisual`, `dynamic/Events.AddPointOnClick`, `dynamic/Events.Tutorial`.
+
+Done: the oracle got a fourth suite, `steps` (oracle/README.md): a dynamic test's steps as a host forwards them, with
+pointer input through the chart's own handlers (`InvokePointerMove`, `InvokePointerDown`, `InvokePointerUp`) instead
+of the hover pipeline alone, so crosshairs and `DataPointerDown` are checked for the first time. The corpus gained
+pointer steps over samples/Axes.Crosshairs and a steps test for samples/VisualTest.ReattachVisual (two reattaches of
+its three charts, and new series instances on each, the operation of Test.ChangeSeriesInstance). The references
+only gained suites: 13 steps suites, 12 with frames (1,088 frames; dynamic/General.Scrollable's needs panning and
+is skipped by the oracle), and no existing reference changed. The engine got the update API's remaining operations
+(`update` by key, `style`, `command` with `pixelsToData` and `dataToPixels`, `set` of a chart's series collection,
+`state`), the event channel (`pointerDown`, `pointerMove`, `pointerUp` with the points under the pointer and the data
+coordinates, `dataPointerDown`, `hoveredPointsChanged`, `updateStarted`, `propertyChanged` for watched properties),
+behaviors (`on`, `forEach`, `if`, `state`, expressions evaluated first, the depth guard), the chart's pointer
+handlers (crosshairs: `CoreAxis.InvalidateCrosshair` with the snap to the closest point; the column series'
+exact-match hit test), and dispose and reattach (`Chart.Unload`: the canvas disposed, the virtual axes and crosshairs
+dropped; `Chart.Load`). The events run their behaviors between the chart's steps, never inside them (ARCHITECTURE.md,
+"Events and behaviors"). All five specs pass every suite they have, with and without GC stress; so do the steps
+suites of every other spec that has one, including samples/Axes.Crosshairs and samples/Bars.Race (whose duplicated
+items made the port copy LiveCharts' lazy bounds). The leak test runs the steps suites and three more long-lived
+charts (`stream/behaviors`, `stream/instances`, `stream/reattach`); every case returns to its baseline. The ownership
+counts did not change; a chart is 2040 -> 2072 bytes (the events it raised, the pointer state), a series 1336 ->
+1344 (its uid) and an axis 832 -> 856 (its crosshair geometries). The wheel, panning and zooming sections stay step
+12.
+
+Deferred, with reason: samples/Test.ChangeSeriesInstance, animation/Test.ChangeSeriesInstance and samples/Test.Dispose
+move to step 10. Each has a fourth chart that is a map (`GeoMap`), so none of them loads before maps are ported; their
+cartesian, pie and polar charts are what samples/VisualTest.ReattachVisual's steps now check.
 
 ### 9. Treemap and sankey
 
@@ -285,7 +312,7 @@ Specs (2): `samples/Treemaps.Basic`, `samples/Sankeys.Basic`.
 
 `GeoMap`: GeoJSON parsing, projections (Mercator, orthographic), the built-in world map (or a host-provided one),
 heat lands, markers on maps, globe rotation (`rotateTo`, one measure per validated frame).
-Specs (8): `samples/Maps.World`, `samples/Maps.CustomMap`, `samples/Maps.MarkersOnMap`, `samples/Maps.OrthographicWorld`, `samples/Maps.RotatingOrthographic`, `animation/Maps.World`, `animation/Maps.OrthographicWorld`, `animation/Maps.RotatingOrthographic`.
+Specs (11): `samples/Maps.World`, `samples/Maps.CustomMap`, `samples/Maps.MarkersOnMap`, `samples/Maps.OrthographicWorld`, `samples/Maps.RotatingOrthographic`, `animation/Maps.World`, `animation/Maps.OrthographicWorld`, `animation/Maps.RotatingOrthographic`, `samples/Test.ChangeSeriesInstance`, `samples/Test.Dispose`, `animation/Test.ChangeSeriesInstance` (from step 8: a map is one of their charts).
 
 ### 11. Visual elements, drawn and custom geometries, SVG paths
 

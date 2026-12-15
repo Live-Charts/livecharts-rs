@@ -656,6 +656,8 @@ pub struct Series {
     /// per fetch and only reads it).
     empty_point: Option<PointId>,
     pub series_id: i32,
+    /// The series' identity in a polar chart's visuals collector (0 until it is measured there).
+    pub uid: u32,
     pub themed: bool,
     pub user_set: Vec<&'static str>,
     pub zindex: f64,
@@ -918,6 +920,7 @@ impl Series {
             entities: Arena::default(),
             empty_point: None,
             series_id: -1,
+            uid: 0,
             themed: false,
             user_set: Vec::new(),
             zindex: 0.0,
@@ -1311,14 +1314,28 @@ impl Series {
 
     /// Series.FindPointsInPosition: the fetched points whose hover area is under the pointer (only the closest
     /// one with the "take closest" strategies).
+    ///
+    /// BarSeries overrides ExactMatch: the points whose drawn bar (its current, animated rectangle) contains the
+    /// pointer, strictly.
     pub fn find_points_in_position(
         &mut self,
-        points: &mut Arena<Point>,
+        sc: &mut Scene,
         pointer: (f32, f32),
         strategy: crate::hover::FindingStrategy,
         now: i64,
     ) -> Vec<PointId> {
-        let mut found: Vec<PointId> = self.fetch(points, now);
+        let mut found: Vec<PointId> = self.fetch(&mut sc.points, now);
+        if strategy == crate::hover::FindingStrategy::ExactMatch && self.kind == SeriesKind::Column {
+            found.retain(|&p| {
+                let Some(v) = sc.points[p].visual else { return false };
+                let g = &mut sc.geoms[v];
+                let (w, h) = (g.width(), g.height());
+                let (x, y) = sc.xy(v);
+                pointer.0 > x && pointer.0 < x + w && pointer.1 > y && pointer.1 < y + h
+            });
+            return found;
+        }
+        let points = &sc.points;
         found.retain(|&p| points[p].hover_area.map(|ha| ha.is_pointer_over(pointer, strategy)).unwrap_or(false));
         if strategy.takes_closest() && !found.is_empty() {
             // OrderBy (stable) on the distance, then the first
@@ -1357,6 +1374,67 @@ impl Series {
         }
     }
 
+    /// Runtime.ToJson of the item at `index` (a point's DataSource): a plain value is its number, an entity its
+    /// model's scalar properties (camelCase, in the oracle's reflection order), a SpecModel its fields.
+    pub fn model_json(&self, index: i32) -> Json {
+        let num = |v: Option<f64>| match v {
+            Some(v) if v.is_finite() => Json::Num(v),
+            _ => Json::Null,
+        };
+        let date = |t: Option<f64>| match t {
+            Some(t) => crate::format::date_time(t as i64, "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffff")
+                .map(Json::Str)
+                .unwrap_or(Json::Null),
+            None => Json::Null,
+        };
+        let obj = |fields: Vec<(&str, Json)>| Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let Some(item) = usize::try_from(index).ok().and_then(|i| self.values.get(i)) else { return Json::Null };
+        let e = match item {
+            Item::Plain(v) => return num(*v),
+            Item::Null => return Json::Null,
+            Item::Entity(e) => *e,
+        };
+        let Some(entity) = self.entities.get(e) else { return Json::Null };
+        match (&entity.model, self.model) {
+            (Model::Value(v), _) => obj(vec![("value", num(*v))]),
+            (Model::Point(x, y), ModelKind::DateTimePoint) => obj(vec![("dateTime", date(*x)), ("value", num(*y))]),
+            (Model::Point(_, y), ModelKind::TimeSpanPoint) => obj(vec![("value", num(*y))]),
+            (Model::Point(a, r), ModelKind::PolarPoint) => obj(vec![("angle", num(*a)), ("radius", num(*r))]),
+            (Model::Point(x, y), _) => obj(vec![("x", num(*x)), ("y", num(*y))]),
+            (Model::Weighted(x, y, w), _) => obj(vec![("x", num(*x)), ("y", num(*y)), ("weight", num(*w))]),
+            (Model::Object(fields), _) => Json::Obj(fields.clone()),
+            (Model::Range(low, high), _) => obj(vec![("low", num(*low)), ("high", num(*high))]),
+            (Model::Financial([d, h, o, c, l]), _) => obj(vec![
+                ("date", date(Some(*d))),
+                ("high", num(Some(*h))),
+                ("open", num(Some(*o))),
+                ("close", num(Some(*c))),
+                ("low", num(Some(*l))),
+            ]),
+            (Model::Box([max, q3, q1, min, median]), _) => obj(vec![
+                ("max", num(Some(*max))),
+                ("thirdQuartile", num(Some(*q3))),
+                ("firtQuartile", num(Some(*q1))), // sic: BoxValue.FirtQuartile
+                ("min", num(Some(*min))),
+                ("median", num(Some(*median))),
+            ]),
+            (Model::ErrorValue(y, i, j), _) => {
+                obj(vec![("y", num(*y)), ("yErrorI", num(Some(*i))), ("yErrorJ", num(Some(*j)))])
+            }
+            (Model::ErrorPoint(m), kind) => {
+                let x = if kind == ModelKind::ErrorDateTimePoint { ("dateTime", date(m.x)) } else { ("x", num(m.x)) };
+                obj(vec![
+                    x,
+                    ("y", num(m.y)),
+                    ("xErrorI", num(Some(m.error[0]))),
+                    ("xErrorJ", num(Some(m.error[1]))),
+                    ("yErrorI", num(Some(m.error[2]))),
+                    ("yErrorJ", num(Some(m.error[3]))),
+                ])
+            }
+        }
+    }
+
     pub fn is_column(&self) -> bool {
         self.kind == SeriesKind::Column
     }
@@ -1373,10 +1451,18 @@ impl Series {
     pub(crate) fn fetch_into(&mut self, points: &mut Arena<Point>, now: i64, out: &mut Vec<PointId>) {
         out.clear();
         out.reserve(self.values.len());
+        self.fetch_each(points, now, |_, p| out.push(p));
+    }
+
+    /// DataFactory.Fetch as C# enumerates it, lazily: `f` sees each point right after its coordinate is set. An item
+    /// that is twice in the values (the same object) is one point, seen twice, each time with that position's
+    /// coordinate (what the bounds count).
+    fn fetch_each(&mut self, points: &mut Arena<Point>, now: i64, mut f: impl FnMut(&Arena<Point>, PointId)) {
         for (index, item) in self.values.iter().enumerate() {
             match item {
                 Item::Plain(None) | Item::Null => {
-                    out.push(*self.empty_point.get_or_insert_with(|| points.add(Point::empty())));
+                    let e = *self.empty_point.get_or_insert_with(|| points.add(Point::empty()));
+                    f(points, e);
                 }
                 Item::Plain(Some(v)) => {
                     let next_id = &mut self.next_point_id;
@@ -1387,7 +1473,7 @@ impl Series {
                     let pm = &mut points[p];
                     pm.entity_index = index as i32;
                     pm.set_coordinate(Some(Coord::xyw(index as f64, *v, 0.0)));
-                    out.push(p);
+                    f(points, p);
                 }
                 Item::Entity(e) => {
                     let next_id = &mut self.next_point_id;
@@ -1443,7 +1529,7 @@ impl Series {
                     let pm = &mut points[p];
                     pm.entity_index = index as i32;
                     pm.set_coordinate(c);
-                    out.push(p);
+                    f(points, p);
                 }
             }
         }
@@ -1495,12 +1581,12 @@ impl Series {
         let mut previous: Option<(f64, f64)> = None;
         let key = self.stack_key();
         let mut stack = stack;
-        let mut fetched = std::mem::take(&mut self.scratch.fetched);
-        self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
-        for &p in fetched.iter() {
-            let p = &sc.points[p];
+        // lazily, as C# does: an object twice in the values counts at both of its positions
+        let now = sc.time.now_ticks();
+        self.fetch_each(&mut sc.points, now, |points, p| {
+            let p = &points[p];
             if p.empty {
-                continue;
+                return;
             }
             let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
             if let Some((ctx, pos)) = stack.as_mut() {
@@ -1538,8 +1624,7 @@ impl Series {
                 }
             }
             previous = Some((p.x, p.y));
-        }
-        self.scratch.fetched = fetched;
+        });
         b
     }
 

@@ -17,12 +17,6 @@ animation/Pies.AngularGauge	anim
 animation/Test.ChangeSeriesInstance	settled
 animation/Test.ChangeSeriesInstance	hover
 animation/Test.ChangeSeriesInstance	anim
-dynamic/Events.AddPointOnClick	settled
-dynamic/Events.AddPointOnClick	hover
-dynamic/Events.AddPointOnClick	anim
-dynamic/Events.Tutorial	settled
-dynamic/Events.Tutorial	hover
-dynamic/Events.Tutorial	anim
 dynamic/General.Scrollable	settled
 dynamic/General.Scrollable	hover
 dynamic/General.Scrollable	anim

@@ -81,6 +81,19 @@
   }
  ],
  "test": {
-  "crop": true
+  "crop": true,
+  "steps": [
+   {"move": [450, 300]},
+   {"reattach": true},
+   {"move": [200, 300]},
+   {"spec": [
+    {"op": "set", "target": "chart0", "path": "series", "value": [
+     {"type": "column", "values": [3, 1, 4, -1, 5, -2, 6]}, {"type": "line", "values": [1, 2, 3, 2, 1, 2, 3]}]},
+    {"op": "set", "target": "chart1", "path": "series", "value": [{"type": "pie", "values": [2]}, {"type": "pie", "values": [6]}]},
+    {"op": "set", "target": "chart2", "path": "series", "value": [{"type": "polarLine", "values": [3, 1, 4, 1, 5, 9, 2]}]}]},
+   {"move": [600, 250]},
+   {"reattach": true},
+   {"move": [300, 320]}
+  ]
  }
 }

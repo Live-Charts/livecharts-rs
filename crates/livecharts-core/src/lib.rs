@@ -20,6 +20,7 @@
 )]
 
 pub mod axis;
+pub mod behaviors;
 pub mod chart;
 pub mod drawing;
 pub mod elements;
@@ -173,6 +174,36 @@ pub mod api {
     /// [`Engine::pointer`].
     pub fn pointer(h: usize, kind: i32, x: f32, y: f32, value: f32) -> Result<(), Error> {
         with(|e| e.pointer(h, kind, x, y, value))?
+    }
+
+    /// [`Engine::apply_result`].
+    pub fn apply_result(doc: usize, json: &str) -> Result<json::Json, Error> {
+        with(|e| e.apply_result(doc, json))?
+    }
+
+    /// [`Engine::hover`].
+    pub fn hover(h: usize, x: f32, y: f32) -> Result<(), Error> {
+        with(|e| e.hover(h, x, y))?
+    }
+
+    /// [`Engine::pointer_event`].
+    pub fn pointer_event(h: usize, kind: &str, x: f32, y: f32, pressed: bool) -> Result<(), Error> {
+        with(|e| e.pointer_event(h, kind, x, y, pressed))?
+    }
+
+    /// [`Engine::detach`].
+    pub fn detach(h: usize) -> Result<(), Error> {
+        with(|e| e.detach(h))?
+    }
+
+    /// [`Engine::attach`].
+    pub fn attach(h: usize) -> Result<(), Error> {
+        with(|e| e.attach(h))?
+    }
+
+    /// [`Engine::events`].
+    pub fn events(doc: usize) -> Result<Vec<String>, Error> {
+        with(|e| e.events(doc))?
     }
 
     /// [`Engine::remove`].
@@ -419,6 +450,75 @@ mod tests {
         let text: Vec<f32> = std::iter::once(3.0).chain("tip".encode_utf16().map(|c| c as f32)).collect();
         assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "the tooltip was not drawn");
         assert_eq!(api::charts(doc).unwrap(), vec![h]);
+        api::reset().unwrap();
+    }
+
+    /// Messages in, state out: pointer input runs the chart's handler, then the spec's behaviors for the events it
+    /// raised, before the call returns; the host takes the same events afterwards, oldest first, from a queue that
+    /// keeps at most EVENT_CAPACITY of them.
+    #[test]
+    fn behaviors_run_before_the_call_returns_and_events_are_drained_after() {
+        let spec = r#"{"id": "chart", "series": [{"type": "line", "id": "points", "values": [[0, 5], [3, 8], [7, 9]]}],
+            "state": {"clicks": 0},
+            "on": {"pointerDown": [
+                {"op": "append", "target": "points", "values": [["=event.data.0", "=event.data.1"]]},
+                {"op": "state", "set": {"clicks": "=state.clicks + 1"}}],
+              "pointerUp": [{"op": "set", "if": "=state.clicks > 1", "target": "points", "path": "name", "value": "two"}]}}"#;
+        api::reset().unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        api::measure(h).unwrap();
+        let take = |doc| -> Vec<(String, String)> {
+            api::events(doc)
+                .unwrap()
+                .into_iter()
+                .map(|e| {
+                    (crate::json::parse(&e).unwrap().get("event").and_then(|x| x.as_str()).unwrap().to_string(), e)
+                })
+                .collect()
+        };
+        let names = |events: &[(String, String)]| events.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&take(doc)), ["updateStarted"]);
+        for _ in 0..2 {
+            api::pointer(h, 1, 300.0, 200.0, 0.0).unwrap();
+            api::pointer(h, 2, 300.0, 200.0, 0.0).unwrap();
+            api::measure(h).unwrap();
+        }
+        let events = take(doc);
+        // the hover the pointer down runs, and the measure's (the tooltip is open), raise hoveredPointsChanged when
+        // the hovered points change: the appended point is under the pointer
+        assert_eq!(
+            names(&events),
+            [
+                "dataPointerDown",
+                "hoveredPointsChanged",
+                "pointerDown",
+                "pointerUp",
+                "hoveredPointsChanged",
+                "updateStarted",
+                "dataPointerDown",
+                "pointerDown",
+                "pointerUp",
+                "updateStarted"
+            ]
+        );
+        assert!(api::events(doc).unwrap().is_empty());
+        // the first click's behavior appended a point under the pointer: the second click hits it (index 3)
+        assert!(events[6].1.contains("\"index\":3"), "{}", events[6].1);
+        let data = api::apply_result(
+            doc,
+            r#"{"op": "command", "target": "chart", "name": "pixelsToData", "args": {"point": [300, 200]}}"#,
+        )
+        .unwrap();
+        let mut text = String::new();
+        data.write(&mut text);
+        assert!(text.starts_with('['), "{text}");
+        // a host that never drains keeps the newest EVENT_CAPACITY events
+        for i in 0..crate::engine::EVENT_CAPACITY + 10 {
+            api::pointer(h, 0, 100.0 + (i % 400) as f32, 200.0, 0.0).unwrap();
+        }
+        assert_eq!(api::events(doc).unwrap().len(), crate::engine::EVENT_CAPACITY);
         api::reset().unwrap();
     }
 
