@@ -14,6 +14,13 @@ use crate::scene::{GeomId, Marker, PaintId, Scene};
 use crate::series::{Point, PointId, Series, SeriesContext, SeriesKind};
 use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
 
+/// An event as a chart raises it: its name and payload, without the JSON around them, so an event nobody handles
+/// (UpdateStarted on every measure) costs no allocation until the host reads it.
+pub struct Event {
+    pub name: &'static str,
+    pub payload: Vec<(String, crate::json::Json)>,
+}
+
 /// The hovered points between the two steps of the hover pipeline ([`Chart::hover_enter`], [`Chart::hover_show`]).
 pub struct Hover {
     hovered: Vec<(usize, PointId)>,
@@ -281,9 +288,9 @@ pub struct Chart {
     /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
     crosshair_ready: bool,
     /// The events the chart raised since the engine last took them (Chart's DataPointerDown, HoveredPointsChanged
-    /// and UpdateStarted), as their JSON payloads (spec/SPEC.md 5b): the engine moves them to the document's
+    /// and UpdateStarted, and the spec's pointer events; spec/SPEC.md 5b): the engine moves them to the document's
     /// outbox and runs the spec's behaviors after the call that raised them.
-    pub events: Vec<crate::json::Json>,
+    pub events: Vec<Event>,
     title_height: f32,
     legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
@@ -1368,20 +1375,15 @@ impl Chart {
         Json::Arr(out)
     }
 
-    /// Raises a chart event: {"event", "chart", ...payload}.
-    fn raise(&mut self, name: &str, payload: Vec<(String, crate::json::Json)>) {
-        use crate::json::Json;
-        let mut e = Vec::with_capacity(payload.len() + 2);
-        e.push(("event".to_string(), Json::Str(name.to_string())));
-        e.push(("chart".to_string(), Json::Str(self.spec_id.clone())));
-        e.extend(payload);
-        self.events.push(Json::Obj(e));
+    /// Raises a chart event (its JSON, {"event", "chart", ...payload}, is built when a behavior or the host reads it).
+    fn raise(&mut self, name: &'static str, payload: Vec<(String, crate::json::Json)>) {
+        self.events.push(Event { name, payload });
     }
 
     /// The runtime's pointer event (Runtime.Pointer): {"pointer", "pressed", "data" (a cartesian chart),
     /// "points"}, raised after the chart's handler ran. `kind`: "pointerDown", "pointerMove" or "pointerUp";
     /// `pressed`: the host's button state (true from the down, false from the up).
-    pub fn raise_pointer(&mut self, kind: &str, x: f32, y: f32, pressed: bool) {
+    pub fn raise_pointer(&mut self, kind: &'static str, x: f32, y: f32, pressed: bool) {
         use crate::json::Json;
         let (xd, yd) = (x as f64, y as f64);
         let mut payload = vec![

@@ -7,7 +7,7 @@
 //! and refuses a nested call there ("the engine is busy").
 
 use crate::behaviors::{Behaviors, MAX_DEPTH};
-use crate::chart::Chart;
+use crate::chart::{Chart, Event};
 use crate::json::Json;
 use crate::recorder::Recorder;
 use crate::{functions, host, motion, spec, Error};
@@ -21,14 +21,15 @@ pub const EVENT_CAPACITY: usize = 4096;
 pub struct Document {
     pub charts: Vec<usize>,                      // chart handles
     pub ids: Vec<(String, usize, spec::Target)>, // spec id -> (chart handle, the object in the chart)
-    /// The events raised and not yet taken by the host ([`Engine::events`]), oldest first.
-    pub outbox: VecDeque<Json>,
+    /// The events raised and not yet taken by the host ([`Engine::events`]), oldest first, with the handle of the
+    /// chart that raised them (None: a watched property's propertyChanged).
+    pub outbox: VecDeque<(Option<usize>, Event)>,
     /// The spec's "on", "state" and "watch" (SPEC.md 5d); None when it has none.
     pub behaviors: Option<Box<Behaviors>>,
 }
 
 impl Document {
-    fn push_event(&mut self, e: Json) {
+    fn push_event(&mut self, e: (Option<usize>, Event)) {
         if self.outbox.len() == EVENT_CAPACITY {
             self.outbox.pop_front();
         }
@@ -109,6 +110,8 @@ pub struct Engine {
     pub clock: motion::Clock,
     /// The clock as the current (or last) engine call read it, once.
     pub time: motion::Time,
+    /// The events [`Engine::dispatch`] took from the charts (reused, so a call that raised nothing allocates nothing).
+    raised: Vec<(Option<usize>, Event)>,
 }
 
 impl Default for Engine {
@@ -122,6 +125,7 @@ impl Default for Engine {
             functions: functions::Functions::default(),
             clock: motion::Clock::default(),
             time: motion::Time::default(),
+            raised: Vec::new(),
         }
     }
 }
@@ -372,14 +376,27 @@ impl Engine {
     /// Takes the document's events, oldest first, as JSON texts (spec/SPEC.md 5b): {"event", "chart", ...}.
     pub fn events(&mut self, doc: usize) -> Result<Vec<String>, Error> {
         let d = self.documents.get_mut(doc).ok_or_else(|| Error::other(format!("no document {doc}")))?;
-        Ok(d.outbox
-            .drain(..)
-            .map(|e| {
+        let outbox = std::mem::take(&mut d.outbox);
+        Ok(outbox
+            .into_iter()
+            .map(|(chart, e)| {
                 let mut s = String::new();
-                e.write(&mut s);
+                self.event_json(chart, e).write(&mut s);
                 s
             })
             .collect())
+    }
+
+    /// An event's JSON: {"event", "chart" (the chart's spec id, for a chart's event), ...payload}.
+    fn event_json(&self, chart: Option<usize>, e: Event) -> Json {
+        let mut o = Vec::with_capacity(e.payload.len() + 2);
+        o.push(("event".to_string(), Json::Str(e.name.to_string())));
+        if let Some(h) = chart {
+            let id = self.charts.get(h).map(|c| c.spec_id.clone()).unwrap_or_default();
+            o.push(("chart".to_string(), Json::Str(id)));
+        }
+        o.extend(e.payload);
+        Json::Obj(o)
     }
 
     /// The document a chart belongs to.
@@ -398,21 +415,19 @@ impl Engine {
     /// order, each followed by its behavior (the first failure is the call's error; the rest still run).
     fn dispatch(&mut self, doc: usize) -> Result<(), Error> {
         let mut result = Ok(());
+        let mut raised = std::mem::take(&mut self.raised);
         loop {
-            let charts = match self.documents.get(doc) {
-                Some(d) => d.charts.clone(),
-                None => return result,
-            };
-            let mut raised = Vec::new();
-            for h in charts {
+            let Some(d) = self.documents.get(doc) else { break };
+            for &h in &d.charts {
                 if let Some(c) = self.charts.get_mut(h) {
-                    raised.append(&mut c.events);
+                    raised.extend(c.events.drain(..).map(|e| (Some(h), e)));
                 }
             }
             if raised.is_empty() {
-                return result;
+                break;
             }
-            for e in raised {
+            // handled in order; the events their behaviors raise are taken on the next turn
+            for e in raised.drain(..) {
                 if let Err(err) = self.handle(doc, e, 0) {
                     if result.is_ok() {
                         result = Err(err);
@@ -420,21 +435,27 @@ impl Engine {
                 }
             }
         }
+        self.raised = raised;
+        result
     }
 
     /// Runtime.Emit and Handle: the event goes to the outbox, then its handler's operations run (all of their
     /// expressions evaluated first), stopping at the first that fails.
-    fn handle(&mut self, doc: usize, event: Json, depth: usize) -> Result<(), Error> {
+    fn handle(&mut self, doc: usize, event: (Option<usize>, Event), depth: usize) -> Result<(), Error> {
         let now = self.time.now_ticks();
-        let Some(d) = self.documents.get_mut(doc) else { return Ok(()) };
+        let Some(d) = self.documents.get(doc) else { return Ok(()) };
         let ops = match &d.behaviors {
             Some(b) if depth <= MAX_DEPTH => {
-                let name = event.get("event").and_then(|x| x.as_str()).unwrap_or("");
-                let chart = event.get("chart").and_then(|x| x.as_str());
-                b.handler(name, chart).map(|ops| b.resolve(ops, &event, now))
+                let chart = event.0.and_then(|h| self.charts.get(h)).map(|c| c.spec_id.as_str());
+                b.handler(event.1.name, chart).map(|ops| {
+                    // the payload as the behaviors read it (`event.points`...)
+                    let json = self.event_json(event.0, Event { name: event.1.name, payload: event.1.payload.clone() });
+                    b.resolve(ops, &json, now)
+                })
             }
             _ => None,
         };
+        let Some(d) = self.documents.get_mut(doc) else { return Ok(()) };
         d.push_event(event);
         let Some(ops) = ops else { return Ok(()) };
         for op in ops.map_err(Error::not_ported)? {
@@ -476,13 +497,12 @@ impl Engine {
                 if let Some(c) = camel.get(..1) {
                     camel.replace_range(..1, &c.to_ascii_lowercase());
                 }
-                let e = Json::Obj(vec![
-                    ("event".into(), Json::Str("propertyChanged".into())),
+                let payload = vec![
                     ("target".into(), Json::Str(t.into())),
                     ("property".into(), Json::Str(camel)),
                     ("value".into(), op.get("value").cloned().unwrap_or(Json::Null)),
-                ]);
-                self.handle(doc, e, depth)?;
+                ];
+                self.handle(doc, (None, Event { name: "propertyChanged", payload }), depth)?;
             }
         }
         Ok(r)
