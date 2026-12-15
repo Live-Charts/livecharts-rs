@@ -67,91 +67,82 @@ impl Time {
     }
 }
 
-/// An easing function. The plain ones are variants; a custom one (an elastic easing, or any easing with the spec's
-/// per-point delay) is interned in a per-thread table and `Custom` keeps its index. That keeps `Easing`, `Anim` and
-/// Motion::get as they were before custom easings: the motion properties of a 10k-point series are read every
-/// frame, and a larger get no longer inlines (perf/Lines.10k measured 10 to 30% slower with the parameters inline).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// An easing function, stored inline: a custom easing (an elastic easing, EaseOut, or any easing with the spec's
+/// per-point delay) carries its parameters, so nothing outside the motion property holds it and nothing has to
+/// reclaim it. 16 bytes; Motion::get stays small enough to inline because the custom easings are applied out of
+/// line ([`Easing::apply`]).
+#[derive(Clone, Copy, Debug)]
 pub enum Easing {
     ExponentialOut,
     QuadraticOut,
-    Custom(u32),
-}
-
-/// An interned custom easing: `base`, with the per-point `delay` when there is one.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct CustomEasing {
-    base: BaseEasing,
-    delay: Option<f32>,
-}
-
-/// The C# easing functions' names, kept.
-#[allow(clippy::enum_variant_names)]
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum BaseEasing {
-    ExponentialOut,
-    QuadraticOut,
+    /// EasingFunctions.EaseOut: CubicBezierEasingFunction (0, 0, 0.58, 1), its lookup table built at compile time.
+    EaseOut,
     /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
     ElasticOut(f32, f32),
-    /// CubicBezierEasingFunction.BuildBezierEasingFunction(x1, y1, x2, y2): its lookup table, by index.
-    Bezier(u32),
+    /// The spec's per-point delay on each base easing: `(delay)` or `(amplitude, period, delay)`.
+    DelayedExponentialOut(f32),
+    DelayedQuadraticOut(f32),
+    DelayedEaseOut(f32),
+    DelayedElasticOut(f32, f32, f32),
 }
 
-thread_local! {
-    static CUSTOM_EASINGS: std::cell::RefCell<Vec<CustomEasing>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The index of each interned easing, by its bits: a delayed series interns one per point on every measure.
-    static CUSTOM_INDEX: std::cell::RefCell<std::collections::HashMap<EasingKey, u32>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+impl Easing {
+    /// The variant and its parameters' bits: two easings are the same function when these are equal (a NaN delay
+    /// is a delay, and equal to itself).
+    fn bits(self) -> (u8, [u32; 3]) {
+        let b = f32::to_bits;
+        match self {
+            Easing::ExponentialOut => (0, [0; 3]),
+            Easing::QuadraticOut => (1, [0; 3]),
+            Easing::EaseOut => (2, [0; 3]),
+            Easing::ElasticOut(a, p) => (3, [b(a), b(p), 0]),
+            Easing::DelayedExponentialOut(d) => (4, [b(d), 0, 0]),
+            Easing::DelayedQuadraticOut(d) => (5, [b(d), 0, 0]),
+            Easing::DelayedEaseOut(d) => (6, [b(d), 0, 0]),
+            Easing::DelayedElasticOut(a, p, d) => (7, [b(a), b(p), b(d)]),
+        }
+    }
 }
 
-type EasingKey = (u8, u32, u32, Option<u32>);
-
-fn bits(c: &CustomEasing) -> EasingKey {
-    let (k, a, p) = match c.base {
-        BaseEasing::ExponentialOut => (0, 0, 0),
-        BaseEasing::QuadraticOut => (1, 0, 0),
-        BaseEasing::ElasticOut(a, p) => (2, a.to_bits(), p.to_bits()),
-        BaseEasing::Bezier(i) => (3, i, 0),
-    };
-    (k, a, p, c.delay.map(f32::to_bits))
+impl PartialEq for Easing {
+    fn eq(&self, other: &Easing) -> bool {
+        self.bits() == other.bits()
+    }
 }
 
-fn intern(c: CustomEasing) -> Easing {
-    let i = CUSTOM_INDEX.with(|m| {
-        *m.borrow_mut().entry(bits(&c)).or_insert_with(|| {
-            CUSTOM_EASINGS.with(|t| {
-                let mut t = t.borrow_mut();
-                t.push(c);
-                (t.len() - 1) as u32
-            })
-        })
-    });
-    Easing::Custom(i)
-}
+/// CubicBezierEasingFunction's lookup table intervals.
+const LUT_INTERVALS: usize = 256;
 
-thread_local! {
-    /// The cubic bezier easings' lookup tables (EaseOut is built once, as the C# Lazy).
-    static BEZIER_LUTS: std::cell::RefCell<Vec<([u32; 4], Vec<f32>)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
+/// EasingFunctions.EaseOut's lookup table (C# builds it once, lazily; here at compile time, with the same float
+/// operations, so the same bits).
+static EASE_OUT_LUT: [f32; LUT_INTERVALS + 1] = bezier_lut(0.0, 0.0, 0.58, 1.0);
 
 /// CubicBezierEasingFunction.BuildBezierEasingFunction: the 257-entry table of y over x (its x in [0, 1] solved
 /// by Newton steps with bisection).
-fn bezier_lut(mx1: f32, my1: f32, mx2: f32, my2: f32) -> Vec<f32> {
-    const LUT_INTERVALS: usize = 256;
+const fn bezier_lut(mx1: f32, my1: f32, mx2: f32, my2: f32) -> [f32; LUT_INTERVALS + 1] {
     const BUILD_SOLVE_ITERATIONS: usize = 24;
     const MIN_SLOPE: f32 = 1e-6;
     const SOLVE_TOLERANCE: f32 = 1e-6;
+    const fn calc(t: f32, a: f32, b: f32, c: f32) -> f32 {
+        ((a * t + b) * t + c) * t
+    }
+    const fn slope(t: f32, a: f32, b: f32, c: f32) -> f32 {
+        (3.0 * a * t + 2.0 * b) * t + c
+    }
     let ax = 1.0 - 3.0 * mx2 + 3.0 * mx1;
     let bx = 3.0 * mx2 - 6.0 * mx1;
     let cx = 3.0 * mx1;
     let ay = 1.0 - 3.0 * my2 + 3.0 * my1;
     let by = 3.0 * my2 - 6.0 * my1;
     let cy = 3.0 * my1;
-    let calc = |t: f32, a: f32, b: f32, c: f32| ((a * t + b) * t + c) * t;
-    let slope = |t: f32, a: f32, b: f32, c: f32| (3.0 * a * t + 2.0 * b) * t + c;
-    let solve_t = |x: f32| {
+    let mut lut = [0.0f32; LUT_INTERVALS + 1];
+    let mut i = 0;
+    while i <= LUT_INTERVALS {
+        let x = i as f32 / LUT_INTERVALS as f32;
+        // solve t for x
         let (mut lo, mut hi, mut t) = (0.0f32, 1.0f32, x);
-        for _ in 0..BUILD_SOLVE_ITERATIONS {
+        let mut n = 0;
+        while n < BUILD_SOLVE_ITERATIONS {
             let fx = calc(t, ax, bx, cx) - x;
             if fx.abs() < SOLVE_TOLERANCE {
                 break;
@@ -164,57 +155,40 @@ fn bezier_lut(mx1: f32, my1: f32, mx2: f32, my2: f32) -> Vec<f32> {
             let sl = slope(t, ax, bx, cx);
             let next = if sl.abs() < MIN_SLOPE { f32::NAN } else { t - fx / sl };
             t = if next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+            n += 1;
         }
-        t
-    };
-    (0..=LUT_INTERVALS)
-        .map(|i| {
-            let x = i as f32 / LUT_INTERVALS as f32;
-            calc(solve_t(x), ay, by, cy)
-        })
-        .collect()
+        lut[i] = calc(t, ay, by, cy);
+        i += 1;
+    }
+    lut
 }
 
 impl Easing {
-    /// A cubic bezier easing (EasingFunctions.EaseOut is (0, 0, 0.58, 1)).
-    pub fn bezier(mx1: f32, my1: f32, mx2: f32, my2: f32) -> Easing {
-        let key = [mx1.to_bits(), my1.to_bits(), mx2.to_bits(), my2.to_bits()];
-        let i = BEZIER_LUTS.with(|t| {
-            let mut t = t.borrow_mut();
-            match t.iter().position(|(k, _)| *k == key) {
-                Some(i) => i,
-                None => {
-                    t.push((key, bezier_lut(mx1, my1, mx2, my2)));
-                    t.len() - 1
-                }
-            }
-        });
-        intern(CustomEasing { base: BaseEasing::Bezier(i as u32), delay: None })
-    }
-
     /// EasingFunctions.EaseOut.
     pub fn ease_out() -> Easing {
-        Easing::bezier(0.0, 0.0, 0.58, 1.0)
+        Easing::EaseOut
     }
 
     /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
     pub fn elastic_out(amplitude: f32, period: f32) -> Easing {
-        intern(CustomEasing { base: BaseEasing::ElasticOut(amplitude, period), delay: None })
+        Easing::ElasticOut(amplitude, period)
     }
 
     /// The spec's per-point delay (Ext.Animation.cs, "pointAnimation"): this easing becomes
-    /// `t <= delay ? 0 : easing(Math.Clamp((t - delay) / (1f - delay), 0f, 1f))`.
+    /// `t <= delay ? 0 : easing(Math.Clamp((t - delay) / (1f - delay), 0f, 1f))`. A delayed easing's delay is
+    /// replaced (the spec delays the series' easing, never a delayed one).
     pub fn delayed(self, delay: f32) -> Easing {
-        let base = match self {
-            Easing::ExponentialOut => BaseEasing::ExponentialOut,
-            Easing::QuadraticOut => BaseEasing::QuadraticOut,
-            Easing::Custom(i) => CUSTOM_EASINGS.with(|t| t.borrow()[i as usize].base),
-        };
-        intern(CustomEasing { base, delay: Some(delay) })
+        match self {
+            Easing::ExponentialOut | Easing::DelayedExponentialOut(_) => Easing::DelayedExponentialOut(delay),
+            Easing::QuadraticOut | Easing::DelayedQuadraticOut(_) => Easing::DelayedQuadraticOut(delay),
+            Easing::EaseOut | Easing::DelayedEaseOut(_) => Easing::DelayedEaseOut(delay),
+            Easing::ElasticOut(a, p) | Easing::DelayedElasticOut(a, p, _) => Easing::DelayedElasticOut(a, p, delay),
+        }
     }
 
-    pub fn apply(self, t: f32) -> f32 {
-        match self {
+    #[inline]
+    pub fn apply(&self, t: f32) -> f32 {
+        match *self {
             // ExponentialEasingFunction.Out: 1 - Tpmt(t), Tpmt(x) = (float)((Math.Pow(2, -10 * x) - 0.0009765625) * 1.0009775171065494)
             Easing::ExponentialOut => {
                 let x = -10.0f32 * t; // float
@@ -222,36 +196,36 @@ impl Easing {
             }
             // QuadraticEasingFunction.Out: t * (2 - t)
             Easing::QuadraticOut => t * (2.0 - t),
-            Easing::Custom(i) => custom(t, i),
+            _ => self.custom(t),
         }
     }
-}
 
-#[cold]
-#[inline(never)]
-fn custom(t: f32, i: u32) -> f32 {
-    let c = CUSTOM_EASINGS.with(|tb| tb.borrow()[i as usize]);
-    match c.delay {
-        None => c.base.apply(t),
+    #[cold]
+    #[inline(never)]
+    fn custom(&self, t: f32) -> f32 {
+        let (base, wait) = match *self {
+            Easing::DelayedExponentialOut(d) => (Easing::ExponentialOut, d),
+            Easing::DelayedQuadraticOut(d) => (Easing::QuadraticOut, d),
+            Easing::DelayedEaseOut(d) => (Easing::EaseOut, d),
+            Easing::DelayedElasticOut(a, p, d) => (Easing::ElasticOut(a, p), d),
+            undelayed => return undelayed.base(t),
+        };
         // Math.Clamp lets NaN pass, as f32::clamp
-        Some(wait) => {
-            if t <= wait {
-                0.0
-            } else {
-                c.base.apply(((t - wait) / (1.0 - wait)).clamp(0.0, 1.0))
-            }
+        if t <= wait {
+            0.0
+        } else {
+            base.base(((t - wait) / (1.0 - wait)).clamp(0.0, 1.0))
         }
     }
-}
 
-impl BaseEasing {
-    fn apply(self, t: f32) -> f32 {
+    /// An undelayed easing.
+    fn base(self, t: f32) -> f32 {
         match self {
-            BaseEasing::ExponentialOut => 1.0 - tpmt(t),
-            BaseEasing::QuadraticOut => t * (2.0 - t),
+            Easing::ExponentialOut => 1.0 - tpmt(t),
+            Easing::QuadraticOut => t * (2.0 - t),
             // ElasticEasingFunction.Out(t, a, p): s = Math.Asin(1 / (a = Math.Max(1, a))) * (p /= tau);
             // (float)(1 - a * Tpmt(t) * Math.Sin((t + s) / p)), `a * Tpmt(t)` in float
-            BaseEasing::ElasticOut(a, p) => {
+            Easing::ElasticOut(a, p) => {
                 let a = if a > 1.0 { a } else { 1.0 }; // Math.Max(1, a) (no NaN here)
                 let p = p / tau();
                 let s = (1.0f32 / a) as f64;
@@ -259,20 +233,19 @@ impl BaseEasing {
                 let at = a * tpmt(t);
                 (1.0 - at as f64 * ((t as f64 + s) / p as f64).sin()) as f32
             }
-            BaseEasing::Bezier(i) => {
+            Easing::EaseOut => {
                 if t <= 0.0 {
                     return 0.0;
                 }
                 if t >= 1.0 {
                     return 1.0;
                 }
-                BEZIER_LUTS.with(|tb| {
-                    let lut = &tb.borrow()[i as usize].1;
-                    let f = t * 256.0;
-                    let k = f as i32 as usize;
-                    lut[k] + (lut[k + 1] - lut[k]) * (f - k as f32)
-                })
+                let lut = &EASE_OUT_LUT;
+                let f = t * 256.0;
+                let k = f as i32 as usize;
+                lut[k] + (lut[k + 1] - lut[k]) * (f - k as f32)
             }
+            delayed => unreachable!("{delayed:?} is not a base easing"),
         }
     }
 }
@@ -390,7 +363,100 @@ impl Lerp for Padding {
     }
 }
 
-/// MotionProperty<T>.
+/// The transitions (C# Animation objects) the motion properties of one object use. A motion keeps the index of
+/// its transition (0: none), so a 16-byte easing and its duration are stored once per object, not once per
+/// property; the table is the object's own, so it goes when the object goes, and a slot no property uses any more
+/// is taken by the next new transition ([`Transitions::index`]): it never holds more transitions than the object
+/// has properties.
+#[derive(Default, Debug)]
+pub struct Transitions {
+    /// Index 1.
+    first: Option<Anim>,
+    /// Index 2 and on.
+    more: Vec<Anim>,
+}
+
+impl Clone for Transitions {
+    fn clone(&self) -> Transitions {
+        Transitions { first: self.first, more: self.more.clone() }
+    }
+
+    /// A segment takes the transitions of the segment it follows, per point and measure: no work when neither has
+    /// more than one.
+    #[inline]
+    fn clone_from(&mut self, o: &Transitions) {
+        self.first = o.first;
+        if !self.more.is_empty() || !o.more.is_empty() {
+            self.more.clone_from(&o.more);
+        }
+    }
+}
+
+impl Transitions {
+    #[inline]
+    pub fn get(&self, i: u8) -> Option<&Anim> {
+        if i == 1 {
+            self.first.as_ref()
+        } else {
+            self.other(i)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn other(&self, i: u8) -> Option<&Anim> {
+        if i == 0 {
+            None
+        } else {
+            self.more.get(i as usize - 2)
+        }
+    }
+
+    /// Every property takes `a`: the table holds it alone.
+    pub fn reset(&mut self, a: Option<Anim>) -> u8 {
+        self.more.clear();
+        self.first = a;
+        a.is_some() as u8
+    }
+
+    /// The index of `a`, added when the table does not have it: into a slot no property uses (`used()`: bit `i`
+    /// set when a property has index `i`), else at the end.
+    pub fn index(&mut self, a: Option<Anim>, used: impl FnOnce() -> u64) -> u8 {
+        let Some(a) = a else { return 0 };
+        if self.first == Some(a) {
+            return 1;
+        }
+        if let Some(i) = self.more.iter().position(|m| *m == a) {
+            return (i + 2) as u8;
+        }
+        let used = used();
+        if used & (1 << 1) == 0 {
+            self.first = Some(a);
+            return 1;
+        }
+        for (i, m) in self.more.iter_mut().enumerate() {
+            if used & (1 << (i + 2)) == 0 {
+                *m = a;
+                return (i + 2) as u8;
+            }
+        }
+        self.more.push(a);
+        // an object has fewer than 64 motion properties, so a free slot is found before the index reaches 64
+        debug_assert!(self.more.len() + 1 < 64);
+        (self.more.len() + 1) as u8
+    }
+
+    /// The transitions kept (a test of the bound).
+    pub fn len(&self) -> usize {
+        self.first.is_some() as usize + self.more.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// MotionProperty<T>. Its transition is an index into its owner's [`Transitions`].
 #[derive(Clone, Copy)]
 pub struct Motion<T: Lerp> {
     from: T,
@@ -398,20 +464,20 @@ pub struct Motion<T: Lerp> {
     start: f32,
     end: f32,
     completed: bool,
-    anim: Option<Anim>,
+    anim: u8,
 }
 
 impl<T: Lerp> Motion<T> {
     pub fn new(v: T) -> Motion<T> {
-        Motion { from: v, to: v, start: 0.0, end: 0.0, completed: true, anim: None }
+        Motion { from: v, to: v, start: 0.0, end: 0.0, completed: true, anim: 0 }
     }
 
-    /// GetMovement(animatable) at `now` (CoreMotionCanvas.ElapsedMilliseconds): `valid` is the owner's IsValid
-    /// flag (set to false while the transition runs).
+    /// GetMovement(animatable) at `now` (CoreMotionCanvas.ElapsedMilliseconds), with the owner's transitions:
+    /// `valid` is the owner's IsValid flag (set to false while the transition runs).
     #[inline]
-    pub fn get(&mut self, now: i64, valid: &mut bool) -> T {
-        let anim = match self.anim {
-            Some(a) if a.easing.is_some() => a,
+    pub fn get(&mut self, now: i64, transitions: &Transitions, valid: &mut bool) -> T {
+        let easing = match transitions.get(self.anim) {
+            Some(Anim { easing: Some(e), .. }) => e,
             _ => {
                 self.completed = true;
                 return self.to;
@@ -428,16 +494,16 @@ impl<T: Lerp> Motion<T> {
         if p >= 1.0 {
             p = 1.0;
         }
-        T::lerp(self.from, self.to, anim.easing.unwrap().apply(p))
+        T::lerp(self.from, self.to, easing.apply(p))
     }
 
     /// SetMovement(value, animatable) at `now`.
-    pub fn set(&mut self, value: T, now: i64, valid: &mut bool) {
-        let from = self.get(now, valid);
+    pub fn set(&mut self, value: T, now: i64, transitions: &Transitions, valid: &mut bool) {
+        let from = self.get(now, transitions, valid);
         self.from = from;
         self.to = value;
         // SetTimeLine
-        if let Some(a) = self.anim {
+        if let Some(a) = transitions.get(self.anim) {
             let t = now;
             self.completed = false;
             self.start = t as f32;
@@ -450,10 +516,17 @@ impl<T: Lerp> Motion<T> {
         self.end = 0.0;
     }
 
-    pub fn set_anim(&mut self, a: Option<Anim>) {
-        self.anim = a;
+    /// SetTransition: the index of the transition in the owner's [`Transitions`].
+    pub fn set_anim(&mut self, i: u8) {
+        self.anim = i;
     }
 
+    /// The index of the property's transition.
+    pub fn anim(&self) -> u8 {
+        self.anim
+    }
+
+    /// The motion state and the transition index of `o`, a property of an object with the same transitions.
     pub fn copy_from(&mut self, o: &Motion<T>) {
         self.from = o.from;
         self.to = o.to;
@@ -464,5 +537,63 @@ impl<T: Lerp> Motion<T> {
 
     pub fn to_value(&self) -> T {
         self.to
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Geom, Kind};
+
+    /// The compile-time EaseOut table is the one the runtime builds (the same float operations).
+    #[test]
+    fn ease_out_table_is_built_at_compile_time_with_the_same_bits() {
+        let runtime = std::hint::black_box(bezier_lut)(0.0, 0.0, 0.58, 1.0);
+        assert!(runtime.iter().zip(EASE_OUT_LUT.iter()).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    /// A per-point delay makes a new easing for every point and every count; an object keeps only the transitions
+    /// its properties use, so its table stays as small as its properties make it however many easings it saw.
+    #[test]
+    fn transitions_stay_bounded() {
+        let mut g = Geom::new(Kind::Circle);
+        for i in 0..10_000 {
+            let delay = i as f32 / 10_000.0;
+            let a = Anim::new(500, Easing::elastic_out(1.1, 0.4).delayed(delay));
+            if i % 3 == 0 {
+                // every property takes it: the table holds it alone
+                g.set_transition_all(Some(a));
+                assert_eq!(g.transitions.len(), 1);
+            } else {
+                // X and Y take it, the others keep theirs: the slot X and Y used before is reused
+                g.animate_xy(a);
+                assert!(g.transitions.len() <= 2, "{} transitions", g.transitions.len());
+            }
+            assert_eq!(g.transitions.get(g.x.anim()).copied(), Some(a));
+        }
+
+        // three properties taking a new transition in turn: the table never holds more than the three transitions
+        // in use and the new one
+        let mut t = Transitions::default();
+        let mut props = [0u8; 3];
+        for i in 0..100 {
+            let a = Some(Anim::new(i as i64, Easing::QuadraticOut));
+            let k = t.index(a, || props.iter().fold(0, |used, &p| used | 1 << p));
+            props[i % 3] = k;
+            assert!(t.len() <= 4, "{} transitions", t.len());
+            assert_eq!(t.get(k).copied(), a);
+        }
+    }
+
+    /// Two easings are equal when their parameters' bits are (a NaN delay equals itself; 0 and -0 differ).
+    #[test]
+    fn easings_compare_by_bits() {
+        let nan = Easing::ExponentialOut.delayed(f32::NAN);
+        assert_eq!(nan, nan);
+        assert_ne!(Easing::QuadraticOut.delayed(0.0), Easing::QuadraticOut.delayed(-0.0));
+        assert_eq!(
+            Easing::elastic_out(1.1, 0.4).delayed(0.5).delayed(0.25),
+            Easing::elastic_out(1.1, 0.4).delayed(0.25)
+        );
     }
 }

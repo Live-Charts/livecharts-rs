@@ -117,7 +117,7 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
         None => crate::drawing::Paint::solid(color, thickness),
         Some((stops, start, end)) => {
             let mut p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
-            p.stroke_thickness.set(thickness, p.now, &mut p.valid);
+            p.stroke_thickness.set(thickness, p.now, &p.transitions, &mut p.valid);
             p
         }
     };

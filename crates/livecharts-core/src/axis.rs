@@ -99,6 +99,8 @@ pub struct Axis {
     possible_max_labels_size: Option<(f32, f32)>,
     animatable_min: Option<Motion<f64>>,
     animatable_max: Option<Motion<f64>>,
+    /// The animated limits' transition.
+    limits_transitions: crate::motion::Transitions,
     /// The next separator's id (AxisVisualSeprator identity, for the measured list).
     next_separator_id: u32,
     separators: NetMap<String, Separator>,
@@ -258,6 +260,7 @@ impl Axis {
             possible_max_labels_size: Some((0.0, 0.0)),
             animatable_min: None,
             animatable_max: None,
+            limits_transitions: Default::default(),
             next_separator_id: 0,
             separators: NetMap::new(),
             name_geometry: None,
@@ -564,8 +567,9 @@ impl Axis {
     pub fn actual_scaler(&self, st: &ChartState) -> Scaler {
         let mut valid = true; // the empty animatable's flag (nothing reads it)
         let now = st.scene.time.elapsed;
-        let min = self.animatable_min.map(|mut m| m.get(now, &mut valid)).unwrap_or(0.0);
-        let max = self.animatable_max.map(|mut m| m.get(now, &mut valid)).unwrap_or(0.0);
+        let tr = &self.limits_transitions;
+        let min = self.animatable_min.map(|mut m| m.get(now, tr, &mut valid)).unwrap_or(0.0);
+        let max = self.animatable_max.map(|mut m| m.get(now, tr, &mut valid)).unwrap_or(0.0);
         self.scaler(st.draw_margin_location, st.draw_margin_size, Some((min, max)))
     }
 
@@ -584,17 +588,19 @@ impl Axis {
         let mut min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
         validate_limits(&mut min, &mut max, self.min_step);
         if self.animatable_min.is_none() || self.animatable_max.is_none() {
+            let i = self.limits_transitions.reset(Some(animation));
             let mut a = Motion::new(min);
-            a.set_anim(Some(animation));
+            a.set_anim(i);
             let mut b = Motion::new(max);
-            b.set_anim(Some(animation));
+            b.set_anim(i);
             self.animatable_min = Some(a);
             self.animatable_max = Some(b);
         }
         let mut valid = true; // the empty animatable's flag (nothing reads it)
         let now = st.scene.time.elapsed;
-        self.animatable_min.as_mut().unwrap().set(min, now, &mut valid);
-        self.animatable_max.as_mut().unwrap().set(max, now, &mut valid);
+        let tr = &self.limits_transitions;
+        self.animatable_min.as_mut().unwrap().set(min, now, tr, &mut valid);
+        self.animatable_max.as_mut().unwrap().set(max, now, tr, &mut valid);
         let scale = self.next_scaler(st);
         let actual_scale = self.actual_scaler(st);
         let labeler = self.actual_labeler();
