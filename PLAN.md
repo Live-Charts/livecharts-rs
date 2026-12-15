@@ -116,6 +116,35 @@ The range series (`rangeLine`, `rangeColumn`, `rangeRow`) and the row series (`R
 come with their specs here, and so do multiple axes and linear gradients (moved from step 2 with their specs).
 Specs (20): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Axes.Multiple`, `samples/Design.LinearGradients`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
 
+### 4b. Rust-native architecture
+
+Steps 1 to 4 port LiveCharts 1:1, so every line can be checked against the C#. After step 4 the core has the
+cartesian chart, its axes, the formatting and the hover pipeline: enough of LiveCharts' structure to redesign it
+once, before the other chart kinds are ported onto it. This step is the planned exception to "port, don't
+redesign": the core is redesigned **subsystem by subsystem, one pull request each, and every pull request keeps
+100% of the suites that passed before it** (the conformance runner is the safety net, as for the port). LiveCharts'
+quirks stay as long as the oracle encodes them: the output does not change, only how the engine produces it.
+
+- **Single ownership.** One `Engine` owns everything in arenas (slot maps) addressed by integer ids: charts,
+  series, axes, geometries, paints. No `Rc`, no `RefCell`, no reference cycles; the borrow checker, not a runtime
+  borrow, keeps the engine consistent.
+- **Data-oriented animations.** The clock is read once per frame and the animated properties of a frame are advanced
+  together, instead of one clock read per property read (LiveCharts' `Motion` getters).
+- **Messages in, state out.** Hosts send messages (load, apply, pointer, resize, clock) and read state (frames,
+  events, results); nothing calls back into the engine while it runs.
+- **Fewer allocations per frame.** Reuse the buffers a frame needs (the paths, the text blobs, the recorder's
+  scratch space). The `perf/Lines.10k` benchmark shows the per-frame allocations as the cost to cut.
+
+It also absorbs three safety items:
+- the **re-entrancy guard** (step 3 adds the first one: an engine call from inside a host function returns "the
+  engine is busy" instead of panicking; single ownership makes it structural);
+- a **leak test in CI**: create, update and remove charts repeatedly, and check that memory returns to the
+  baseline;
+- **no panic crosses the C API**: every native export catches panics (`catch_unwind`) and returns an error status
+  instead of aborting the host.
+
+Steps 5 to 13 are then ported onto the new architecture, still checked float for float against the oracle.
+
 ### 5. Pies and gauges
 
 `PieChart` and `PieSeries`: doughnuts, push-out, nested pies, the nightingale rose, outer labels, radial gradients,
