@@ -74,8 +74,14 @@ pub fn check(path: &std::path::Path) -> Result<Summary, String> {
 
 #[cfg(test)]
 mod tests {
-    /// Every row of the committed table matches (CI also runs it through `conformance run --tight-bounds`).
+    /// Every row of the committed table matches (CI also runs it through `conformance run --tight-bounds`). The table
+    /// is the CI platform's: an SVG arc's sin, cos and tan come from the platform's C math library (in the oracle's
+    /// shim as in Rust), so a few arc rows differ elsewhere, for the oracle too.
     #[test]
+    #[cfg_attr(
+        not(all(target_os = "linux", target_arch = "x86_64")),
+        ignore = "the table is written on Linux x86_64 (CI): arcs follow the platform's math library"
+    )]
     fn tight_bounds_table() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/tightbounds.tsv");
         let s = super::check(&path).unwrap();
