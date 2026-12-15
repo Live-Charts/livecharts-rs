@@ -588,6 +588,76 @@ pub extern "C" fn lvc_measures(h: i32) -> i32 {
     guard(|_| -1, || api::measure_stats(h as usize).map(|s| s.2).unwrap_or(-1))
 }
 
+// ------------------------------------------------------------------------------------------------ conformance
+
+/// Test-only exports (feature `conformance`): what the conformance driver calls besides the host's exports, so that
+/// the corpus runs through the wasm build and the JS package (packages/livecharts-web/test/conformance.mjs) as the
+/// native runner runs it (crates/conformance/src/drive.rs). Not in the shipped build.
+#[cfg(feature = "conformance")]
+mod conformance {
+    use super::*;
+
+    /// Drops every document and chart, keeps the host and the registered maps (the runner's `api::reset`, between
+    /// suites); the clock goes back to real time.
+    #[no_mangle]
+    pub extern "C" fn lvc_test_reset() -> i32 {
+        guard(panicked, || match api::reset() {
+            Ok(()) => 0,
+            Err(e) => fail(e),
+        })
+    }
+
+    /// The hover pipeline at a position without the chart's pointer handler (the oracle's Internals.MovePointer).
+    #[no_mangle]
+    pub extern "C" fn lvc_test_hover(h: i32, x: f32, y: f32) -> i32 {
+        guard(panicked, || match api::hover(h as usize, x, y) {
+            Ok(()) => 0,
+            Err(e) => fail(e),
+        })
+    }
+
+    /// The spec's pointer event alone (the oracle's Runtime.Pointer): `kind` 0 move, 1 down, 2 up.
+    #[no_mangle]
+    pub extern "C" fn lvc_test_pointer_event(h: i32, kind: i32, x: f32, y: f32, pressed: i32) -> i32 {
+        guard(panicked, || {
+            let name = match kind {
+                0 => "move",
+                1 => "down",
+                _ => "up",
+            };
+            match api::pointer_event(h as usize, name, x, y, pressed != 0) {
+                Ok(()) => 0,
+                Err(e) => fail(e),
+            }
+        })
+    }
+
+    /// One row of the tight-bounds table (conformance/tightbounds.tsv): parses the SVG path data and measures it.
+    /// Returns -2 when the path is invalid, else whether GetTightBounds succeeded (1 or 0), with the four bounds at
+    /// lvc_buffer.
+    ///
+    /// # Safety
+    /// `p` points to `n` UTF-16 code units.
+    #[no_mangle]
+    pub unsafe extern "C" fn lvc_test_tight_bounds(p: *const u16, n: i32) -> i32 {
+        guard(panicked, || {
+            let svg = read_utf16(p, n);
+            match livecharts_core::path::parse_svg(&svg) {
+                None => -2,
+                Some(g) => {
+                    let (b, ok) = livecharts_core::pathops::tight_bounds(&g);
+                    EXPORTS.with(|x| {
+                        let mut x = x.borrow_mut();
+                        x.frame.clear();
+                        x.frame.extend_from_slice(&b);
+                    });
+                    ok as i32
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
