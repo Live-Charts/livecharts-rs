@@ -182,18 +182,36 @@ impl DrawMarginFrame {
     }
 }
 
+/// CartesianChartEngine's own state: its axes, its sections and the draw margin frame.
+#[derive(Default)]
+pub struct CartesianView {
+    pub x_axes: Vec<Axis>,
+    pub y_axes: Vec<Axis>,
+    pub sections: Vec<crate::section::Section>,
+    pub draw_margin_frame: Option<DrawMarginFrame>,
+}
+
+/// The state only one kind of chart has (the chart engine's subclass: CartesianChartEngine, PieChartEngine).
+pub enum ChartKind {
+    Cartesian(CartesianView),
+    Pie(crate::pie::PieView),
+}
+
+impl Default for ChartKind {
+    /// An empty cartesian chart (no allocation: a measure takes the kind out while it runs).
+    fn default() -> Self {
+        ChartKind::Cartesian(CartesianView::default())
+    }
+}
+
 pub struct Chart {
     pub spec_id: String,
     pub st: ChartState,
-    /// A pie chart's view (PieChartEngine); a cartesian chart has none.
-    pub pie: Option<crate::pie::PieView>,
-    pub x_axes: Vec<Axis>,
-    pub y_axes: Vec<Axis>,
+    /// The chart kind's own state.
+    pub kind: ChartKind,
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
-    pub sections: Vec<crate::section::Section>,
     pub title: Option<Title>,
-    pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
     pub legend: crate::legend::Legend,
     pub legend_position: LegendPosition,
@@ -272,14 +290,10 @@ impl Chart {
                 draw_margin_size: (0.0, 0.0),
                 finding_strategy: crate::hover::FindingStrategy::Automatic,
             },
-            pie: None,
-            x_axes: Vec::new(),
-            y_axes: Vec::new(),
+            kind: ChartKind::default(),
             series: Vec::new(),
             removed_series: Vec::new(),
-            sections: Vec::new(),
             title: None,
-            draw_margin_frame: None,
             background: None,
             legend,
             legend_position: LegendPosition::Hidden,
@@ -319,34 +333,65 @@ impl Chart {
         self.st.draw_margin_location = (m.l, m.t);
     }
 
-    /// CartesianChartEngine.Measure (or PieChartEngine.Measure).
+    /// A cartesian chart's state (panics for the other kinds).
+    pub fn cartesian(&self) -> &CartesianView {
+        match &self.kind {
+            ChartKind::Cartesian(v) => v,
+            _ => panic!("a cartesian chart"),
+        }
+    }
+
+    pub fn cartesian_mut(&mut self) -> &mut CartesianView {
+        match &mut self.kind {
+            ChartKind::Cartesian(v) => v,
+            _ => panic!("a cartesian chart"),
+        }
+    }
+
+    pub fn is_pie(&self) -> bool {
+        matches!(self.kind, ChartKind::Pie(_))
+    }
+
+    /// The Measure of the chart's engine (CartesianChartEngine, PieChartEngine). The kind's state leaves the chart
+    /// while its measure runs, so the measure borrows it next to the rest of the chart; it is back before the
+    /// tooltip is drawn.
     pub fn measure(&mut self) {
         if !self.loaded {
             return;
         }
-        if self.pie.is_some() {
-            self.measure_pie();
-            return;
+        let mut kind = std::mem::take(&mut self.kind);
+        let drawn = match &mut kind {
+            ChartKind::Cartesian(v) => self.measure_cartesian(v),
+            ChartKind::Pie(v) => self.measure_pie(v),
+        };
+        self.kind = kind;
+        if drawn && self.is_tooltip_open {
+            let _ = self.draw_tooltip();
         }
+        self.st.canvas.invalidate();
+    }
+
+    /// CartesianChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
+    fn measure_cartesian(&mut self, v: &mut CartesianView) -> bool {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
-        if self.x_axes.is_empty() {
-            self.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
+        if v.x_axes.is_empty() {
+            v.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
         }
-        if self.y_axes.is_empty() {
-            self.y_axes.push(Axis::new());
+        if v.y_axes.is_empty() {
+            v.y_axes.push(Axis::new());
         }
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
 
-        for a in self.x_axes.iter_mut() {
+        for a in v.x_axes.iter_mut() {
             a.on_measure_started(Orientation::X);
             if !a.themed {
                 a.apply_theme(&mut self.st.scene);
                 a.themed = true;
             }
         }
-        for a in self.y_axes.iter_mut() {
+        for a in v.y_axes.iter_mut() {
             a.on_measure_started(Orientation::Y);
             if !a.themed {
                 a.apply_theme(&mut self.st.scene);
@@ -373,22 +418,22 @@ impl Chart {
                 continue;
             }
             // GetXAxis / GetYAxis: an index out of range is the first axis
-            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
-            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
+            let xi = if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut v.x_axes[xi], &mut v.y_axes[yi]);
             if b.is_empty {
                 continue;
             }
             // AppendLimits
-            let x = &mut self.x_axes[xi];
+            let x = &mut v.x_axes[xi];
             x.data_bounds.append_bounds(&b.secondary);
             x.visible_data_bounds.append_bounds(&b.visible_secondary);
-            let y = &mut self.y_axes[yi];
+            let y = &mut v.y_axes[yi];
             y.data_bounds.append_bounds(&b.primary);
             y.visible_data_bounds.append_bounds(&b.visible_primary);
             are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
-        for a in self.x_axes.iter_mut().chain(self.y_axes.iter_mut()) {
+        for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
                 continue;
             }
@@ -424,7 +469,7 @@ impl Chart {
 
         let (cw, ch) = self.st.control_size;
         let dms = self.st.draw_margin_size;
-        for a in self.x_axes.iter_mut() {
+        for a in v.x_axes.iter_mut() {
             if !a.is_visible {
                 continue;
             }
@@ -467,7 +512,7 @@ impl Chart {
                 }
             }
         }
-        for a in self.y_axes.iter_mut() {
+        for a in v.y_axes.iter_mut() {
             if !a.is_visible {
                 continue;
             }
@@ -506,15 +551,14 @@ impl Chart {
         }
         self.set_draw_margin(m);
         if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
-            self.st.canvas.invalidate();
-            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
         }
 
         self.add_title_to_chart();
 
-        let n_x = self.x_axes.len();
-        for i in 0..(n_x + self.y_axes.len()) {
-            let a = if i < n_x { &mut self.x_axes[i] } else { &mut self.y_axes[i - n_x] };
+        let n_x = v.x_axes.len();
+        for i in 0..(n_x + v.y_axes.len()) {
+            let a = if i < n_x { &mut v.x_axes[i] } else { &mut v.y_axes[i - n_x] };
             if a.data_bounds.max == a.data_bounds.min {
                 let c = a.data_bounds.min * 0.3;
                 a.data_bounds.min -= c;
@@ -576,9 +620,9 @@ impl Chart {
         self.st.canvas.zones[ZONE_Y_CROSSHAIR].clip = Some((0.0, y, cw, h));
 
         // sections (AddVisual when visible)
-        for sec in self.sections.iter_mut() {
+        for sec in v.sections.iter_mut() {
             if sec.is_visible {
-                sec.invalidate(&mut self.st, &self.x_axes[0], &self.y_axes[0]);
+                sec.invalidate(&mut self.st, &v.x_axes[0], &v.y_axes[0]);
                 sec.remove_old_paints(&mut self.st);
             }
         }
@@ -588,9 +632,9 @@ impl Chart {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let s = &mut self.series[i];
-            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
-            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let (xa, ya) = (&self.x_axes[xi], &self.y_axes[yi]);
+            let xi = if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let (xa, ya) = (&v.x_axes[xi], &v.y_axes[yi]);
             match s.kind {
                 SeriesKind::Line if s.range => s.invalidate_range_line(&mut self.st, xa, ya, first),
                 SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
@@ -606,23 +650,20 @@ impl Chart {
         }
 
         // the draw margin frame (AddVisual when visible)
-        if let Some(f) = self.draw_margin_frame.as_mut() {
+        if let Some(f) = v.draw_margin_frame.as_mut() {
             f.invalidate(&mut self.st);
         }
 
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
-            let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
+            let (xa, ya) = (v.x_axes.get(s.scales_x_at), v.y_axes.get(s.scales_y_at));
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
             // _everMeasuredElements.Remove(visual)
             self.drawn_series.retain(|&id| id != s.series_id);
         }
 
-        if self.is_tooltip_open {
-            let _ = self.draw_tooltip();
-        }
-        self.st.canvas.invalidate();
+        true
     }
 
     /// Chart.AddTitleToChart: the title centered at the top, its drawn task added once.
@@ -654,14 +695,13 @@ impl Chart {
         }
     }
 
-    /// PieChartEngine.Measure.
-    fn measure_pie(&mut self) {
+    /// PieChartEngine.Measure; false when the draw margin is empty (nothing is drawn).
+    fn measure_pie(&mut self, view: &mut crate::pie::PieView) -> bool {
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
         let mut ctx = SeriesContext::new(&self.series);
-        let mut view = self.pie.take().unwrap();
         view.value_bounds = Bounds::new();
         view.index_bounds = Bounds::new();
         view.pushout_bounds = Bounds::new();
@@ -703,9 +743,7 @@ impl Chart {
         m.r = rs;
         self.set_draw_margin(m);
         if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
-            self.pie = Some(view);
-            self.st.canvas.invalidate();
-            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
         }
         // ResetPlotZoneClips: a pie does not clip
         for z in [ZONE_DRAW_MARGIN, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR] {
@@ -727,13 +765,12 @@ impl Chart {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
             let s = &mut self.series[i];
-            s.invalidate_pie(&mut self.st, &ctx, i, &view, outer_labels_space, first);
+            s.invalidate_pie(&mut self.st, &ctx, i, view, outer_labels_space, first);
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
                 self.drawn_series.push(id);
             }
         }
-        self.pie = Some(view);
 
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
@@ -741,11 +778,7 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, None, None);
             self.drawn_series.retain(|&id| id != s.series_id);
         }
-
-        if self.is_tooltip_open {
-            let _ = self.draw_tooltip();
-        }
-        self.st.canvas.invalidate();
+        true
     }
 
     /// Internals.MovePointer (the oracle's hook): the pointer moves into the chart, then the hover pipeline the
@@ -801,7 +834,7 @@ impl Chart {
                 view_background: self.tooltip_background_paint,
                 theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
-                pie: self.pie.is_some(),
+                pie: self.is_pie(),
             };
             self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
             self.is_tooltip_open = true;
@@ -828,7 +861,7 @@ impl Chart {
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
     fn find_hovered_points(&mut self) -> Vec<(usize, PointId)> {
-        if self.pie.is_some() {
+        if self.is_pie() {
             // PieChartEngine.FindHoveredPointsBy: the visible, hoverable series but the fill ones, CompareAll
             let pointer = self.pointer_position;
             let now = self.st.scene.time.now_ticks();
@@ -919,15 +952,15 @@ impl Chart {
         }
         if s.range {
             let axis = if s.horizontal && s.is_column() {
-                Self::axis_at(&self.x_axes, s.scales_x_at)
+                Self::axis_at(&self.cartesian().x_axes, s.scales_x_at)
             } else {
-                Self::axis_at(&self.y_axes, s.scales_y_at)
+                Self::axis_at(&self.cartesian().y_axes, s.scales_y_at)
             };
             let low = Self::axis_label(axis, p.w, now);
             let high = Self::axis_label(axis, p.y, now);
             return format!("{low} → {high}");
         }
-        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y, now)
+        Self::axis_label(Self::axis_at(&self.cartesian().y_axes, s.scales_y_at), p.y, now)
     }
 
     /// GetSecondaryToolTipText: the XToolTipLabelFormatter, or the X axis' named labels or labeler (nothing for the
@@ -941,13 +974,13 @@ impl Chart {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
         if s.range && s.horizontal && s.is_column() {
-            let axis = Self::axis_at(&self.y_axes, s.scales_y_at);
+            let axis = Self::axis_at(&self.cartesian().y_axes, s.scales_y_at);
             return match &axis.labels {
                 Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
                 None => IGNORE_TOOLTIP_LABEL.to_string(),
             };
         }
-        let axis = Self::axis_at(&self.x_axes, s.scales_x_at);
+        let axis = Self::axis_at(&self.cartesian().x_axes, s.scales_x_at);
         match &axis.labels {
             Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
             None => match axis.labeler {
@@ -1011,20 +1044,25 @@ impl Chart {
     /// Everything the chart holds in its scene (the collector's roots).
     fn trace(&self, m: &mut Marker) {
         self.st.canvas.trace(m);
-        for a in self.x_axes.iter().chain(self.y_axes.iter()) {
-            a.trace(m);
+        match &self.kind {
+            ChartKind::Cartesian(v) => {
+                for a in v.x_axes.iter().chain(v.y_axes.iter()) {
+                    a.trace(m);
+                }
+                for s in v.sections.iter() {
+                    s.trace(m);
+                }
+                if let Some(f) = &v.draw_margin_frame {
+                    f.trace(m);
+                }
+            }
+            ChartKind::Pie(_) => {}
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {
             s.trace(m);
         }
-        for s in self.sections.iter() {
-            s.trace(m);
-        }
         if let Some(t) = &self.title {
             t.trace(m);
-        }
-        if let Some(f) = &self.draw_margin_frame {
-            f.trace(m);
         }
         self.legend.trace(m);
         self.tooltip.trace(m);

@@ -1400,7 +1400,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations, host.clone());
     if is_pie {
-        c.pie = Some(crate::pie::PieView::default());
+        c.kind = crate::chart::ChartKind::Pie(crate::pie::PieView::default());
     }
     c.st.scene.set_time(e.time);
     if let Some(d) = v.get("defaults") {
@@ -1449,10 +1449,11 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 }
                 c.legend.template = Some(t);
             }
+            "sections" | "drawMarginFrame" if is_pie => return Err(format!("'{k}' is not a pie chart property")),
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {
                     let sec = section_from(&mut c.st.scene, sec)?;
-                    c.sections.push(sec);
+                    c.cartesian_mut().sections.push(sec);
                 }
             }
             "title" => c.title = Some(title_from(&mut c.st.scene, x)?),
@@ -1461,7 +1462,8 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                     if x.get("type").and_then(|t| t.as_str()) != Some("drawMarginFrame") {
                         return Err("the draw margin frame must be a \"drawMarginFrame\"".into());
                     }
-                    c.draw_margin_frame = Some(frame_from(&mut c.st.scene, x)?);
+                    let f = frame_from(&mut c.st.scene, x)?;
+                    c.cartesian_mut().draw_margin_frame = Some(f);
                 }
             }
             "series" => {
@@ -1475,13 +1477,13 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
                     let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
-                    c.x_axes.push(a);
+                    c.cartesian_mut().x_axes.push(a);
                 }
             }
             "yAxes" => {
                 for a in x.as_arr().ok_or("'yAxes' must be an array")? {
                     let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
-                    c.y_axes.push(a);
+                    c.cartesian_mut().y_axes.push(a);
                 }
             }
             "background" => c.background = Some(parse_color(x.as_str().ok_or("'background' must be a color")?)?),
@@ -1493,7 +1495,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
 
 /// A pie chart takes pie series only (PieChart.Series is IEnumerable<IPieSeries>), a cartesian chart no pie series.
 fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
-    match (c.pie.is_some(), s.kind == SeriesKind::Pie) {
+    match (c.is_pie(), s.kind == SeriesKind::Pie) {
         (true, false) => Err(format!("a pie chart cannot take a '{}' series", s.type_name)),
         (false, true) => Err(format!("a cartesian chart cannot take a '{}' series", s.type_name)),
         _ => Ok(()),
@@ -1504,7 +1506,7 @@ fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
 /// goes to its slot among the chart's rings (the non-fill pie series), null in the others; a background gets a
 /// new 0 per ring.
 fn assign_gauge_slots(c: &mut Chart) {
-    if c.pie.is_none() {
+    if !c.is_pie() {
         return;
     }
     let rings: Vec<usize> = c
@@ -1569,7 +1571,7 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
                 .ok_or("'findingStrategy' is not a strategy")?
         }
         "initialRotation" | "maxAngle" | "minValue" | "maxValue" | "isClockwise" => {
-            let Some(view) = c.pie.as_mut() else {
+            let crate::chart::ChartKind::Pie(view) = &mut c.kind else {
                 return Err(format!("'{k}' is a pie chart property"));
             };
             match k {
@@ -1615,12 +1617,16 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
                 doc.ids.push((id.clone(), h, Target::Series(si)));
             }
         }
-        for (ai, a) in c.x_axes.iter().enumerate() {
+        let axes = match &c.kind {
+            crate::chart::ChartKind::Cartesian(v) => (&v.x_axes[..], &v.y_axes[..]),
+            _ => (&[][..], &[][..]),
+        };
+        for (ai, a) in axes.0.iter().enumerate() {
             if let Some(id) = &a.spec_id {
                 doc.ids.push((id.clone(), h, Target::XAxis(ai)));
             }
         }
-        for (ai, a) in c.y_axes.iter().enumerate() {
+        for (ai, a) in axes.1.iter().enumerate() {
             if let Some(id) = &a.spec_id {
                 doc.ids.push((id.clone(), h, Target::YAxis(ai)));
             }
@@ -1699,7 +1705,10 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
     if let (Target::XAxis(ai) | Target::YAxis(ai), "set") = (t, name) {
         let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
         let v = op.get("value").ok_or("'value' is required")?;
-        let a = if matches!(t, Target::XAxis(_)) { &mut chart.x_axes[ai] } else { &mut chart.y_axes[ai] };
+        let crate::chart::ChartKind::Cartesian(view) = &mut chart.kind else {
+            unreachable!("a cartesian chart's axis")
+        };
+        let a = if matches!(t, Target::XAxis(_)) { &mut view.x_axes[ai] } else { &mut view.y_axes[ai] };
         axis_prop(&mut chart.st.scene, a, path, v, fx)?;
         chart.pending = true; // a property changed -> Update
         return Ok(());
