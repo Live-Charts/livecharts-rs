@@ -2202,6 +2202,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 }
             }
             "background" => c.background = Some(parse_color(x.as_str().ok_or("'background' must be a color")?)?),
+            "tooltip" => tooltip_from(&mut c, x, fx)?,
             "visualElements" => {
                 for g in x.as_arr().ok_or("'visualElements' must be an array")? {
                     let vis = visual_from(&mut c, g, fx)?;
@@ -3006,6 +3007,30 @@ fn geo_visual_from(
         }
     }
     Ok(g)
+}
+
+/// The chart's "tooltip" (the oracle's SpecTooltip, an SKDefaultTooltip): wedge, easing and animationsSpeed, a
+/// "layout" and an "item" template, and the popup's fill, stroke and wedgeThickness.
+fn tooltip_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<()> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("tooltip") {
+        return Err("'tooltip' must be a \"tooltip\"".into());
+    }
+    let mut t = crate::tooltip::TooltipTemplate { layout: None, item: None, shape: Vec::new(), wedge_thickness: None };
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "type" | "$comment" => {}
+            "wedge" => c.tooltip.wedge = num(x, k)? as i32,
+            "easing" => c.tooltip.easing = easing_from(x)?,
+            "animationsSpeed" => c.tooltip.animations_speed = time_span(x, k)? / TICKS_PER_MS,
+            "wedgeThickness" => t.wedge_thickness = Some(num(x, k)? as i32),
+            "fill" | "stroke" => t.shape.push((k.clone(), crate::elements::parse_value(k, x, fx)?)),
+            "layout" => t.layout = Some(crate::elements::ElementTemplate::parse(x, &[], fx)?),
+            "item" => t.item = Some(crate::elements::ElementTemplate::parse(x, &crate::series::POINT_NAMES, fx)?),
+            _ => return Err(format!("tooltip property '{k}' is not in the Rust port yet")),
+        }
+    }
+    c.tooltip.template = Some(Box::new(t));
+    Ok(())
 }
 
 /// A visual element of a cartesian or pie chart: {"type": "visual", "element", "x", "y", "locationUnit",

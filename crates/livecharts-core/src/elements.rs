@@ -381,6 +381,7 @@ fn paint_of(sc: &mut Scene, v: &Value, env: &Env, style: u8) -> R<Option<PaintId
         Value::Theme(name) => match name.as_str() {
             "tooltipTextPaint" => Ok(Some(env.theme.tooltip_text_paint)),
             "legendTextPaint" => Ok(Some(env.theme.legend_text_paint)),
+            "tooltipBackgroundPaint" => Ok(Some(env.theme.tooltip_background_paint)),
             _ => Err(format!("the theme paint '{name}' is not in the Rust port yet")),
         },
         Value::Static(j) => crate::spec::paint_value(sc, j, style),
@@ -406,6 +407,29 @@ fn static_of(v: &Value) -> R<&Json> {
         _ => Err("a plain value is expected".into()),
     }
 }
+
+/// Elements.SetProperties of one parsed property ("fill", "stroke", ...) on an element (the oracle's SpecTooltip
+/// sets its popup's fill and stroke this way).
+pub fn set_parsed_property(sc: &mut Scene, id: GeomId, k: &str, v: &ParsedValue, env: &Env) -> R<()> {
+    set_property(sc, id, k, &v.0, env)
+}
+
+/// A property value parsed once ([`parse_value`]).
+pub struct ParsedValue(Value);
+
+/// A property value with no names ("$theme.*", a paint, a number).
+pub fn parse_value(k: &str, x: &Json, functions: &crate::functions::Functions) -> R<ParsedValue> {
+    let v = value_of(k, x, &[], functions)?;
+    if let Value::Theme(name) = &v {
+        if !THEME_PAINTS.contains(&name.as_str()) {
+            return Err(format!("the theme paint '{name}' is not in the Rust port yet"));
+        }
+    }
+    Ok(ParsedValue(v))
+}
+
+/// The theme paints a "$theme.*" value can name.
+const THEME_PAINTS: [&str; 3] = ["tooltipTextPaint", "legendTextPaint", "tooltipBackgroundPaint"];
 
 fn set_property(sc: &mut Scene, id: GeomId, k: &str, v: &Value, env: &Env) -> R<()> {
     let g = &mut sc.geoms[id];

@@ -218,6 +218,40 @@ pub struct Point {
     pub more: Option<Box<PointMore>>,
 }
 
+impl Point {
+    /// A copy of what the template names read ([`Series::point_name`]): a template that builds elements while it
+    /// reads them needs the scene, the point stays in it.
+    pub fn names_copy(&self) -> Point {
+        Point {
+            id: self.id,
+            entity_index: self.entity_index,
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            empty: self.empty,
+            remove_on_completed: false,
+            visual: None,
+            label: None,
+            segment: None,
+            visual_low: None,
+            segment_low: None,
+            hover_area: None,
+            hover_key: self.hover_key,
+            stacked: self.stacked.clone(),
+            is_entity: self.is_entity,
+            more: self.more.as_ref().map(|m| {
+                Box::new(PointMore {
+                    quaternary: m.quaternary,
+                    quinary: m.quinary,
+                    senary: m.senary,
+                    error: m.error,
+                    error_visuals: None,
+                })
+            }),
+        }
+    }
+}
+
 /// The coordinate values past the tertiary one, the point's error and its error bars: what only the points of
 /// some models and series have.
 #[derive(Default)]

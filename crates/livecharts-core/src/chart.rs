@@ -1697,7 +1697,9 @@ impl Chart {
             return false;
         }
         if changed {
-            let rows = self.tooltip_rows(&hovered);
+            let template = self.tooltip.template.as_ref().is_some_and(|t| t.item.is_some());
+            let rows = self.tooltip_rows(&hovered, !template);
+            let layout = if template { Some(self.template_tooltip_layout(&hovered)) } else { None };
             let text_paint = self.tooltip_text_paint.unwrap_or(self.theme.tooltip_text_paint);
             let text_size = if self.tooltip_text_size < 0.0 { 16.0 } else { self.tooltip_text_size as f32 };
             let input = crate::tooltip::TooltipInput {
@@ -1708,8 +1710,9 @@ impl Chart {
                 theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
                 pie: self.is_pie(),
+                layout,
             };
-            self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
+            self.tooltip.show(&input, &mut self.st, &mut self.auto_placement, &self.theme);
             self.is_tooltip_open = true;
         }
         true
@@ -1796,8 +1799,41 @@ impl Chart {
         out
     }
 
-    /// The tooltip's rows: each point's texts, series name and miniature.
-    fn tooltip_rows(&mut self, hovered: &[(usize, PointId)]) -> Vec<TooltipRow> {
+    /// SpecTooltip.GetLayout: the template's layout (a vertical, centered stack by default) with an item per found
+    /// point.
+    fn template_tooltip_layout(&mut self, hovered: &[(usize, PointId)]) -> GeomId {
+        use crate::elements::Env;
+        let t = self.tooltip.template.as_ref().expect("a template tooltip");
+        let sc = &mut self.st.scene;
+        let now = sc.time.now_ticks();
+        let theme = &self.theme;
+        // the templates were checked when parsed: their names are a point's, a layout has none
+        let l = match &t.layout {
+            Some(l) => l.build(sc, &Env { names: None, series: None, point: None, theme, now }).expect("a tooltip layout"),
+            None => {
+                let s = sc.stack(crate::drawing::Orientation::Vertical);
+                let st = sc.geoms[s].stack_mut();
+                st.h_align = crate::drawing::Align::Middle;
+                st.v_align = crate::drawing::Align::Middle;
+                s
+            }
+        };
+        let item = t.item.as_ref().expect("a template tooltip item");
+        for &(si, pid) in hovered.iter() {
+            let s = &self.series[si];
+            let p = sc.points[pid].names_copy();
+            let names = |h: &str, m: Option<&str>| s.point_name(&p, h, m);
+            let env = Env { names: Some(&names), series: Some(s), point: Some(pid), theme, now };
+            // an item that fails to evaluate is left out (as a failing label formatter leaves "")
+            if let Ok(child) = item.build(sc, &env) {
+                sc.geoms[l].stack_mut().children.push(child);
+            }
+        }
+        l
+    }
+
+    /// The tooltip's rows: each point's texts, series name and miniature (none for a template tooltip).
+    fn tooltip_rows(&mut self, hovered: &[(usize, PointId)], miniatures: bool) -> Vec<TooltipRow> {
         let mut rows = Vec::with_capacity(hovered.len());
         let mut titled = false;
         for &(si, pid) in hovered.iter() {
@@ -1810,7 +1846,7 @@ impl Chart {
                 titled = true;
             }
             let hover_area = p.hover_area;
-            let miniature = s.miniature(&mut self.st.scene, Some(pid));
+            let miniature = if miniatures { Some(s.miniature(&mut self.st.scene, Some(pid))) } else { None };
             rows.push(TooltipRow { secondary, primary, name: s.name.clone(), miniature, hover_area });
         }
         rows

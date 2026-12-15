@@ -19,8 +19,8 @@ pub struct TooltipRow {
     pub primary: String,
     /// The series' Name.
     pub name: Option<String>,
-    /// GetMiniatureGeometry(point).
-    pub miniature: GeomId,
+    /// GetMiniatureGeometry(point) (none for a template tooltip: its items build their own).
+    pub miniature: Option<GeomId>,
     pub hover_area: Option<Area>,
 }
 
@@ -35,6 +35,17 @@ pub struct TooltipInput {
     pub position: TooltipPosition,
     /// A pie chart (the pie tooltip location).
     pub pie: bool,
+    /// A template tooltip's layout, its items built (SpecTooltip.GetLayout).
+    pub layout: Option<GeomId>,
+}
+
+/// The oracle's SpecTooltip: a layout and an item template for each found point, and its popup's fill, stroke
+/// and wedge thickness (set after SKDefaultTooltip.Initialize).
+pub struct TooltipTemplate {
+    pub layout: Option<crate::elements::ElementTemplate>,
+    pub item: Option<crate::elements::ElementTemplate>,
+    pub shape: Vec<(String, crate::elements::ParsedValue)>,
+    pub wedge_thickness: Option<i32>,
 }
 
 pub struct Tooltip {
@@ -44,6 +55,7 @@ pub struct Tooltip {
     pub wedge: i32,
     pub easing: Easing,
     pub animations_speed: i64,
+    pub template: Option<Box<TooltipTemplate>>,
 }
 
 const PY: f32 = 4.0;
@@ -58,6 +70,7 @@ impl Tooltip {
             wedge: 10,
             easing: Easing::ease_out(),
             animations_speed: 150,
+            template: None,
         }
     }
 
@@ -66,8 +79,9 @@ impl Tooltip {
         m.paint_opt(self.task);
     }
 
-    /// SKDefaultTooltip.Initialize: the background, the wedge, and the container's transitions.
-    fn initialize(&mut self, sc: &mut Scene, background: PaintId) {
+    /// SKDefaultTooltip.Initialize: the background, the wedge, and the container's transitions; then a template's
+    /// fill, stroke and wedge thickness (SpecTooltip.Initialize).
+    fn initialize(&mut self, sc: &mut Scene, background: PaintId, theme: &crate::elements::ThemePaints) {
         let shape = sc.geoms[self.container].shape();
         sc.set_fill(shape, Some(background));
         let popup = sc.geoms[shape].popup_mut();
@@ -77,13 +91,29 @@ impl Tooltip {
         let a = Anim { duration: self.animations_speed, easing: Some(self.easing) };
         // Animate(animation, Opacity, ScaleTransform, X, Y)
         sc.geoms[self.container].animate_opacity_scale_xy(a);
+        if let Some(t) = &self.template {
+            let env = crate::elements::Env { names: None, series: None, point: None, theme, now: sc.time.now_ticks() };
+            for (k, v) in t.shape.iter() {
+                // the theme names were checked when parsed; a paint that does not build leaves the popup's
+                let _ = crate::elements::set_parsed_property(sc, shape, k, v, &env);
+            }
+            if let Some(w) = t.wedge_thickness {
+                sc.geoms[shape].popup_mut().wedge_thickness = w as f64;
+            }
+        }
     }
 
     /// SKDefaultTooltip.Show; `placement` is the chart's AutoToolTipsInfo.ToolTipPlacement.
-    pub fn show(&mut self, input: &TooltipInput, st: &mut ChartState, placement: &mut Placement) {
+    pub fn show(
+        &mut self,
+        input: &TooltipInput,
+        st: &mut ChartState,
+        placement: &mut Placement,
+        theme: &crate::elements::ThemePaints,
+    ) {
         let sc = &mut st.scene;
         if !self.initialized || input.view_background.is_some() {
-            self.initialize(sc, input.view_background.unwrap_or(input.theme_background));
+            self.initialize(sc, input.view_background.unwrap_or(input.theme_background), theme);
             self.initialized = true;
         }
         let empty = self.task.map(|t| sc.paints[t].geometries.is_empty()).unwrap_or(true);
@@ -97,7 +127,10 @@ impl Tooltip {
         c.set_opacity(1.0);
         c.set_scale(Pt::new(1.0, 1.0));
 
-        let layout = self.layout(sc, input);
+        let layout = match input.layout {
+            Some(l) => l,
+            None => self.layout(sc, input),
+        };
         let initial = *placement;
         self.align_wedge(sc, initial, layout);
         sc.geoms[self.container].set_content(Some(layout));
@@ -150,7 +183,8 @@ impl Tooltip {
                 }
             }
             if row.primary != IGNORE_TOOLTIP_LABEL {
-                sc.geoms[table].table_mut().add_child(row.miniature, i, 0, None, None);
+                let miniature = row.miniature.expect("a default tooltip row has a miniature");
+                sc.geoms[table].table_mut().add_child(miniature, i, 0, None, None);
                 if row.name.as_deref() != Some(crate::series::IGNORE_SERIES_NAME) {
                     let name = row.name.clone().unwrap_or_default();
                     let l = label(sc, name, Padding { l: 10.0, t: 0.0, r: 10.0, b: 0.0 });
