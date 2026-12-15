@@ -176,6 +176,7 @@ pub struct Chart {
     pub y_axes: Vec<Axis>,
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
+    pub sections: Vec<crate::section::Section>,
     pub title: Option<Title>,
     pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
@@ -210,6 +211,7 @@ impl Chart {
             y_axes: Vec::new(),
             series: Vec::new(),
             removed_series: Vec::new(),
+            sections: Vec::new(),
             title: None,
             draw_margin_frame: None,
             background: None,
@@ -491,6 +493,14 @@ impl Chart {
         self.st.canvas.zones[ZONE_DRAW_MARGIN].clip = Some((x, y, w, h));
         self.st.canvas.zones[ZONE_X_CROSSHAIR].clip = Some((x, 0.0, w, ch));
         self.st.canvas.zones[ZONE_Y_CROSSHAIR].clip = Some((0.0, y, cw, h));
+
+        // sections (AddVisual when visible)
+        for sec in self.sections.iter_mut() {
+            if sec.is_visible {
+                sec.invalidate(&mut self.st, &self.x_axes[0], &self.y_axes[0]);
+                sec.remove_old_paints(&mut self.st);
+            }
+        }
 
         // series: AddVisual (Invalidate) and mark drawn
         for i in 0..self.series.len() {

@@ -28,6 +28,7 @@ pub mod json;
 pub mod motion;
 pub mod netset;
 pub mod recorder;
+pub mod section;
 pub mod series;
 pub mod spec;
 pub mod template;

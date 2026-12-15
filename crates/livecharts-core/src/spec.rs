@@ -1,7 +1,7 @@
 //! The JSON spec (spec/SPEC.md), the subset the port runs: a cartesian chart (or a layout of them) with line, step
 //! line, column, scatter and stacked (area, step area, column) series over numbers, ObservableValue,
 //! ObservablePoint, WeightedPoint, DateTimePoint, TimeSpanPoint or object models (with a mapping), "axis",
-//! "dateTimeAxis", "timeSpanAxis" and "logarithmicAxis" axes, a "label" title, a draw margin
+//! "dateTimeAxis", "timeSpanAxis" and "logarithmicAxis" axes, "section" sections, a "label" title, a draw margin
 //! frame, "resources" and "defaults"; the update operations append / insert / remove / replace / clear / set (on
 //! series and axes) / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
 //! differently in silence.
@@ -13,6 +13,7 @@ use crate::expr::{Expr, Val};
 use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
 use crate::motion::{Color, Easing, Padding};
+use crate::section::Section;
 use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
 use crate::template::{self, Template};
 use crate::{Document, Engine};
@@ -450,6 +451,36 @@ fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
         a.user_set.push(key);
     }
     Ok(())
+}
+
+/// A "section" (RectangularSection): xi, xj, yi, yj (null = the draw margin edge), fill, stroke, label,
+/// labelSize, labelPaint, zIndex, isVisible.
+fn section_from(v: &Json) -> R<Section> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("section") {
+        return Err("a section must be a \"section\" in the Rust port".into());
+    }
+    let mut s = Section::new();
+    for (k, x) in obj(v)? {
+        let limit =
+            |x: &Json| -> R<Option<f64>> { Ok(Section::limit(if x.is_null() { None } else { Some(num(x, k)?) })) };
+        match k.as_str() {
+            "type" | "$comment" => {}
+            "id" => s.spec_id = x.as_str().map(String::from),
+            "xi" => s.xi = limit(x)?,
+            "xj" => s.xj = limit(x)?,
+            "yi" => s.yi = limit(x)?,
+            "yj" => s.yj = limit(x)?,
+            "fill" => s.fill = paint(x, crate::drawing::STYLE_FILL, k)?,
+            "stroke" => s.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?,
+            "labelPaint" => s.label_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+            "label" => s.label = x.as_str().ok_or("'label' must be a string")?.to_string(),
+            "labelSize" => s.label_size = num(x, k)? as f32,
+            "zIndex" => s.zindex = if x.is_null() { None } else { Some(num(x, k)? as i32) },
+            "isVisible" => s.is_visible = boolean(x, k)?,
+            _ => return Err(format!("section property '{k}' is not in the Rust port yet")),
+        }
+    }
+    Ok(s)
 }
 
 /// Data.ModelType: the model a series' values are (a "modelType", or inferred from the values).
@@ -931,6 +962,11 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             "margin" => {}
             // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
             "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
+            "sections" => {
+                for sec in x.as_arr().ok_or("'sections' must be an array")? {
+                    c.sections.push(section_from(sec)?);
+                }
+            }
             "title" => c.title = Some(title_from(x)?),
             "drawMarginFrame" => {
                 if !x.is_null() {
