@@ -9,7 +9,6 @@
 use crate::chart::Chart;
 use crate::recorder::Recorder;
 use crate::{functions, host, motion, spec, Error};
-use std::collections::BTreeMap;
 
 /// A loaded spec: its charts and the spec ids of their objects.
 pub struct Document {
@@ -18,16 +17,18 @@ pub struct Document {
 }
 
 /// Objects by handle. A handle is never reused (the next one is always new, as spec/CAPI.md asks of the C API's
-/// handles), so a handle kept after its object was removed addresses nothing, never another object; the table
-/// holds only the live objects (a removed one frees its entry), in handle order (creation order).
+/// handles), so a handle kept after its object was removed addresses nothing, never another object. The table holds
+/// only the live objects, in handle order (creation order): new handles are always the largest, so an insert is a
+/// push and a lookup a binary search; a removed object frees its entry. (A sorted `Vec` rather than a `BTreeMap`,
+/// whose nodes hold eleven charts inline: 18 KB for the first chart.)
 pub struct Table<T> {
-    items: BTreeMap<usize, T>,
+    items: Vec<(usize, T)>,
     next: usize,
 }
 
 impl<T> Default for Table<T> {
     fn default() -> Self {
-        Table { items: BTreeMap::new(), next: 0 }
+        Table { items: Vec::new(), next: 0 }
     }
 }
 
@@ -39,17 +40,20 @@ impl<T> Table<T> {
     pub fn insert(&mut self, v: T) -> usize {
         let h = self.next;
         self.next += 1;
-        self.items.insert(h, v);
+        self.items.push((h, v));
         h
     }
+    fn find(&self, h: usize) -> Option<usize> {
+        self.items.binary_search_by_key(&h, |(k, _)| *k).ok()
+    }
     pub fn get(&self, h: usize) -> Option<&T> {
-        self.items.get(&h)
+        self.find(h).map(|i| &self.items[i].1)
     }
     pub fn get_mut(&mut self, h: usize) -> Option<&mut T> {
-        self.items.get_mut(&h)
+        self.find(h).map(|i| &mut self.items[i].1)
     }
     pub fn remove(&mut self, h: usize) -> Option<T> {
-        self.items.remove(&h)
+        self.find(h).map(|i| self.items.remove(i).1)
     }
     pub fn len(&self) -> usize {
         self.items.len()
@@ -62,7 +66,7 @@ impl<T> Table<T> {
         self.items.iter().map(|(h, v)| (*h, v))
     }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> {
-        self.items.iter_mut().map(|(h, v)| (*h, v))
+        self.items.iter_mut().map(|(h, v)| (*h, &mut *v))
     }
 }
 
