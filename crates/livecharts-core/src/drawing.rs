@@ -1500,6 +1500,15 @@ pub struct MotionCanvas {
     pub zones: [Zone; 6],
     pub valid: bool,
     pub disable_animations: bool,
+    /// DrawFrame's lists (a zone's sorted tasks, a task's geometries, what to remove), kept between frames.
+    scratch: FrameScratch,
+}
+
+#[derive(Default)]
+struct FrameScratch {
+    tasks: Vec<PaintId>,
+    geoms: Vec<GeomId>,
+    to_remove: Vec<(PaintId, GeomId)>,
 }
 
 impl MotionCanvas {
@@ -1533,9 +1542,8 @@ impl MotionCanvas {
         rec.clear(background); // OnBeginDraw: an opaque background is Clear(color)
         let mut ctx = Ctx { rec, sc, active_paint: None, active_skia: None, active_opacity: 1.0 };
         let mut is_valid = true;
-        let mut to_remove: Vec<(PaintId, GeomId)> = Vec::new();
-        let mut tasks: Vec<PaintId> = Vec::new();
-        let mut geoms: Vec<GeomId> = Vec::new();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let FrameScratch { tasks, geoms, to_remove } = &mut scratch;
         for &zi in DRAW_ORDER.iter() {
             let zone = &self.zones[zi];
             let mut state_id = 0;
@@ -1580,10 +1588,11 @@ impl MotionCanvas {
                 ctx.rec.restore_to_count(state_id);
             }
         }
-        for (task, g) in to_remove {
+        for (task, g) in to_remove.drain(..) {
             ctx.sc.paints[task].remove_geometry(g);
             is_valid = false;
         }
+        self.scratch = scratch;
         self.valid = is_valid;
     }
 }
