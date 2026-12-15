@@ -34,7 +34,7 @@ fn first_chart(json: &str) -> (f64, u64, i64, Vec<usize>) {
     let live0 = alloc::live() as i64;
     let alloc0 = alloc::allocated();
     let t = Instant::now();
-    api::set_clock(0.0);
+    api::set_clock(0.0).expect("the engine is idle");
     let charts = open(json, false);
     for &h in &charts {
         record(h);
@@ -58,14 +58,14 @@ fn frames(charts: &[usize]) -> (f64, u64) {
 
 fn intro(json: &str) -> f64 {
     api::reset().expect("the engine is idle between benchmark runs");
-    api::set_clock(0.0);
+    api::set_clock(0.0).expect("the engine is idle");
     let charts = open(json, true);
     for &h in &charts {
         record(h);
     }
     let t = Instant::now();
     for i in 1..=ITERATIONS {
-        api::set_clock(16.0 * i as f64);
+        api::set_clock(16.0 * i as f64).expect("the engine is idle");
         for &h in &charts {
             record(h);
         }

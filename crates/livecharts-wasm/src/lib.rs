@@ -277,8 +277,10 @@ pub extern "C" fn lvc_remove(d: i32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn lvc_clock(ms: f64) -> i32 {
-    api::set_clock(ms);
-    0
+    match api::set_clock(ms) {
+        Ok(()) => 0,
+        Err(e) => fail(e),
+    }
 }
 
 /// MeasureNow.

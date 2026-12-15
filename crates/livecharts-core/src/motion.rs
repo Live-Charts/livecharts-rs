@@ -3,56 +3,68 @@
 //! Float types and operation order follow the C# source: the time arithmetic is float, the progress is float,
 //! DoubleMotionProperty interpolates in double with a float progress.
 
-use std::cell::Cell;
-
-thread_local! {
-    static DEBUG_ELAPSED: Cell<i64> = const { Cell::new(-1) };
-    static REAL_START: Cell<f64> = const { Cell::new(f64::NAN) };
-    /// The host's clocks, read once at the start of an engine call ([`set_wall`]): (real time in ms, the local
-    /// date and time as DateTime ticks). None until an engine call sets them.
-    static WALL: Cell<Option<(f64, i64)>> = const { Cell::new(None) };
+/// The engine's clock: CoreMotionCanvas.ElapsedMilliseconds, which is DebugElapsedMilliseconds while a host
+/// controls it (`lvc_set_clock`), else a stopwatch started at the engine's first reading. The engine reads it once
+/// per call ([`Clock::read`]) and every property of that call sees the same [`Time`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock {
+    /// DebugElapsedMilliseconds: Some while controlled.
+    controlled: Option<i64>,
+    /// The host's real time at the stopwatch's start.
+    real_start: Option<f64>,
 }
 
-/// CoreMotionCanvas.ElapsedMilliseconds: DebugElapsedMilliseconds when set (>= 0), else the stopwatch.
-pub fn now() -> i64 {
-    let d = DEBUG_ELAPSED.with(|c| c.get());
-    if d > -1 {
-        return d;
+impl Clock {
+    /// `ms >= 0` freezes the clock there; a negative value (or NaN) = real time.
+    pub fn set(&mut self, ms: f64) {
+        self.controlled = if ms >= 0.0 && !ms.is_nan() { Some(ms as i64) } else { None };
     }
-    real_ms()
-}
 
-/// Stopwatch.ElapsedMilliseconds since the engine started (whole milliseconds, truncated), at the time the engine
-/// call started.
-pub fn real_ms() -> i64 {
-    let Some((t, _)) = WALL.with(|w| w.get()) else { return 0 };
-    let s = REAL_START.with(|c| {
-        if c.get().is_nan() {
-            c.set(t);
+    pub fn frozen(&self) -> bool {
+        self.controlled.is_some()
+    }
+
+    /// The time of an engine call. The host's clocks (real time, local date and time) are read only while the clock
+    /// is not controlled.
+    pub fn read(&mut self, host: &dyn crate::host::Host) -> Time {
+        match self.controlled {
+            Some(ms) => Time { elapsed: ms, controlled: true, ticks: 0 },
+            None => {
+                let t = host.now_ms();
+                let start = *self.real_start.get_or_insert(t);
+                // Stopwatch.ElapsedMilliseconds: whole milliseconds, truncated
+                Time { elapsed: (t - start) as i64, controlled: false, ticks: host.now_ticks() }
+            }
         }
-        c.get()
-    });
-    (t - s) as i64
+    }
 }
 
-/// The host's clocks at the start of an engine call: real time in ms and the local DateTime ticks. The engine
-/// reads its host once per call (only while the clock is not controlled), instead of once per property read.
-pub fn set_wall(ms: f64, ticks: i64) {
-    WALL.with(|w| w.set(Some((ms, ticks))));
+/// One reading of the clock: what every motion property and every `now()` of an engine call sees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Time {
+    /// CoreMotionCanvas.ElapsedMilliseconds.
+    pub elapsed: i64,
+    /// Whether the host controls the clock.
+    pub controlled: bool,
+    /// DateTime.Now as ticks (100 ns since 0001-01-01, local time), when not controlled.
+    pub ticks: i64,
 }
 
-/// DateTime.Now as the engine call saw it (the system clock when no engine call set it: formatting outside an
-/// engine).
-pub fn wall_ticks() -> i64 {
-    WALL.with(|w| w.get()).map(|w| w.1).unwrap_or_else(crate::host::system_ticks)
-}
+impl Time {
+    /// Outside an engine (formatting a value on its own): elapsed 0, DateTime.Now from the system clock.
+    pub fn system() -> Time {
+        Time { elapsed: 0, controlled: false, ticks: crate::host::system_ticks() }
+    }
 
-pub fn set_clock(ms: f64) {
-    DEBUG_ELAPSED.with(|c| c.set(if ms < 0.0 { -1 } else { ms as i64 }));
-}
-
-pub fn clock_frozen() -> bool {
-    DEBUG_ELAPSED.with(|c| c.get()) > -1
+    /// The expressions' `now()` as DateTime ticks: under a controlled clock the Unix epoch plus the clock's
+    /// milliseconds (the oracle's HostEngine.SetClock), else the host's local wall clock.
+    pub fn now_ticks(&self) -> i64 {
+        if self.controlled {
+            621_355_968_000_000_000 + self.elapsed * 10_000
+        } else {
+            self.ticks
+        }
+    }
 }
 
 /// An easing function. The plain ones are variants; a custom one (an elastic easing, or any easing with the spec's
@@ -394,8 +406,10 @@ impl<T: Lerp> Motion<T> {
         Motion { from: v, to: v, start: 0.0, end: 0.0, completed: true, anim: None }
     }
 
-    /// GetMovement(animatable): `valid` is the owner's IsValid flag (set to false while the transition runs).
-    pub fn get(&mut self, valid: &mut bool) -> T {
+    /// GetMovement(animatable) at `now` (CoreMotionCanvas.ElapsedMilliseconds): `valid` is the owner's IsValid
+    /// flag (set to false while the transition runs).
+    #[inline]
+    pub fn get(&mut self, now: i64, valid: &mut bool) -> T {
         let anim = match self.anim {
             Some(a) if a.easing.is_some() => a,
             _ => {
@@ -403,7 +417,7 @@ impl<T: Lerp> Motion<T> {
                 return self.to;
             }
         };
-        let global_time = now();
+        let global_time = now;
         let delta = self.end - self.start;
         let mut p = (global_time as f32 - self.start) / delta;
         if delta <= 0.0 || p > 1.0 {
@@ -417,14 +431,14 @@ impl<T: Lerp> Motion<T> {
         T::lerp(self.from, self.to, anim.easing.unwrap().apply(p))
     }
 
-    /// SetMovement(value, animatable).
-    pub fn set(&mut self, value: T, valid: &mut bool) {
-        let from = self.get(valid);
+    /// SetMovement(value, animatable) at `now`.
+    pub fn set(&mut self, value: T, now: i64, valid: &mut bool) {
+        let from = self.get(now, valid);
         self.from = from;
         self.to = value;
         // SetTimeLine
         if let Some(a) = self.anim {
-            let t = now();
+            let t = now;
             self.completed = false;
             self.start = t as f32;
             self.end = (t + a.duration) as f32;

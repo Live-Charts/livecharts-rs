@@ -62,6 +62,8 @@ pub struct Entity {
     pub point: Option<PointId>,
 }
 
+impl crate::scene::Timed for Entity {}
+
 /// A point, in its chart's scene ([`Scene::points`]): the series, the entities and the chart's hovered points hold
 /// it by id, and it lives while one of them reaches it.
 pub type PointId = Id<Point>;
@@ -98,8 +100,8 @@ impl Mapping {
         }
     }
 
-    /// The coordinate (x, y, weight) of a model at an index, None when empty.
-    pub fn map(&self, fields: &[(String, Json)], index: i32) -> Result<Option<(f64, f64, f64)>, String> {
+    /// The coordinate (x, y, weight) of a model at an index, None when empty (`now`: `now()`'s DateTime ticks).
+    pub fn map(&self, fields: &[(String, Json)], index: i32, now: i64) -> Result<Option<(f64, f64, f64)>, String> {
         let names = |h: &str, m: Option<&str>| -> Result<Val, String> {
             match (h, m) {
                 ("index", None) => Ok(Val::Num(index as f64)),
@@ -109,21 +111,21 @@ impl Mapping {
         };
         let y = match &self.y {
             None => return Ok(None),
-            Some(e) => e.eval(&names)?,
+            Some(e) => e.eval(&names, now)?,
         };
         if y == Val::Null {
             return Ok(None);
         }
         let x = match &self.x {
             None => index as f64,
-            Some(e) => match e.eval(&names)? {
+            Some(e) => match e.eval(&names, now)? {
                 Val::Null => index as f64,
                 v => v.num()?,
             },
         };
         let w = match &self.weight {
             None => 0.0,
-            Some(e) => match e.eval(&names)? {
+            Some(e) => match e.eval(&names, now)? {
                 Val::Null => 0.0,
                 v => v.num()?,
             },
@@ -1003,8 +1005,9 @@ impl Series {
         points: &mut Arena<Point>,
         pointer: (f32, f32),
         strategy: crate::hover::FindingStrategy,
+        now: i64,
     ) -> Vec<PointId> {
-        let mut found: Vec<PointId> = self.fetch(points);
+        let mut found: Vec<PointId> = self.fetch(points, now);
         found.retain(|&p| points[p].hover_area.map(|ha| ha.is_pointer_over(pointer, strategy)).unwrap_or(false));
         if strategy.takes_closest() && !found.is_empty() {
             // OrderBy (stable) on the distance, then the first
@@ -1048,7 +1051,8 @@ impl Series {
     }
 
     /// DataFactory.Fetch: plain values keep a point per index, entities their own point.
-    pub fn fetch(&mut self, points: &mut Arena<Point>) -> Vec<PointId> {
+    /// (`now`: `now()`'s DateTime ticks, for a mapping.)
+    pub fn fetch(&mut self, points: &mut Arena<Point>, now: i64) -> Vec<PointId> {
         let mut out = Vec::with_capacity(self.values.len());
         for (index, item) in self.values.iter().enumerate() {
             match item {
@@ -1085,7 +1089,7 @@ impl Series {
                         },
                         Model::Object(fields) => {
                             let m = self.mapping.as_ref().expect("an object series has a mapping");
-                            m.map(fields, index as i32).unwrap_or(None)
+                            m.map(fields, index as i32, now).unwrap_or(None)
                         }
                         // RangeValue.OnCoordinateChanged: (high, index, low), empty without high or low (or a NaN low)
                         Model::Range(low, high) => match (low, high) {
@@ -1156,7 +1160,7 @@ impl Series {
         let mut vpri = Bounds::new();
         let mut vter = Bounds::new();
         let mut previous: Option<(f64, f64)> = None;
-        for p in self.fetch(&mut st.scene.points) {
+        for p in self.fetch(&mut st.scene.points, st.scene.time.now_ticks()) {
             let p = &st.scene.points[p];
             if p.empty {
                 continue;
@@ -1247,6 +1251,7 @@ impl Series {
         if self.spec_states.is_some() {
             self.apply_spec_states(sc, point);
         }
+        let now = sc.time.now_ticks();
         let point = &sc.points[point];
         let Some(pa) = &self.point_animation else { return };
         let Some(g) = point.visual else { return };
@@ -1263,7 +1268,7 @@ impl Series {
                     _ => Val::Null,
                 })
             };
-            let delay = e.eval(&names).and_then(|v| v.num()).unwrap_or(f64::NAN) as f32;
+            let delay = e.eval(&names, now).and_then(|v| v.num()).unwrap_or(f64::NAN) as f32;
             anim.easing = Some(pa.easing.delayed(delay));
         }
         sc.geoms[g].set_transition_all(Some(anim));
@@ -1288,8 +1293,9 @@ impl Series {
         for s in states.iter() {
             let Some(when) = &s.when else { continue };
             let Some(e) = element(s) else { continue };
+            let now = sc.time.now_ticks();
             let p = &sc.points[point];
-            let on = when.eval(&|h, m| self.point_name(p, h, m)).and_then(|v| v.truthy()).unwrap_or(false);
+            let on = when.eval(&|h, m| self.point_name(p, h, m), now).and_then(|v| v.truthy()).unwrap_or(false);
             if on {
                 self.visual_states.set_state(&s.name, sc, e);
             } else {
@@ -1303,8 +1309,9 @@ impl Series {
     fn apply_point_style(&self, sc: &mut Scene, point: PointId) {
         let Some(visual) = sc.points[point].visual else { return };
         for (name, template) in self.point_style.iter() {
+            let now = sc.time.now_ticks();
             let p = &sc.points[point];
-            let text = match template.eval(&|h, m| self.point_name(p, h, m)) {
+            let text = match template.eval(&|h, m| self.point_name(p, h, m), now) {
                 Ok(t) => t,
                 Err(_) => continue,
             };
@@ -1448,7 +1455,7 @@ impl Series {
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
         let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
@@ -1748,7 +1755,7 @@ impl Series {
         let no_stack = |_: &mut Point| 0.0;
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
         let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
@@ -2051,7 +2058,7 @@ impl Series {
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
         let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
@@ -2237,7 +2244,7 @@ impl Series {
         let sc = &mut st.scene;
         let rx = self.rx as f32;
         let ry = self.ry as f32;
-        for pid in self.fetch(&mut sc.points) {
+        for pid in self.fetch(&mut sc.points, sc.time.now_ticks()) {
             let point = &mut sc.points[pid];
             let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
             if point.empty || !self.is_visible {
@@ -2418,7 +2425,7 @@ impl Series {
                     }
                 };
                 sc.paints[paint].add_geometry(label);
-                let text = self.data_label_text(&sc.points[pid]);
+                let text = self.data_label_text(&sc.points[pid], sc.time.now_ticks());
                 let lm = &mut sc.geoms[label];
                 lm.label_mut().text = text;
                 lm.set_text_size(data_labels_size);
@@ -2459,10 +2466,10 @@ impl Series {
     }
 
     /// The data label of a point: DataLabelsFormatter, by default the primary value's ToString().
-    fn data_label_text(&self, point: &Point) -> String {
+    fn data_label_text(&self, point: &Point, now: i64) -> String {
         match &self.data_labels_formatter {
             None => crate::expr::Val::Num(point.y).text().unwrap_or_default(),
-            Some(t) => t.eval(&|h, m| self.point_name(point, h, m)).unwrap_or_default(),
+            Some(t) => t.eval(&|h, m| self.point_name(point, h, m), now).unwrap_or_default(),
         }
     }
 
@@ -2574,7 +2581,7 @@ impl Series {
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         self.initialize_fill_and_stroke(st, actual_zindex);
         let sc = &mut st.scene;
-        for pid in self.fetch(&mut sc.points) {
+        for pid in self.fetch(&mut sc.points, sc.time.now_ticks()) {
             let point = &mut sc.points[pid];
             let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
             if point.empty || !self.is_visible {

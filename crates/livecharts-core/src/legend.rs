@@ -94,8 +94,9 @@ impl Legend {
         input: &LegendInput,
     ) -> Result<GeomId, String> {
         use crate::elements::Env;
+        let now = sc.time.now_ticks();
         let l = match layout {
-            Some(t) => t.build(sc, &Env { names: None, series: None, point: None, theme: input.theme })?,
+            Some(t) => t.build(sc, &Env { names: None, series: None, point: None, theme: input.theme, now })?,
             None => {
                 let s = sc.stack(Orientation::Vertical);
                 let st = sc.geoms[s].stack_mut();
@@ -120,7 +121,7 @@ impl Legend {
                     _ => return Err(format!("unknown name '{h}' in a legend item")),
                 })
             };
-            let env = Env { names: Some(&names), series: Some(series), point: None, theme: input.theme };
+            let env = Env { names: Some(&names), series: Some(series), point: None, theme: input.theme, now };
             let child = item.build(sc, &env)?;
             sc.geoms[l].stack_mut().children.push(child);
         }

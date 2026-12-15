@@ -158,6 +158,8 @@ pub struct LabelState {
 
 /// One geometry. The motion properties of every kind live here; a kind only reads its own.
 pub struct Geom {
+    /// The engine call's time (CoreMotionCanvas.ElapsedMilliseconds), handed over by the scene ([`crate::scene::Timed`]).
+    pub now: i64,
     pub kind: Kind,
     pub valid: bool,
     pub remove_on_completed: bool,
@@ -209,6 +211,7 @@ impl Geom {
         let label = kind == Kind::Label;
         Geom {
             kind,
+            now: 0,
             valid: true,
             remove_on_completed: false,
             has_transform: false,
@@ -325,84 +328,84 @@ impl Geom {
     // ---- motion accessors (getter/setter pairs of the generated properties; X and Y with the parent are
     // Scene::x and Scene::y)
     pub fn set_x(&mut self, v: f32) {
-        self.x.set(v, &mut self.valid)
+        self.x.set(v, self.now, &mut self.valid)
     }
     pub fn set_y(&mut self, v: f32) {
-        self.y.set(v, &mut self.valid)
+        self.y.set(v, self.now, &mut self.valid)
     }
     pub fn set_x1(&mut self, v: f32) {
-        self.x1.set(v, &mut self.valid)
+        self.x1.set(v, self.now, &mut self.valid)
     }
     pub fn set_y1(&mut self, v: f32) {
-        self.y1.set(v, &mut self.valid)
+        self.y1.set(v, self.now, &mut self.valid)
     }
     pub fn opacity(&mut self) -> f32 {
-        self.opacity.get(&mut self.valid)
+        self.opacity.get(self.now, &mut self.valid)
     }
     pub fn set_opacity(&mut self, v: f32) {
-        self.opacity.set(v, &mut self.valid)
+        self.opacity.set(v, self.now, &mut self.valid)
     }
     pub fn width(&mut self) -> f32 {
-        self.width.get(&mut self.valid)
+        self.width.get(self.now, &mut self.valid)
     }
     pub fn set_width(&mut self, v: f32) {
-        self.width.set(v, &mut self.valid)
+        self.width.set(v, self.now, &mut self.valid)
     }
     pub fn height(&mut self) -> f32 {
-        self.height.get(&mut self.valid)
+        self.height.get(self.now, &mut self.valid)
     }
     pub fn set_height(&mut self, v: f32) {
-        self.height.set(v, &mut self.valid)
+        self.height.set(v, self.now, &mut self.valid)
     }
     pub fn set_pivot(&mut self, v: f32) {
-        self.pivot.set(v, &mut self.valid)
+        self.pivot.set(v, self.now, &mut self.valid)
     }
     pub fn pivot(&mut self) -> f32 {
-        self.pivot.get(&mut self.valid)
+        self.pivot.get(self.now, &mut self.valid)
     }
     pub fn set_text_size(&mut self, v: f32) {
-        self.text_size.set(v, &mut self.valid)
+        self.text_size.set(v, self.now, &mut self.valid)
     }
     pub fn text_size(&mut self) -> f32 {
-        self.text_size.get(&mut self.valid)
+        self.text_size.get(self.now, &mut self.valid)
     }
     pub fn padding(&mut self) -> Padding {
-        self.padding.get(&mut self.valid)
+        self.padding.get(self.now, &mut self.valid)
     }
     pub fn set_padding(&mut self, v: Padding) {
-        self.padding.set(v, &mut self.valid)
+        self.padding.set(v, self.now, &mut self.valid)
     }
     pub fn set_border_radius(&mut self, v: Pt) {
-        self.border_radius.set(v, &mut self.valid)
+        self.border_radius.set(v, self.now, &mut self.valid)
     }
     pub fn set_translate(&mut self, v: Pt) {
-        self.translate.set(v, &mut self.valid);
+        self.translate.set(v, self.now, &mut self.valid);
         if !self.is_layout() {
             self.has_transform = true;
         }
     }
     pub fn set_stroke_thickness(&mut self, v: f32) {
-        self.stroke_thickness.set(v, &mut self.valid)
+        self.stroke_thickness.set(v, self.now, &mut self.valid)
     }
     /// ScaleTransform (a geometry's OnScaleTransformChanged marks the transform; a layout's HasTransform stays false).
     pub fn set_scale(&mut self, v: Pt) {
-        self.scale.set(v, &mut self.valid);
+        self.scale.set(v, self.now, &mut self.valid);
         if !self.is_layout() {
             self.has_transform = true;
         }
     }
     pub fn set_skew(&mut self, v: Pt) {
-        self.skew.set(v, &mut self.valid);
+        self.skew.set(v, self.now, &mut self.valid);
         if !self.is_layout() {
             self.has_transform = true;
         }
     }
     pub fn rotate(&mut self) -> f32 {
-        self.rotate.get(&mut self.valid)
+        self.rotate.get(self.now, &mut self.valid)
     }
     /// RotateTransform (OnRotateTransformChanged: any set marks the transform).
     pub fn set_rotate(&mut self, v: f32) {
-        self.rotate.set(v, &mut self.valid);
+        self.rotate.set(v, self.now, &mut self.valid);
         if !self.is_layout() {
             self.has_transform = true;
         }
@@ -472,8 +475,8 @@ impl Geom {
 
     /// DropShadow's getter.
     pub fn drop_shadow(&mut self) -> Option<Shadow> {
-        let valid = &mut self.valid;
-        self.drop_shadow.as_mut().and_then(|m| m.get(valid))
+        let (now, valid) = (self.now, &mut self.valid);
+        self.drop_shadow.as_mut().and_then(|m| m.get(now, valid))
     }
 
     /// DropShadow's motion target (ToValue).
@@ -489,7 +492,7 @@ impl Geom {
             m.set_anim(anim);
             Box::new(m)
         });
-        m.set(v, &mut self.valid);
+        m.set(v, self.now, &mut self.valid);
     }
 
     /// IDrawnElement.StrokeThickness: a motion property of geometries, a constant 1 for labels.
@@ -497,7 +500,7 @@ impl Geom {
         if self.kind == Kind::Label {
             1.0
         } else {
-            self.stroke_thickness.get(&mut self.valid)
+            self.stroke_thickness.get(self.now, &mut self.valid)
         }
     }
 
@@ -562,7 +565,7 @@ impl Scene {
     /// X, plus the parent's X when the element has a parent (while the parent is alive: the link is weak).
     pub fn x(&mut self, g: GeomId) -> f32 {
         let gm = &mut self.geoms[g];
-        let v = gm.x.get(&mut gm.valid);
+        let v = gm.x.get(gm.now, &mut gm.valid);
         let parent = gm.parent;
         match parent {
             Some(p) if self.geoms.contains(p) => v + self.x(p),
@@ -572,7 +575,7 @@ impl Scene {
 
     pub fn y(&mut self, g: GeomId) -> f32 {
         let gm = &mut self.geoms[g];
-        let v = gm.y.get(&mut gm.valid);
+        let v = gm.y.get(gm.now, &mut gm.valid);
         let parent = gm.parent;
         match parent {
             Some(p) if self.geoms.contains(p) => v + self.y(p),
@@ -585,7 +588,7 @@ impl Scene {
     #[inline]
     pub fn xy(&mut self, g: GeomId) -> (f32, f32) {
         let gm = &mut self.geoms[g];
-        let (x, y) = (gm.x.get(&mut gm.valid), gm.y.get(&mut gm.valid));
+        let (x, y) = (gm.x.get(gm.now, &mut gm.valid), gm.y.get(gm.now, &mut gm.valid));
         let parent = gm.parent;
         match parent {
             Some(p) if self.geoms.contains(p) => {
@@ -598,7 +601,7 @@ impl Scene {
 
     pub fn x1(&mut self, g: GeomId) -> f32 {
         let gm = &mut self.geoms[g];
-        let v = gm.x1.get(&mut gm.valid);
+        let v = gm.x1.get(gm.now, &mut gm.valid);
         if gm.relative {
             v + self.x(g)
         } else {
@@ -608,7 +611,7 @@ impl Scene {
 
     pub fn y1(&mut self, g: GeomId) -> f32 {
         let gm = &mut self.geoms[g];
-        let v = gm.y1.get(&mut gm.valid);
+        let v = gm.y1.get(gm.now, &mut gm.valid);
         if gm.relative {
             v + self.y(g)
         } else {
@@ -659,8 +662,8 @@ impl Scene {
     /// never for an empty text (the previous blobs stay).
     pub fn blob_array(&mut self, g: GeomId) -> Rc<BlobArray> {
         let gm = &mut self.geoms[g];
-        let text_size = gm.text_size.get(&mut gm.valid);
-        let padding = gm.padding.get(&mut gm.valid);
+        let text_size = gm.text_size.get(gm.now, &mut gm.valid);
+        let padding = gm.padding.get(gm.now, &mut gm.valid);
         let ls = gm.label.as_deref_mut().unwrap();
         let key = (
             ls.text.clone(),
@@ -866,6 +869,8 @@ impl Scene {
 /// Segment / CubicBezierSegment.
 #[derive(Clone)]
 pub struct Segment {
+    /// The engine call's time (CoreMotionCanvas.ElapsedMilliseconds), handed over by the scene ([`crate::scene::Timed`]).
+    pub now: i64,
     pub id: i32,
     pub valid: bool,
     pub remove_on_completed: bool,
@@ -881,6 +886,7 @@ impl Segment {
     pub fn new() -> Segment {
         Segment {
             id: 0,
+            now: 0,
             valid: true,
             remove_on_completed: false,
             xi: Motion::new(0.0),
@@ -906,40 +912,40 @@ impl Segment {
         }
     }
     pub fn xi(&mut self) -> f32 {
-        self.xi.get(&mut self.valid)
+        self.xi.get(self.now, &mut self.valid)
     }
     pub fn yi(&mut self) -> f32 {
-        self.yi.get(&mut self.valid)
+        self.yi.get(self.now, &mut self.valid)
     }
     pub fn xm(&mut self) -> f32 {
-        self.xm.get(&mut self.valid)
+        self.xm.get(self.now, &mut self.valid)
     }
     pub fn ym(&mut self) -> f32 {
-        self.ym.get(&mut self.valid)
+        self.ym.get(self.now, &mut self.valid)
     }
     pub fn xj(&mut self) -> f32 {
-        self.xj.get(&mut self.valid)
+        self.xj.get(self.now, &mut self.valid)
     }
     pub fn yj(&mut self) -> f32 {
-        self.yj.get(&mut self.valid)
+        self.yj.get(self.now, &mut self.valid)
     }
     pub fn set_xi(&mut self, v: f32) {
-        self.xi.set(v, &mut self.valid)
+        self.xi.set(v, self.now, &mut self.valid)
     }
     pub fn set_yi(&mut self, v: f32) {
-        self.yi.set(v, &mut self.valid)
+        self.yi.set(v, self.now, &mut self.valid)
     }
     pub fn set_xm(&mut self, v: f32) {
-        self.xm.set(v, &mut self.valid)
+        self.xm.set(v, self.now, &mut self.valid)
     }
     pub fn set_ym(&mut self, v: f32) {
-        self.ym.set(v, &mut self.valid)
+        self.ym.set(v, self.now, &mut self.valid)
     }
     pub fn set_xj(&mut self, v: f32) {
-        self.xj.set(v, &mut self.valid)
+        self.xj.set(v, self.now, &mut self.valid)
     }
     pub fn set_yj(&mut self, v: f32) {
-        self.yj.set(v, &mut self.valid)
+        self.yj.set(v, self.now, &mut self.valid)
     }
     /// CubicBezierSegment.Follows(segment).
     pub fn follows(&mut self, s: &Segment) {
@@ -1127,6 +1133,8 @@ impl DashEffect {
 
 /// SolidColorPaint (or a DrawnTask when `drawn_task`).
 pub struct Paint {
+    /// The engine call's time (CoreMotionCanvas.ElapsedMilliseconds), handed over by the scene ([`crate::scene::Timed`]).
+    pub now: i64,
     pub drawn_task: bool,
     pub valid: bool,
     pub style: u8,
@@ -1157,6 +1165,7 @@ impl Paint {
     fn base(color: Color, stroke_thickness: f32) -> Paint {
         Paint {
             drawn_task: false,
+            now: 0,
             valid: true,
             style: 0,
             zindex: 0.0,
@@ -1235,7 +1244,7 @@ impl Paint {
     }
 
     fn color_now(&mut self) -> Color {
-        self.color.get(&mut self.valid)
+        self.color.get(self.now, &mut self.valid)
     }
 
     /// SkiaPaint.UpdateSkiaPaint(context, drawnElement): `element_stroke` is the drawn element's StrokeThickness.
@@ -1253,8 +1262,8 @@ impl Paint {
         });
         s.antialias = true;
         s.cap = self.stroke_cap;
-        s.miter = self.stroke_miter.get(&mut self.valid);
-        s.stroke_width = self.stroke_thickness.get(&mut self.valid);
+        s.miter = self.stroke_miter.get(self.now, &mut self.valid);
+        s.stroke_width = self.stroke_thickness.get(self.now, &mut self.valid);
         s.image_filter = self.image_filter.map(|(f, key)| (key, f));
         if let Some(w) = element_stroke {
             s.stroke_width = w;
@@ -1638,7 +1647,7 @@ impl Ctx<'_> {
             Kind::RoundRect => {
                 let (x, y) = self.sc.xy(g);
                 let gm = &mut self.sc.geoms[g];
-                let br = gm.border_radius.get(&mut gm.valid);
+                let br = gm.border_radius.get(gm.now, &mut gm.valid);
                 let (w, h) = (gm.width(), gm.height());
                 let p = self.skia_state();
                 self.rec.draw_round_rect(&p, x, y, x + w, y + h, br.x, br.y);
@@ -2156,13 +2165,13 @@ fn translation(x: f32, y: f32) -> [f32; 9] {
 fn build_transform(sc: &mut Scene, g: GeomId) -> [f32; 9] {
     let mut m = IDENTITY;
     let gm = &mut sc.geoms[g];
-    let t = gm.translate.get(&mut gm.valid);
+    let t = gm.translate.get(gm.now, &mut gm.valid);
     if t.x != 0.0 || t.y != 0.0 {
         m = concat(&m, &translation(t.x, t.y));
     }
-    let r = gm.rotate.get(&mut gm.valid);
-    let scale = gm.scale.get(&mut gm.valid);
-    let sk = gm.skew.get(&mut gm.valid);
+    let r = gm.rotate.get(gm.now, &mut gm.valid);
+    let scale = gm.scale.get(gm.now, &mut gm.valid);
+    let sk = gm.skew.get(gm.now, &mut gm.valid);
     let has_rotation = r.abs() > 0.0;
     let has_scale = scale.x != 1.0 || scale.y != 1.0;
     let has_skew = sk.x != 1.0 || sk.y != 1.0;
@@ -2171,7 +2180,7 @@ fn build_transform(sc: &mut Scene, g: GeomId) -> [f32; 9] {
     }
     let (mw, mh) = sc.measure(g);
     let gm = &mut sc.geoms[g];
-    let o = gm.origin.get(&mut gm.valid);
+    let o = gm.origin.get(gm.now, &mut gm.valid);
     let origin = (sc.x(g) + mw * o.x, sc.y(g) + mh * o.y);
     if has_rotation {
         m = concat(&m, &rotation_degrees(r, origin.0, origin.1));
@@ -2340,4 +2349,25 @@ pub fn compute_svg_tight_bounds(svg: &str) -> (f32, f32, f32, f32) {
         }
     }
     (l, t, r, b)
+}
+
+impl crate::scene::Timed for Geom {
+    #[inline]
+    fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
+}
+
+impl crate::scene::Timed for Segment {
+    #[inline]
+    fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
+}
+
+impl crate::scene::Timed for Paint {
+    #[inline]
+    fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
 }

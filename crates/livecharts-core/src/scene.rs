@@ -12,6 +12,7 @@
 //! object was collected never reads another object (it panics, as an access to a disposed object would fail).
 
 use crate::drawing::{Geom, Paint, Segment};
+use crate::motion::Time;
 use crate::series::Point;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -65,23 +66,33 @@ struct Slot<T> {
     value: Option<Box<T>>,
 }
 
+/// An object that animates: the arena hands it the engine call's time (CoreMotionCanvas.ElapsedMilliseconds)
+/// whenever it lends it out mutably, so its motion properties read the time the engine read once for the call,
+/// never a clock.
+pub trait Timed {
+    fn set_now(&mut self, _now: i64) {}
+}
+
 /// A slot map: objects addressed by [`Id`], freed slots reused (most recently freed first).
-pub struct Arena<T> {
+pub struct Arena<T: Timed> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
     live: usize,
     /// Objects added since the last collection.
     added: usize,
+    /// The engine call's time, handed to every object lent out mutably ([`Timed`]).
+    now: i64,
 }
 
-impl<T> Default for Arena<T> {
+impl<T: Timed> Default for Arena<T> {
     fn default() -> Self {
-        Arena { slots: Vec::new(), free: Vec::new(), live: 0, added: 0 }
+        Arena { slots: Vec::new(), free: Vec::new(), live: 0, added: 0, now: 0 }
     }
 }
 
-impl<T> Arena<T> {
-    pub fn add(&mut self, value: T) -> Id<T> {
+impl<T: Timed> Arena<T> {
+    pub fn add(&mut self, mut value: T) -> Id<T> {
+        value.set_now(self.now);
         self.live += 1;
         self.added += 1;
         let index = match self.free.pop() {
@@ -113,7 +124,9 @@ impl<T> Arena<T> {
     pub fn get_mut(&mut self, id: Id<T>) -> Option<&mut T> {
         let s = self.slots.get_mut(id.index as usize)?;
         if s.generation == id.generation {
-            s.value.as_deref_mut()
+            let v = s.value.as_deref_mut()?;
+            v.set_now(self.now);
+            Some(v)
         } else {
             None
         }
@@ -163,7 +176,7 @@ fn collected<T>(id: Id<T>) -> ! {
     panic!("{id:?}: the object was collected")
 }
 
-impl<T> std::ops::Index<Id<T>> for Arena<T> {
+impl<T: Timed> std::ops::Index<Id<T>> for Arena<T> {
     type Output = T;
     #[inline]
     fn index(&self, id: Id<T>) -> &T {
@@ -174,7 +187,7 @@ impl<T> std::ops::Index<Id<T>> for Arena<T> {
     }
 }
 
-impl<T> std::ops::IndexMut<Id<T>> for Arena<T> {
+impl<T: Timed> std::ops::IndexMut<Id<T>> for Arena<T> {
     #[inline]
     fn index_mut(&mut self, id: Id<T>) -> &mut T {
         match self.get_mut(id) {
@@ -285,9 +298,22 @@ pub struct Scene {
     populated: bool,
     /// The chart's text backend (the host's answers, cached).
     pub text: crate::text::Text,
+    /// The engine call's time ([`Scene::set_time`]).
+    pub time: Time,
 }
 
+impl Timed for Point {}
+
 impl Scene {
+    /// The start of an engine call: the time every motion property and every `now()` of the call sees (the engine
+    /// reads its clock once per call).
+    pub fn set_time(&mut self, t: Time) {
+        self.time = t;
+        self.geoms.now = t.elapsed;
+        self.paints.now = t.elapsed;
+        self.segments.now = t.elapsed;
+    }
+
     pub fn add_geom(&mut self, g: Geom) -> GeomId {
         self.geoms.add(g)
     }

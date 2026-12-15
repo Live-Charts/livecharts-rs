@@ -36,7 +36,7 @@ fn cycle(r: &refs::Reference, json: &str) -> Result<(), String> {
     let doc = drive::animated(r, json, &mut frames).map_err(|e| e.to_string())?;
     drop(frames);
     api::remove(doc).map_err(|e| e.to_string())?;
-    api::set_clock(-1.0);
+    api::set_clock(-1.0).expect("the engine is idle");
     Ok(())
 }
 
@@ -92,7 +92,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
     api::reset().expect("the engine is idle between specs");
     let result = (|| -> Result<(), livecharts_core::Error> {
         let mut clock = 0.0;
-        api::set_clock(clock);
+        api::set_clock(clock).expect("the engine is idle");
         let doc = api::load(STREAM, true)?;
         let h = api::charts(doc)?[0];
         api::resize(h, drive::WIDTH, drive::HEIGHT)?;
@@ -102,7 +102,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             api::measure(h)?;
             for _ in 0..3 {
                 *clock += 600.0;
-                api::set_clock(*clock);
+                api::set_clock(*clock).expect("the engine is idle");
                 api::frame(h, |_| ())?;
             }
             Ok(())
@@ -150,7 +150,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
         api::remove(doc)?;
         Ok(())
     })();
-    api::set_clock(-1.0);
+    api::set_clock(-1.0).expect("the engine is idle");
     if let Err(e) = result {
         leak.error = Some(e.to_string());
     }

@@ -117,7 +117,7 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
         None => crate::drawing::Paint::solid(color, thickness),
         Some((stops, start, end)) => {
             let mut p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
-            p.stroke_thickness.set(thickness, &mut p.valid);
+            p.stroke_thickness.set(thickness, p.now, &mut p.valid);
             p
         }
     };
@@ -820,7 +820,7 @@ fn easing_from(v: &Json) -> R<Easing> {
 }
 
 /// "pointAnimation": {"duration", "easing", "delay"}.
-fn point_animation_from(v: &Json) -> R<PointAnimation> {
+fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
     let mut pa = PointAnimation { duration: 800, easing: Easing::ExponentialOut, delay: None };
     let mut has_easing = false;
     for (k, x) in obj(v)? {
@@ -847,7 +847,7 @@ fn point_animation_from(v: &Json) -> R<PointAnimation> {
                         _ => Err(format!("the name '{h}' in a point animation delay is step 3 (expressions)")),
                     }
                 };
-                e.eval(&check)?;
+                e.eval(&check, now)?;
                 pa.delay = Some(e);
             }
             _ => return Err(format!("pointAnimation property '{k}' is not in the Rust port yet")),
@@ -906,9 +906,9 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     if let Some(vals) = v.get("values") {
         s.values = values_from(&mut s.entities, vals, s.model)?;
     }
-    check_mapping(&s)?;
+    check_mapping(&s, sc.time.now_ticks())?;
     if let Some(pa) = v.get("pointAnimation") {
-        s.point_animation = Some(point_animation_from(pa)?);
+        s.point_animation = Some(point_animation_from(pa, sc.time.now_ticks())?);
     }
     if let Some(vs) = v.get("visualStates") {
         s.spec_states = Some(visual_states_from(sc, vs)?);
@@ -991,7 +991,7 @@ fn shadow_from(v: &Json) -> R<crate::drawing::Shadow> {
 }
 
 /// The mapping of an object series reads numbers only in this port (text fields are step 3).
-fn check_mapping(s: &Series) -> R<()> {
+fn check_mapping(s: &Series, now: i64) -> R<()> {
     let Some(m) = &s.mapping else { return Ok(()) };
     if s.model != ModelKind::Object {
         return Err("a mapping on a non-object model is not in the Rust port yet".into());
@@ -999,7 +999,7 @@ fn check_mapping(s: &Series) -> R<()> {
     for (i, it) in s.values.iter().enumerate() {
         if let Item::Entity(e) = it {
             if let Model::Object(fields) = &s.entities[*e].model {
-                m.map(fields, i as i32)?;
+                m.map(fields, i as i32, now)?;
             }
         }
     }
@@ -1259,7 +1259,8 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
     Ok(t)
 }
 
-fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::host::Host>, fx: &Functions) -> R<Chart> {
+fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> {
+    let (host, fx) = (&e.host, &e.functions);
     if let Some(t) = v.get("chart").and_then(|t| t.as_str()) {
         if t != "cartesian" {
             return Err(format!("chart type '{t}' is not in the Rust slice (cartesian)"));
@@ -1267,6 +1268,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::hos
     }
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations, host.clone());
+    c.st.scene.set_time(e.time);
     if let Some(d) = v.get("defaults") {
         c.defaults = obj(d)?.clone();
         if let Some((k, _)) = c.defaults.iter().find(|(k, _)| !DEFAULT_KEYS.contains(&k.as_str())) {
@@ -1411,7 +1413,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             }
         }
         let entry = resolve(entry, &resources);
-        charts.push(chart_from(&entry, i, animations, &e.host, &e.functions)?);
+        charts.push(chart_from(&entry, i, animations, e)?);
     }
     for mut c in charts {
         let h = e.charts.next_handle();
@@ -1473,6 +1475,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             return Ok(());
         }
     }
+    let now = e.time.now_ticks();
     let name = op.get("op").and_then(|x| x.as_str()).ok_or("an operation needs \"op\"")?;
     let target = op.get("target").and_then(|x| x.as_str()).ok_or("the Rust slice needs a \"target\"")?;
     let (h, t) = e
@@ -1572,7 +1575,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                         Some(key) => keyed_values(&mut s.entities, &s.values, key, v, s.model)?,
                         None => values_from(&mut s.entities, v, s.model)?,
                     };
-                    check_mapping(s)?;
+                    check_mapping(s, now)?;
                 }
                 "lineSmoothness" => s.line_smoothness = tmp.line_smoothness,
                 "geometrySize" => {
