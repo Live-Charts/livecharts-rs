@@ -79,28 +79,54 @@ public static class Conformance
     /// The steps suite's schedule: the spec's "test.steps" (the dynamic tests, SPEC.md 5b) as a host drives them, or
     /// null when the spec has none. Step k runs at <c>at</c> = 1000 ms, then each step <c>wait</c> ms (500 by
     /// default) after the previous one; frames every 50 ms from 0 to 1000 ms after the last step. A step's pointer
-    /// input becomes gestures on the first chart (a click: move, down, up; a move; a drag: move, down, a pressed move,
-    /// up), then its operations run (placeholders resolved as the anim suite's), then "reattach" takes every chart out
-    /// of the view and puts it back (Unload, Load). The sample side of a step ("ref") is the real sample's and is not
-    /// run.
+    /// input becomes gestures on its chart ("chart": an id or an index; the first chart by default), in this order: a
+    /// click (move, down, up), a move, a drag (move, down, a pressed move to each later point, up at the last; "button":
+    /// "secondary" presses the secondary button for the click and the drag), wheel steps ([x, y, deltaY]), pinch steps
+    /// ([x, y, scale]) and a leave ("leave": true). Then its operations run (placeholders resolved as the anim suite's),
+    /// then "reattach" takes every chart out of the view and puts it back (Unload, Load). The sample side of a step
+    /// ("ref") is the real sample's and is not run.
     /// </summary>
     public static JsonObject? StepsSchedule(JsonElement root)
     {
         if (!root.TryGetProperty("test", out var t) || !t.TryGetProperty("steps", out var steps)) return null;
         var refs = new RefResolver(root);
+        var ids = (root.TryGetProperty("charts", out var cs) ? cs.EnumerateArray().ToList() : [root])
+            .Select((c, i) => c.TryGetProperty("id", out var id) ? id.GetString()! : $"chart{i}").ToList();
         var events = new JsonArray();
         var at = StepsStart;
         foreach (var step in steps.EnumerateArray())
         {
             var o = new JsonObject { ["at"] = at };
+            if (step.TryGetProperty("chart", out var target))
+            {
+                var index = target.ValueKind == JsonValueKind.Number ? target.GetInt32() : ids.IndexOf(target.GetString()!);
+                if (index < 0 || index >= ids.Count) throw new InvalidOperationException($"a step targets the unknown chart {target}");
+                o["chart"] = index;
+            }
+            var secondary = step.TryGetProperty("button", out var b) && b.GetString() == "secondary";
             var gestures = new JsonArray();
-            void Gesture(string kind, JsonElement p) => gestures.Add(new JsonArray(kind, p[0].GetSingle(), p[1].GetSingle()));
-            if (step.TryGetProperty("click", out var ck)) { Gesture("move", ck); Gesture("down", ck); Gesture("up", ck); }
+            void Gesture(string kind, JsonElement p, float? value = null)
+            {
+                var g = new JsonArray(kind, p[0].GetSingle(), p[1].GetSingle());
+                if (value is { } v) g.Add(v);
+                gestures.Add(g);
+            }
+            JsonElement[] List(JsonElement v) => v[0].ValueKind == JsonValueKind.Array ? [.. v.EnumerateArray()] : [v];
+            if (step.TryGetProperty("click", out var ck))
+            {
+                Gesture("move", ck); Gesture("down", ck, secondary ? 2 : null); Gesture("up", ck, secondary ? 2 : null);
+            }
             if (step.TryGetProperty("move", out var mv)) Gesture("move", mv);
             if (step.TryGetProperty("drag", out var dg))
             {
-                Gesture("move", dg[0]); Gesture("down", dg[0]); Gesture("drag", dg[1]); Gesture("up", dg[1]);
+                var points = dg.EnumerateArray().ToList();
+                Gesture("move", points[0]); Gesture("down", points[0], secondary ? 2 : null);
+                foreach (var p in points.Skip(1)) Gesture("drag", p);
+                Gesture("up", points[^1], secondary ? 2 : null);
             }
+            if (step.TryGetProperty("wheel", out var wh)) foreach (var w in List(wh)) Gesture("wheel", w, w[2].GetSingle());
+            if (step.TryGetProperty("pinch", out var pn)) foreach (var p in List(pn)) Gesture("pinch", p, p[2].GetSingle());
+            if (step.TryGetProperty("leave", out var lv) && lv.GetBoolean()) gestures.Add(new JsonArray("leave", 0f, 0f));
             o["pointer"] = gestures;
             var ops = new JsonArray();
             if (step.TryGetProperty("spec", out var s))
@@ -109,10 +135,14 @@ public static class Conformance
             o["ops"] = ops;
             if (step.TryGetProperty("reattach", out var ra) && ra.GetBoolean()) o["reattach"] = true;
             events.Add(o);
-            at += step.TryGetProperty("wait", out var w) ? w.GetInt64() : StepLength;
+            at += step.TryGetProperty("wait", out var w2) ? w2.GetInt64() : StepLength;
         }
         return new JsonObject { ["from"] = 0L, ["to"] = at - StepLength + StepsTail, ["step"] = IntroStep, ["events"] = events };
     }
+
+    /// <summary>The zoom's debounce (CartesianChartEngine._zoommingDebouncer): FitAllOnZoom runs this long after the
+    /// last wheel or pinch step.</summary>
+    public const long ZoomFitDelay = 300;
 
     /// <summary>The pointer of the settled frame ("test.pointer"), if the spec has one.</summary>
     public static LvcPoint? SettledPointer(JsonElement root) =>
@@ -135,6 +165,7 @@ public static class Conformance
         {
             if (view is IChartView chart) chart.UpdaterThrottler = TimeSpan.FromDays(1);
             Internals.PushOutPointerThrottlers(view.CoreEngine);
+            Internals.PushOutZoomDebouncer(view.CoreEngine);
         },
         // a map forces its updates (center, rotateTo, a validated frame while the globe rotates): they skip the
         // throttle and measure at once on a pool thread; with them dropped, the driver measures where they would
@@ -278,8 +309,10 @@ public static class Conformance
 
     /// <summary>
     /// steps: the anim suite's clock and frames, with the dynamic test's steps as a host forwards them (StepsSchedule):
-    /// pointer input through the chart's own handlers (crosshairs, DataPointerDown, panning) and the spec's pointer
-    /// events, the operations, a reattach, then one measure per chart.
+    /// pointer input through the chart's own handlers (crosshairs, DataPointerDown, panning, zooming) and the spec's
+    /// pointer events, the operations, a reattach, then one measure per chart. A zoom's debounced fit (FitAllOnZoom)
+    /// runs 300 ms after the step that zoomed, before that time's frame, and the charts whose update it requested
+    /// measure then.
     /// </summary>
     public static SuiteResult Steps(string json, JsonObject schedule, string baseDirectory)
     {
@@ -296,15 +329,30 @@ public static class Conformance
             long from = (long)schedule["from"]!, to = (long)schedule["to"]!, step = (long)schedule["step"]!;
             var events = schedule["events"]!.AsArray();
             var next = 0;
+            var fits = new long?[doc.Charts.Count]; // when each chart's debounced zoom fit runs
             for (var time = from; time <= to; time += step)
             {
+                for (var i = 0; i < doc.Charts.Count; i++)
+                {
+                    if (fits[i] is not { } due || due > time) continue;
+                    fits[i] = null;
+                    HostEngine.SetClock(due);
+                    var calls = doc.Charts.Select(c => Internals.ThrottlerCalls(c.View.CoreEngine, "_updateThrottler")).ToList();
+                    Internals.TakeZoomFit(doc.Charts[i].View.CoreEngine)?.Invoke();
+                    // the updates the fit requested (its axes' limits, a shared axis' limits in another chart)
+                    for (var k = 0; k < doc.Charts.Count; k++)
+                        if (Internals.ThrottlerCalls(doc.Charts[k].View.CoreEngine, "_updateThrottler") != calls[k]) MeasureNow(doc.Charts[k]);
+                }
+
                 while (next < events.Count && (long)events[next]!["at"]! <= time)
                 {
                     var e = events[next++]!;
                     var at = (long)e["at"]!;
                     HostEngine.SetClock(at);
+                    var target = e["chart"] is { } ci ? (int)ci : 0;
                     foreach (var g in e["pointer"]!.AsArray())
-                        HostPointer(doc, doc.Charts[0], (string)g![0]!, (float)g[1]!, (float)g[2]!);
+                        HostPointer(doc, doc.Charts[target], (string)g![0]!, (float)g[1]!, (float)g[2]!, g.AsArray().Count > 3 ? (float)g[3]! : 0);
+                    if (Internals.ZoomFitPending(doc.Charts[target].View.CoreEngine)) fits[target] = at + ZoomFitDelay;
                     foreach (var op in e["ops"]!.AsArray())
                     {
                         try { doc.Apply(op!.ToJsonString()); }
@@ -336,33 +384,44 @@ public static class Conformance
 
     /// <summary>
     /// Pointer input as a host forwards it (the spike's Engine.Pointer, lvc_pointer): the chart's own handler
-    /// (InvokePointerMove draws the crosshairs, InvokePointerDown raises DataPointerDown, a pressed move pans), the
-    /// throttled pipeline it requested run synchronously (hover, or panning), then the spec's pointer event, which
-    /// runs the spec's "on" behaviors. "drag" is a move with the button down.
+    /// (InvokePointerMove draws the crosshairs, InvokePointerDown raises DataPointerDown, a pressed move pans or grows a
+    /// zooming section, the secondary button starts one), the throttled pipeline the handler asked for run
+    /// synchronously (the hover, the panning), then the spec's pointer event, which runs the spec's "on" behaviors.
+    /// "drag" is a move with the button down; <paramref name="value"/> is the button of a down or up (2 = secondary),
+    /// a wheel step's deltaY or a pinch step's scale. A wheel, a pinch and a leave raise no spec event.
     /// </summary>
-    private static void HostPointer(SpecDocument doc, ChartHost chart, string kind, float x, float y)
+    private static void HostPointer(SpecDocument doc, ChartHost chart, string kind, float x, float y, float value)
     {
         var view = chart.View;
         var core = view.CoreEngine;
+        var (hover, pan) = (Internals.ThrottlerCalls(core, "_tooltipThrottler"), Internals.ThrottlerCalls(core, "_panningThrottler"));
         switch (kind)
         {
             case "move" or "drag":
                 view.PointerMove(x, y);
-                if (Internals.IsPanning(core)) Internals.RunPanning(core); else Internals.RunHover(core);
                 break;
             case "down":
                 chart.Pressed = true;
-                view.PointerDown(x, y, false);
-                Internals.RunHover(core);
+                view.PointerDown(x, y, value == 2);
                 break;
             case "up":
                 chart.Pressed = false;
-                var panning = Internals.IsPanning(core);
-                view.PointerUp(x, y, false);
-                if (panning) Internals.RunPanning(core);
+                view.PointerUp(x, y, value == 2);
                 break;
+            case "wheel":
+                view.Wheel(x, y, value);
+                return;
+            case "pinch":
+                view.Pinch(x, y, value);
+                return;
+            case "leave":
+                view.PointerLeave();
+                return;
             default: throw new InvalidOperationException($"unknown gesture '{kind}'");
         }
+        // the pipelines the handler asked its throttlers for (a pan, then the hover; one at most in practice)
+        if (Internals.ThrottlerCalls(core, "_panningThrottler") != pan) Internals.RunPanning(core);
+        if (Internals.ThrottlerCalls(core, "_tooltipThrottler") != hover) Internals.RunHover(core);
         var name = kind == "drag" ? "move" : kind;
 #if !LVC_NO_MAP
         if (view is GeoMap) { MapEvents.Pointer(chart, name, x, y, _ => { }); return; }

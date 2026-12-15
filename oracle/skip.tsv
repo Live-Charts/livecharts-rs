@@ -1,4 +1,3 @@
 # Suites the oracle does not run, because LiveCharts' output for them is not deterministic yet. The references
 # record them as "skipped" (the conformance runner reports them as oracle errors, not as passes or failures).
 # spec	suite	reason
-dynamic/General.Scrollable	steps	its drags belong to the scroll chart, which the real sample lays out below the main chart, while the driver sends every gesture to the first chart (the charts are not laid out); the driver gains chart targeting with the drag and pan work of PLAN.md step 12

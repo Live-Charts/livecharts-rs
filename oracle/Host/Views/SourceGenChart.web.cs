@@ -51,6 +51,10 @@ public partial class SourceGenCartesianChart
         if ((ZoomMode & (ZoomAndPanMode.ZoomX | ZoomAndPanMode.ZoomY)) == 0) return;
         ((CartesianChartEngine)CoreChart).Zoom(ZoomMode, new LvcPoint(x, y), delta < 0 ? ZoomDirection.ZoomIn : ZoomDirection.ZoomOut);
     }
+
+    /// <summary>A pinch, as the MAUI and WinUI views forward it (the pivot in pixels, the gesture's scale).</summary>
+    public override void Pinch(float x, float y, float scale) =>
+        ((CartesianChartEngine)CoreChart).Zoom(ZoomMode, new LvcPoint(x, y), ZoomDirection.DefinedByScaleFactor, scale);
 }
 
 #if !LVC_NO_PIE

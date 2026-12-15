@@ -25,7 +25,7 @@ dotnet oracle/Oracle/bin/Release/net10.0/oracle.dll references --out artifacts/r
 diff references/manifest.tsv artifacts/references/manifest.tsv   # empty: the references did not change
 ```
 
-It needs the .NET 10 SDK. A full run takes about 10 seconds after the build: 142 specs, 439 suites, 6,440
+It needs the .NET 10 SDK. A full run takes about 10 seconds after the build: 142 specs, 446 suites, 7,559
 frames. `--png` also paints the settled and hover frames to `artifacts/references/png/`. Name specs
 (`samples/Lines.Basic`) to run only those.
 
@@ -82,15 +82,26 @@ is measured once, in spec order.
 - `steps`: clock 0, animations on. Load, resize, measure. The schedule (`steps` in the reference): step k runs at
   1000 ms, each later step `wait` ms (500 by default) after the previous one, and a frame is recorded every 50 ms
   until 1000 ms after the last step. At a step, with the clock frozen there:
-  1. its pointer input, on the first chart, one gesture at a time: a click is move, down, up; a move is a move; a
-     drag is move, down, a move with the button down, up. Each gesture runs the chart's own handler
-     (`InvokePointerMove` draws the crosshairs, `InvokePointerDown` raises `DataPointerDown`, a pressed move pans),
-     then the pipeline that handler requested from its throttler, synchronously (the hover pipeline, or panning:
-     both throttlers are pushed out to a day, as the update throttler is), then the spec's pointer event
-     (`Runtime.Pointer`, which runs the spec's `on` behaviors);
+  1. its pointer input, on its chart (`chart`: an id or an index, the first chart by default), one gesture at a time:
+     a click is move, down, up; a move is a move; a drag is move, down, a move with the button down to each later
+     point, up at the last one (`"button": "secondary"` presses the secondary button, which starts a zooming
+     section); a wheel step zooms at a point (the view's `Wheel`: `Zoom` in or out by the sign of deltaY, when the
+     zoom mode zooms); a pinch step zooms by a scale (`Zoom` with `DefinedByScaleFactor`, as the MAUI and WinUI views
+     forward a pinch); a leave is `InvokePointerLeft`. A move, a down and an up run the chart's own handler
+     (`InvokePointerMove` draws the crosshairs, `InvokePointerDown` raises `DataPointerDown`, a pressed move pans or
+     grows a zooming section), then the pipeline that handler asked its throttler for, synchronously (the hover, or
+     panning: both throttlers are pushed out to a day, as the update throttler is; the driver runs a pipeline only
+     when the throttler was called), then the spec's pointer event (`Runtime.Pointer`, which runs the spec's `on`
+     behaviors). A wheel, a pinch and a leave raise no spec event;
   2. its update operations (an operation the oracle rejects is logged and skipped on both sides);
   3. `"reattach": true`: every chart leaves the view and comes back (`Unload`, `Load`);
   4. every chart measures once.
+
+  A zoom (wheel or pinch) debounces `FitAllOnZoom` for 300 ms of real time (`_zoommingDebouncer`, then a pool
+  thread). The oracle gives each cartesian chart a debouncer whose timer waits a day
+  (`Internals.PushOutZoomDebouncer`); 300 ms after a step that left a fit waiting, before that time's frame, the
+  driver sets the clock there, runs the fit, and measures the charts whose update it requested (its own, and another
+  chart's whose axis shares the limits), in spec order.
 
   The sample side of a step (`ref`) belongs to the spike's side-by-side test and is not run.
 
@@ -126,8 +137,8 @@ question.
 
 | | size |
 |---|---:|
-| all references (142 specs, 439 suites, 6,440 frames) | 64 MB raw (`perf/Lines.10k` alone is 38 MB) |
-| compressed | 16 MB gzip -9, 4.5 MB zstd -19 |
+| all references (142 specs, 446 suites, 7,559 frames) | 81 MB raw (`perf/Lines.10k` alone is 38 MB) |
+| compressed | 22 MB gzip -9, 8.5 MB zstd -19 |
 | the PNGs (`--png`, settled and hover) | 12 MB |
 | `manifest.tsv` (committed) | 26 KB |
 
@@ -145,5 +156,6 @@ manifest differs from the committed one, and uploads the new manifest and the re
 - The references are produced by the JIT build. The NativeAOT build (`-p:OracleAot=true -r linux-x64`, used for
   the benchmark) gives the same manifest except one suite: `animation/General.DrawOnCanvas` anim, where 11 frames of
   a bounce easing differ in the last bits.
-- `skip.tsv` lists the suites the driver cannot produce deterministically yet (a drag meant for a chart other than
-  the first). They are recorded as skipped and reported as oracle errors, never as passes.
+- `skip.tsv` lists the suites the driver cannot produce deterministically yet (none since step 12, whose chart
+  targeting made dynamic/General.Scrollable's drags deterministic). They are recorded as skipped and reported as
+  oracle errors, never as passes.
