@@ -140,6 +140,12 @@ pub struct Point {
     /// RangeCubicSegmentVisualPoint's LowGeometry and LowSegment (`visual` and `segment` are the high ones).
     pub visual_low: RefCell<Option<Rc<Geom>>>,
     pub segment_low: RefCell<Option<Rc<Segment>>>,
+    /// ChartPointContext.HoverArea (a RectangleHoverArea once measured; reused, so it keeps what it was set to).
+    pub hover_area: Cell<Option<crate::hover::HoverArea>>,
+    /// ChartPoint.HoverKey: (primary, secondary) when the pointer entered it.
+    pub hover_key: Cell<(f64, f64)>,
+    /// ChartPoint.StackedValue (set when the stack of a stacked point is read).
+    pub stacked: Cell<Option<StackedValue>>,
     pub is_entity: bool,
 }
 
@@ -158,6 +164,9 @@ impl Point {
             segment: RefCell::new(None),
             visual_low: RefCell::new(None),
             segment_low: RefCell::new(None),
+            hover_area: Cell::new(None),
+            hover_key: Cell::new((0.0, 0.0)),
+            stacked: Cell::new(None),
             is_entity,
         })
     }
@@ -176,6 +185,9 @@ impl Point {
             segment: RefCell::new(None),
             visual_low: RefCell::new(None),
             segment_low: RefCell::new(None),
+            hover_area: Cell::new(None),
+            hover_key: Cell::new((0.0, 0.0)),
+            stacked: Cell::new(None),
             is_entity: false,
         })
     }
@@ -207,6 +219,37 @@ pub struct StackedValue {
     pub negative_end: f64,
     pub cumulative_start: f64,
     pub cumulative_end: f64,
+    /// The totals at the point's index (positive, negative) and whether the point's value is negative.
+    pub total: f64,
+    pub negative_total: f64,
+    pub is_negative: bool,
+}
+
+impl StackedValue {
+    /// StackedValue.Share.
+    pub fn share(&self) -> f64 {
+        if self.is_negative {
+            (self.negative_end - self.negative_start) / self.negative_total
+        } else {
+            (self.end - self.start) / self.total
+        }
+    }
+
+    /// Templates.Member on a StackedValue.
+    fn member(&self, m: &str) -> Result<Val, String> {
+        Ok(Val::Num(match m.to_ascii_lowercase().as_str() {
+            "start" => self.start,
+            "end" => self.end,
+            "total" => self.total,
+            "negativestart" => self.negative_start,
+            "negativeend" => self.negative_end,
+            "negativetotal" => self.negative_total,
+            "cumulativestart" => self.cumulative_start,
+            "cumulativeend" => self.cumulative_end,
+            "share" => self.share(),
+            _ => return Err(format!("'StackedValue' has no member '{m}'")),
+        }))
+    }
 }
 
 /// A Dictionary<double, ...> key: double.Equals (0 and -0 are one key).
@@ -275,6 +318,7 @@ impl Stacker {
                 negative_end: negative_start,
                 cumulative_start,
                 cumulative_end: cumulative_start,
+                ..Default::default()
             }
         });
         current.cumulative_end += value;
@@ -290,9 +334,17 @@ impl Stacker {
         }
     }
 
-    /// Stacker.GetStack (the totals are not read by this port).
+    /// StackPosition.GetStack: Stacker.GetStack (the stacked value with the totals at its index), the sign of the
+    /// point's value, and the point's StackedValue.
     pub fn get_stack(&self, p: &Point, pos: usize) -> StackedValue {
-        self.stack[pos].get(&dkey(p.x.get())).copied().unwrap_or_default()
+        let index = dkey(p.x.get());
+        let mut v = self.stack[pos].get(&index).copied().unwrap_or_default();
+        let (t, nt) = self.totals.get(&index).copied().unwrap_or((0.0, 0.0));
+        v.total = t;
+        v.negative_total = nt;
+        v.is_negative = p.y.get() < 0.0;
+        p.stacked.set(Some(v));
+        v
     }
 }
 
@@ -457,6 +509,16 @@ pub struct Series {
     pub zindex: f64,
     pub is_visible: bool,
     pub is_visible_at_legend: bool,
+    /// ISeries.IsHoverable.
+    pub is_hoverable: bool,
+    /// Series.VisualStates.
+    pub visual_states: RefCell<crate::states::VisualStates>,
+    /// The spec's "visualStates" (registered when the first point is measured).
+    pub spec_states: Option<Rc<Vec<SpecState>>>,
+    spec_states_registered: Cell<bool>,
+    /// XToolTipLabelFormatter / YToolTipLabelFormatter (the spec's templates).
+    pub x_tooltip_formatter: Option<Rc<crate::template::Template>>,
+    pub y_tooltip_formatter: Option<Rc<crate::template::Template>>,
     pub miniature_shape_size: f64,
     pub miniature_stroke_thickness: f64,
     // paints
@@ -550,6 +612,15 @@ pub const POINT_NAMES: [&str; 11] = [
     "visual",
 ];
 
+/// A spec visual state (oracle Ext.VisualStates).
+pub struct SpecState {
+    pub name: String,
+    pub when: Option<crate::expr::Expr>,
+    /// "element": "label" (the point's label instead of its visual).
+    pub on_label: bool,
+    pub setters: Vec<(crate::states::Prop, crate::states::Value)>,
+}
+
 pub struct SeriesBounds {
     pub secondary: Bounds,
     pub primary: Bounds,
@@ -638,6 +709,12 @@ impl Series {
             zindex: 0.0,
             is_visible: true,
             is_visible_at_legend: true,
+            is_hoverable: true,
+            visual_states: Default::default(),
+            spec_states: None,
+            spec_states_registered: Cell::new(false),
+            x_tooltip_formatter: None,
+            y_tooltip_formatter: None,
             miniature_shape_size: 12.0,
             miniature_stroke_thickness: 2.0,
             stroke: None,
@@ -704,8 +781,19 @@ impl Series {
         if self.show_data_labels && self.can_set("dataLabelsPaint") {
             self.data_labels_paint = Some(crate::axis::text_paint(Color::rgb(45, 45, 45)));
         }
+        use crate::states::{Prop, State, Value};
+        self.visual_states.get_mut().has_state(State {
+            name: "Hover".into(),
+            setters: vec![(Prop::Opacity, Value::F32(0.8))],
+            internal: true,
+        });
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => {
+                self.visual_states.get_mut().has_state(State {
+                    name: "Hover".into(),
+                    setters: vec![(Prop::ScaleTransform, Value::Pt(Pt::new(1.35, 1.35)))],
+                    internal: true,
+                });
                 if self.can_set("stroke") {
                     self.stroke = Some(crate::axis::stroke_paint(palette, 4.0));
                 }
@@ -833,6 +921,65 @@ impl Series {
             g.set_rotate(v_rotate);
         }
         g
+    }
+
+    /// SeriesProperties.PrefersXStrategyTooltips / PrefersYStrategyTooltips (a scatter prefers XY: neither).
+    pub fn prefers_strategy(&self) -> (bool, bool) {
+        match self.kind {
+            SeriesKind::Line | SeriesKind::StepLine => (true, false),
+            SeriesKind::Column if self.horizontal => (false, true),
+            SeriesKind::Column => (true, false),
+            SeriesKind::Scatter => (false, false),
+        }
+    }
+
+    /// Series.FindPointsInPosition: the fetched points whose hover area is under the pointer (only the closest
+    /// one with the "take closest" strategies).
+    pub fn find_points_in_position(
+        &mut self,
+        pointer: (f32, f32),
+        strategy: crate::hover::FindingStrategy,
+    ) -> Vec<Rc<Point>> {
+        let mut found: Vec<Rc<Point>> = self
+            .fetch()
+            .into_iter()
+            .filter(|p| p.hover_area.get().map(|ha| ha.is_pointer_over(pointer, strategy)).unwrap_or(false))
+            .collect();
+        if strategy.takes_closest() && !found.is_empty() {
+            // OrderBy (stable) on the distance, then the first
+            let mut best = 0;
+            let mut best_d = f64::NAN;
+            for (i, p) in found.iter().enumerate() {
+                let d = p.hover_area.get().unwrap().distance_to(pointer, strategy);
+                // Comparer<double>.Default: NaN sorts first
+                if i == 0 || d < best_d || (d.is_nan() && !best_d.is_nan()) {
+                    best = i;
+                    best_d = d;
+                }
+            }
+            let p = found.swap_remove(best);
+            found = vec![p];
+        }
+        found
+    }
+
+    /// Series.OnPointerEnter: the visual takes the "Hover" state.
+    pub fn on_pointer_enter(&self, point: &Point) {
+        if let Some(v) = point.visual.borrow().as_ref() {
+            self.visual_states.borrow().set_state("Hover", v);
+        }
+    }
+
+    /// Series.OnPointerLeft (a step line first resets the visual's scale).
+    pub fn on_pointer_left(&self, point: &Point) {
+        let v = point.visual.borrow().clone();
+        if self.kind == SeriesKind::StepLine {
+            let Some(v) = &v else { return };
+            v.set_scale(Pt::new(1.0, 1.0));
+        }
+        if let Some(v) = &v {
+            self.visual_states.borrow().clear_state("Hover", v);
+        }
     }
 
     pub fn is_column(&self) -> bool {
@@ -1016,11 +1163,14 @@ impl Series {
         SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty }
     }
 
-    /// Series.OnPointMeasured with the spec's "pointAnimation" handler: the visual takes the point's transition.
-    /// OnPointMeasured: the spec's pointAnimation (callers check that there is one).
+    /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
+    /// visual takes the point's transition).
     fn on_point_measured(&self, point: &Point) {
         if !self.point_style.is_empty() {
             self.apply_point_style(point);
+        }
+        if let Some(states) = &self.spec_states {
+            self.apply_spec_states(states, point);
         }
         let Some(pa) = &self.point_animation else { return };
         let Some(g) = point.visual.borrow().clone() else { return };
@@ -1041,6 +1191,33 @@ impl Series {
             anim.easing = Some(pa.easing.delayed(delay));
         }
         g.set_transition_all(Some(anim));
+    }
+
+    /// The oracle's "visualStates" handler: the states are defined when the first point is measured (a state whose
+    /// element the point does not have is skipped), then each state with a "when" is set or cleared.
+    fn apply_spec_states(&self, states: &[SpecState], point: &Point) {
+        let element =
+            |s: &SpecState| if s.on_label { point.label.borrow().clone() } else { point.visual.borrow().clone() };
+        if !self.spec_states_registered.get() {
+            let mut vs = self.visual_states.borrow_mut();
+            for s in states.iter() {
+                if element(s).is_none() {
+                    continue;
+                }
+                vs.insert(crate::states::State { name: s.name.clone(), setters: s.setters.clone(), internal: false });
+            }
+            self.spec_states_registered.set(true);
+        }
+        for s in states.iter() {
+            let Some(when) = &s.when else { continue };
+            let Some(e) = element(s) else { continue };
+            let on = when.eval(&|h, m| self.point_name(point, h, m)).and_then(|v| v.truthy()).unwrap_or(false);
+            if on {
+                self.visual_states.borrow().set_state(&s.name, &e);
+            } else {
+                self.visual_states.borrow().clear_state(&s.name, &e);
+            }
+        }
     }
 
     /// The spec's "pointStyle" (oracle PointStyles): every rule's template sets a property of the point's visual; a
@@ -1175,6 +1352,7 @@ impl Series {
         let hgs = gs / 2.0;
         let pivot_px = primary_scale.to_pixels(0.0);
         let cs = |p: &Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
+        let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched);
         let segments = Self::split_by_null_gaps(self.fetch());
@@ -1263,6 +1441,9 @@ impl Series {
                 g.set_width(gs);
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
+                let px = secondary_scale.to_pixels(point.x.get());
+                let py = primary_scale.to_pixels(point.y.get() + cs(&point));
+                Self::line_hover_area(&point, px, py, uwx, gs);
                 cleanup.clean(&point);
                 self.on_point_measured(&point);
             }
@@ -1279,6 +1460,29 @@ impl Series {
         }
         self.cleanup_orphan_segment_paths(segment_i);
         self.collect_points(cleanup, &primary_scale, &secondary_scale);
+    }
+
+    /// The line context's UnitWidthX: the secondary axis' unit width in pixels, at least the geometry size.
+    fn unit_width_x(secondary_scale: &Scaler, x: &Axis, gs: f32) -> f32 {
+        let uwx = secondary_scale.measure_in_pixels(x.unit_width);
+        if uwx < gs {
+            gs
+        } else {
+            uwx
+        }
+    }
+
+    /// The line and step line points' hover area: a unit wide, a geometry tall, the tooltip at its top (its
+    /// bottom below the pivot).
+    fn line_hover_area(point: &Point, x: f32, y: f32, uwx: f32, gs: f32) {
+        let mut ha = point.hover_area.get().unwrap_or_default();
+        ha.set_dimensions(x - uwx * 0.5, y - gs / 2.0, uwx, gs).center_x_tooltip();
+        if point.y.get() >= 0.0 {
+            ha.start_y_tooltip();
+        } else {
+            ha.end_y_tooltip().is_less_than_pivot();
+        }
+        point.hover_area.set(Some(ha));
     }
 
     /// The geometry paints join the canvas after every segment.
@@ -1428,6 +1632,7 @@ impl Series {
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         let gs = self.geometry_size;
         let hgs = gs / 2.0;
+        let uwx = Self::unit_width_x(&secondary_scale, x, gs);
         let no_stack = |_: &Point| 0.0;
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched);
@@ -1550,6 +1755,14 @@ impl Series {
                     g.set_height(gs);
                     g.remove_on_completed.set(false);
                 }
+                let x = px(point.x.get());
+                let high_y = py(point.y.get());
+                let low_y = py(point.w.get());
+                let min_y = high_y.min(low_y);
+                let band_h = (high_y - low_y).abs();
+                let mut ha = point.hover_area.get().unwrap_or_default();
+                ha.set_dimensions(x - uwx * 0.5, min_y, uwx, band_h).center_x_tooltip().start_y_tooltip();
+                point.hover_area.set(Some(ha));
                 cleanup.clean(&point);
                 self.on_point_measured(&point);
             }
@@ -1711,6 +1924,7 @@ impl Series {
         let hgs = gs / 2.0;
         let pivot_px = primary_scale.to_pixels(0.0);
         let cs = |p: &Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
+        let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched);
         let segments = Self::split_by_null_gaps(self.fetch());
@@ -1796,6 +2010,9 @@ impl Series {
                 g.set_width(gs);
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
+                let hx = secondary_scale.to_pixels(px);
+                let hy = primary_scale.to_pixels(py + s);
+                Self::line_hover_area(point, hx, hy, uwx, gs);
                 cleanup.clean(point);
                 self.on_point_measured(point);
                 previous_primary = py + s;
@@ -2026,6 +2243,22 @@ impl Series {
             visual.set_height(lh);
             visual.set_border_radius(Pt::new(rx, ry));
             visual.remove_on_completed.set(false);
+            // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
+            let auw = secondary_scale.measure_in_pixels(secondary_axis.unit_width);
+            let mut ha = point.hover_area.get().unwrap_or_default();
+            if horizontal {
+                ha.set_dimensions(lx, secondary - auw * 0.5, lw, auw).center_x_tooltip();
+            } else {
+                ha.set_dimensions(secondary - auw * 0.5, ly, auw, lh).center_x_tooltip();
+            }
+            if st.finding_strategy == crate::hover::FindingStrategy::ExactMatch {
+                ha.set_dimensions(lx, ly, lw, lh).center_x_tooltip();
+            }
+            ha.sy = if value >= pivot { ly } else { ly + lh };
+            if value < pivot {
+                ha.is_less_than_pivot();
+            }
+            point.hover_area.set(Some(ha));
             cleanup.clean(&point);
             // MeasureDataLabel
             if let Some(paint) = &labels_paint {
@@ -2087,6 +2320,13 @@ impl Series {
             "index" => Val::Num(point.entity_index.get() as f64),
             "series" => self.name.as_deref().map(Val::str).unwrap_or(Val::Null),
             "model" => return self.model_member(point, member),
+            "stacked" => {
+                return match (point.stacked.get(), member) {
+                    (None, _) => Ok(Val::Null),
+                    (Some(sv), Some(m)) => sv.member(m),
+                    (Some(_), None) => Err("'stacked' is an object".into()),
+                }
+            }
             _ => return Err(format!("the name '{head}' is not in the Rust port yet")),
         };
         match member {
@@ -2226,6 +2466,9 @@ impl Series {
             visual.set_width(gs);
             visual.set_height(gs);
             visual.remove_on_completed.set(false);
+            let mut ha = point.hover_area.get().unwrap_or_default();
+            ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
+            point.hover_area.set(Some(ha));
             cleanup.clean(&point);
             self.on_point_measured(&point);
         }

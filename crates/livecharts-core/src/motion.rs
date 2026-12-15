@@ -65,6 +65,8 @@ enum BaseEasing {
     QuadraticOut,
     /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
     ElasticOut(f32, f32),
+    /// CubicBezierEasingFunction.BuildBezierEasingFunction(x1, y1, x2, y2): its lookup table, by index.
+    Bezier(u32),
 }
 
 thread_local! {
@@ -81,6 +83,7 @@ fn bits(c: &CustomEasing) -> EasingKey {
         BaseEasing::ExponentialOut => (0, 0, 0),
         BaseEasing::QuadraticOut => (1, 0, 0),
         BaseEasing::ElasticOut(a, p) => (2, a.to_bits(), p.to_bits()),
+        BaseEasing::Bezier(i) => (3, i, 0),
     };
     (k, a, p, c.delay.map(f32::to_bits))
 }
@@ -98,7 +101,74 @@ fn intern(c: CustomEasing) -> Easing {
     Easing::Custom(i)
 }
 
+thread_local! {
+    /// The cubic bezier easings' lookup tables (EaseOut is built once, as the C# Lazy).
+    static BEZIER_LUTS: std::cell::RefCell<Vec<([u32; 4], Vec<f32>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// CubicBezierEasingFunction.BuildBezierEasingFunction: the 257-entry table of y over x (its x in [0, 1] solved
+/// by Newton steps with bisection).
+fn bezier_lut(mx1: f32, my1: f32, mx2: f32, my2: f32) -> Vec<f32> {
+    const LUT_INTERVALS: usize = 256;
+    const BUILD_SOLVE_ITERATIONS: usize = 24;
+    const MIN_SLOPE: f32 = 1e-6;
+    const SOLVE_TOLERANCE: f32 = 1e-6;
+    let ax = 1.0 - 3.0 * mx2 + 3.0 * mx1;
+    let bx = 3.0 * mx2 - 6.0 * mx1;
+    let cx = 3.0 * mx1;
+    let ay = 1.0 - 3.0 * my2 + 3.0 * my1;
+    let by = 3.0 * my2 - 6.0 * my1;
+    let cy = 3.0 * my1;
+    let calc = |t: f32, a: f32, b: f32, c: f32| ((a * t + b) * t + c) * t;
+    let slope = |t: f32, a: f32, b: f32, c: f32| (3.0 * a * t + 2.0 * b) * t + c;
+    let solve_t = |x: f32| {
+        let (mut lo, mut hi, mut t) = (0.0f32, 1.0f32, x);
+        for _ in 0..BUILD_SOLVE_ITERATIONS {
+            let fx = calc(t, ax, bx, cx) - x;
+            if fx.abs() < SOLVE_TOLERANCE {
+                break;
+            }
+            if fx > 0.0 {
+                hi = t;
+            } else {
+                lo = t;
+            }
+            let sl = slope(t, ax, bx, cx);
+            let next = if sl.abs() < MIN_SLOPE { f32::NAN } else { t - fx / sl };
+            t = if next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+        }
+        t
+    };
+    (0..=LUT_INTERVALS)
+        .map(|i| {
+            let x = i as f32 / LUT_INTERVALS as f32;
+            calc(solve_t(x), ay, by, cy)
+        })
+        .collect()
+}
+
 impl Easing {
+    /// A cubic bezier easing (EasingFunctions.EaseOut is (0, 0, 0.58, 1)).
+    pub fn bezier(mx1: f32, my1: f32, mx2: f32, my2: f32) -> Easing {
+        let key = [mx1.to_bits(), my1.to_bits(), mx2.to_bits(), my2.to_bits()];
+        let i = BEZIER_LUTS.with(|t| {
+            let mut t = t.borrow_mut();
+            match t.iter().position(|(k, _)| *k == key) {
+                Some(i) => i,
+                None => {
+                    t.push((key, bezier_lut(mx1, my1, mx2, my2)));
+                    t.len() - 1
+                }
+            }
+        });
+        intern(CustomEasing { base: BaseEasing::Bezier(i as u32), delay: None })
+    }
+
+    /// EasingFunctions.EaseOut.
+    pub fn ease_out() -> Easing {
+        Easing::bezier(0.0, 0.0, 0.58, 1.0)
+    }
+
     /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
     pub fn elastic_out(amplitude: f32, period: f32) -> Easing {
         intern(CustomEasing { base: BaseEasing::ElasticOut(amplitude, period), delay: None })
@@ -160,6 +230,20 @@ impl BaseEasing {
                 let s = s.asin() * p as f64;
                 let at = a * tpmt(t);
                 (1.0 - at as f64 * ((t as f64 + s) / p as f64).sin()) as f32
+            }
+            BaseEasing::Bezier(i) => {
+                if t <= 0.0 {
+                    return 0.0;
+                }
+                if t >= 1.0 {
+                    return 1.0;
+                }
+                BEZIER_LUTS.with(|tb| {
+                    let lut = &tb.borrow()[i as usize].1;
+                    let f = t * 256.0;
+                    let k = f as i32 as usize;
+                    lut[k] + (lut[k + 1] - lut[k]) * (f - k as f32)
+                })
             }
         }
     }

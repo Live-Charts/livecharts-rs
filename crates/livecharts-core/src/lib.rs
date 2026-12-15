@@ -26,6 +26,7 @@ pub mod expr;
 pub mod format;
 pub mod functions;
 pub mod host;
+pub mod hover;
 pub mod json;
 pub mod legend;
 pub mod motion;
@@ -34,8 +35,10 @@ pub mod recorder;
 pub mod section;
 pub mod series;
 pub mod spec;
+pub mod states;
 pub mod template;
 pub mod text;
+pub mod tooltip;
 
 use chart::Chart;
 use recorder::Recorder;
@@ -146,6 +149,9 @@ pub mod api {
             let c = chart(e, h)?;
             c.pending = false;
             c.measure();
+            if c.crosshair_not_ported {
+                return Err(Error::not_ported("crosshairs (a measure with the pointer in the chart draws them)"));
+            }
             Ok(())
         })?
     }
@@ -170,10 +176,16 @@ pub mod api {
         with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))?
     }
 
-    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). Not ported yet: tooltips,
-    /// hover states and pointer events are PLAN.md steps 4, 8 and 12.
-    pub fn pointer(_h: usize, _kind: i32, _x: f32, _y: f32, _value: f32) -> Result<(), Error> {
-        Err(Error::not_ported("pointer input (tooltips, hover states, pointer events)"))
+    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). A move runs the hover pipeline
+    /// (tooltips, hover states); the pointer events, zooming and panning are not ported yet (PLAN.md steps 8 and 12).
+    pub fn pointer(h: usize, kind: i32, x: f32, y: f32, _value: f32) -> Result<(), Error> {
+        if kind != 0 {
+            return Err(Error::not_ported("pointer events (down, up, leave, wheel)"));
+        }
+        with(|e| {
+            chart(e, h)?.move_pointer(x, y);
+            Ok(())
+        })?
     }
 
     /// Unloads a document and its charts.

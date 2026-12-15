@@ -42,6 +42,8 @@ pub struct ElementTemplate {
 pub struct ThemePaints {
     pub tooltip_text_paint: Rc<Paint>,
     pub legend_text_paint: Rc<Paint>,
+    /// The tooltip's background: (235, 235, 235, 230) with a drop shadow.
+    pub tooltip_background_paint: Rc<Paint>,
 }
 
 /// What a template is built with: the names of the item, its series (for "miniature") and the theme.

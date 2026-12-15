@@ -209,6 +209,8 @@ pub struct Geom {
     pub popup: Cell<PopUpState>,
     /// BaseLineGeometry.IsRelativeToLocation: X1 and Y1 are relative to X and Y.
     pub relative: Cell<bool>,
+    /// Animatable._statesTracker: the visual states active on the element.
+    pub states: RefCell<Option<Box<crate::states::StatesTracker>>>,
 }
 
 impl Geom {
@@ -269,6 +271,7 @@ impl Geom {
                 placement: Placement::Bottom,
             }),
             relative: Cell::new(false),
+            states: RefCell::new(None),
         })
     }
 
