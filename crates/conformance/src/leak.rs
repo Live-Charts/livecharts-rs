@@ -78,8 +78,17 @@ pub const STREAM: &str = r#"{"id": "chart", "series": [
     {"type": "column", "id": "columns", "values": [2, 4, 3, 5, 4, 6, 5, 7, 6, 8, 2, 4, 3, 5, 4, 6, 5, 7, 6, 8]}],
     "xAxes": [{"type": "axis", "id": "x"}], "yAxes": [{"type": "axis", "id": "y"}]}"#;
 
+/// The pie streams' chart: two slices and two gauge rings over their background (the rings re-slot, and the
+/// background takes new values, whenever a series comes or goes).
+pub const PIE_STREAM: &str = r#"{"id": "chart", "chart": "pie", "series": [
+    {"type": "pie", "id": "a", "modelType": "observableValue", "values": [4]},
+    {"type": "pie", "id": "b", "modelType": "observableValue", "values": [6]},
+    {"type": "gauge", "id": "g1", "gaugeValue": 30},
+    {"type": "gauge", "id": "g2", "gaugeValue": 70},
+    {"type": "gaugeBackground"}]}"#;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 4] = [
+pub const STREAMS: [(&str, &str); 6] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -87,6 +96,8 @@ pub const STREAMS: [(&str, &str); 4] = [
         "stream/delays",
         "a column series with per-point delays and an elastic easing, one more point each period: every delay is new",
     ),
+    ("stream/pie", "a pie slice added, its value updated in place, the pointer over the slices, then removed"),
+    ("stream/gauge", "the gauge values set in place, a ring added and removed (the rings re-slot)"),
 ];
 
 const PERIOD: usize = 10;
@@ -97,7 +108,8 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
     let result = (|| -> Result<(), livecharts_core::Error> {
         let mut clock = 0.0;
         api::set_clock(clock).expect("the engine is idle");
-        let doc = api::load(STREAM, true)?;
+        let pie = name == "stream/pie" || name == "stream/gauge";
+        let doc = api::load(if pie { PIE_STREAM } else { STREAM }, true)?;
         let h = api::charts(doc)?[0];
         api::resize(h, drive::WIDTH, drive::HEIGHT)?;
         api::measure(h)?;
@@ -156,6 +168,46 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     } else {
                         // the count changes within the period too (a point is appended)
                         api::apply(doc, &format!(r#"{{"op": "append", "target": "delayed", "values": [{v}]}}"#))?;
+                    }
+                    settle(&mut clock)?;
+                }
+                "stream/pie" => {
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            r#"{"op": "addSeries", "target": "chart", "value": {"type": "pie", "id": "extra",
+                                "modelType": "observableValue", "values": [3]}}"#,
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "extra"}"#)?;
+                    } else {
+                        api::apply(
+                            doc,
+                            &format!(
+                                r#"{{"op": "update", "target": "extra", "index": 0, "fields": {{"value": {v}}}}}"#
+                            ),
+                        )?;
+                    }
+                    api::pointer(h, 0, 450.0 + v as f32 * 20.0, 300.0 - v as f32 * 15.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/gauge" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "set", "target": "g1", "path": "gaugeValue", "value": {}}},
+                               {{"op": "set", "target": "g2", "path": "gaugeValue", "value": {}}}]"#,
+                            v * 10.0,
+                            100.0 - v * 10.0
+                        ),
+                    )?;
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            r#"{"op": "addSeries", "target": "chart", "value": {"type": "gauge", "id": "g3", "gaugeValue": 50}}"#,
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "g3"}"#)?;
                     }
                     settle(&mut clock)?;
                 }
