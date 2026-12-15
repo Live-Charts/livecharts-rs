@@ -70,12 +70,12 @@ SpecModel without mapping maps `x = index, y = model.value`.
 
 Lambdas become strings:
 - **Template**: text with `{expr}` / `{expr:format}`: `"{value:N2} $"`, `"{model.name}"`, `"{series}\n{stacked.share:P2}"`.
-  Formats are .NET format strings, current culture (the harness and samples share it; a host sets the culture).
-  **Decided (2026-12-14):** format codes become a spec-defined subset (see PLAN-2-3.md "Decided: formatting and logic"); expressions are frozen; logic beyond a one-line formula goes to host functions (`"@name"`, not implemented yet).
+  Formats are a spec-defined subset of .NET's format strings, invariant culture (section 4a); expressions are
+  frozen; logic beyond a one-line formula goes to host functions (`"@name"`, section 4a).
 - **Expression** (string starting with `=`): `"=index * 0.1"`, returns a value of the delegate's type.
 - Expression language: literals, names, member access, calls (`abs round floor ceil sqrt pow log sin cos min max
-  sign if format upper lower string isNull`), `- !`, `* / %`, `+ -` (text join if either side is text),
-  comparisons, `&& ||`, `c ? a : b`.
+  sign if format upper lower string isNull now date`), `- !`, `* / %`, `+ -` (text join if either side is text),
+  comparisons, `&& ||`, `c ? a : b` (section 4a.4).
 - Names for chart points: `value secondary tertiary quaternary quinary index series model stacked point visual`;
   labelers: `value` (the argument: double, DateTime or TimeSpan); mappings: `model index`.
 
@@ -88,24 +88,112 @@ Labels, tooltips and computed values come from three tiers, and there is no four
 the Rust engine, any later one) implements the first two the same way, and the conformance tests check that.
 
 1. **Templates** (`"{value}/{stacked.total}\n{stacked.share:P2}"`). Pure data, portable. They are the default for
-   agents and for most charts. The format codes are a **spec-defined subset**, not "whatever .NET does":
-   - numbers: `N[d]` (group separators, `d` decimals, default 2), `F[d]` (fixed point), `P[d]` (percent: the value
-     times 100, then `" %"`), `C[d]` (currency, the culture's symbol), `D[d]` (integers, zero-padded to `d` digits);
-   - simple custom numeric patterns: `0`, `#`, `.`, `,` (grouping), `%`, and quoted literal text
-     (`"0.##"`, `"#,##0.00"`, `"######0.#######"`, the default labeler);
-   - a fixed list of date and time patterns (`yyyy`, `yy`, `MM`, `MMM`, `MMMM`, `dd`, `ddd`, `dddd`, `HH`, `hh`,
-     `mm`, `ss`, `tt`, the separators, and the standard `d`, `t`, `g`), and `TimeSpan` patterns (`c`, `hh\:mm\:ss`).
-   Numbers round as .NET does (the exact decimal value of the double, rounded half away from zero at the requested
-   digit). The list is final when step 3 of PLAN.md lands. That step adds a formatting conformance table (values
-   crossed with codes, references from .NET), and an engine that differs from it fails. A code outside the subset is
-   a load error, never a silent fallback.
-2. **Expressions** (`=…`, section 4), **frozen**: the operators, `? :` and the fixed function list above. Never loops,
+   agents and for most charts. The format codes are a **spec-defined subset** of .NET's, in the invariant culture
+   (the contract below, final since step 3 of PLAN.md). Inside the subset an engine writes exactly what .NET writes;
+   a format outside it fails the load with a message that names it, never a silent fallback. A `{expr:format}`
+   whose value is not a number, a date or a time span ignores the format, as .NET does for text.
+2. **Expressions** (`=…`, section 4), **frozen**: the operators, `? :` and the fixed function list below. Never loops,
    variables or user-defined functions. The rule: if it does not fit in a one-line formula, it is a host function.
-3. **Host functions** (`"@name"`), new. The spec names a function that the host registers in its own language (JS,
-   Python, Rust, C#). The engine calls it per label or point with the point's data. A spec that uses `@name` needs a
-   host that supplies it, and loading it in a host that does not fails with an error that names the function.
-   **Not implemented yet.** It is designed in the spec pull requests: the registration API per binding, the argument
-   shape (the same names as templates: `value`, `index`, `model`, ...), and the C API callback (`lvc.h`).
+3. **Host functions** (`"@name"`). The spec names a function that the host registers in its own language (JS,
+   Python, Rust, C#). The engine calls it per label (later: per point) with the names a template in that place
+   sees (`value` for labelers; `index`, `model`... for points) and draws the text it returns (a number is written
+   as an expression's result would be). A spec that uses `@name` needs a host that registered it before the spec
+   loads; otherwise the load fails with an error that names the function. A name is ASCII letters, digits and `_`,
+   not starting with a digit. A function that fails leaves that label empty (LiveCharts' `TryGetLabelOrLogError`).
+   A function runs inside an engine call, so it must not call back into the engine: such a call returns an error
+   ("the engine is busy") and does nothing, never a crash.
+   The Rust engine: `livecharts_core::functions::register_function(name, |args| ...)`, where `args.get("value")`
+   reads a name and the function returns an expression value (`Val`). The C API: `lvc_register_function`, a
+   proposal (spec/CAPI.md, "Host functions"). The C# oracle has no host functions: it rejects every `@name`.
+
+### 4a.1 Numbers
+
+| format | text (invariant culture) |
+|---|---|
+| empty, `G`, `R` (`g`, `r`) | `double.ToString()`: the shortest text that reads back as the same double; scientific when the decimal exponent is ≥ 17 or ≤ −5 (`1E+17`, `1.5E-07`, two exponent digits at least; `e` for `g` and `r`); no precision allowed |
+| `N[d]` | grouped by 3 with `,`, `d` decimals (default 2), `-` before a negative |
+| `F[d]` | fixed point, `d` decimals (default 2), no grouping |
+| `P[d]` | the value × 100 as `N[d]`, then `" %"` (`-12.50 %`) |
+| `C[d]` | `¤` (the invariant currency symbol) then `N[d]`; a negative is `(¤1,234.50)` |
+| `D[d]` | defined for doubles that hold an integer (|v| < 9.2e18): the digits zero-padded to `d`, `-` before a negative. Any other double is an error (.NET has no `D` for doubles; the spec defines it as `((long)v).ToString("D" + d)`) |
+
+`d` is 0 to 99 (one or two digits); the letters may be lower case. Any other letter (`E`, `X`, `G5`...) is an error.
+
+Rounding of `N F P C`: the **exact** decimal value of the double, rounded **half to even** at the requested digit
+(`0.125` `N2` → `0.12`, `2.5` `F0` → `2`, `1.005` `N2` → `1.00` because the double is 1.00499...). A negative that
+rounds to zero keeps its sign (`-0.001` `N2` → `-0.00`, `-0.0` `F0` → `-0`), as .NET Core 3.0+ does.
+
+**Custom patterns** (any other text): one section of `0` (digit or zero), `#` (digit if significant), `.` (the
+first is the decimal point), `,` (grouping between digits; trailing commas before the point or the end divide by
+1000 each), `%` (× 100, written `%`), quoted text (`'…'` or `"…"`), `\x` (a literal x); any other character is
+literal. Not in the subset (errors): sections `;`, exponents `E`/`e`, per mille `‰`, an unterminated quote, a
+trailing `\`. Rounding: the double is first taken to **15 significant digits**, then rounded **half away from zero**
+at the pattern's last digit (`0.125` `0.00` → `0.13`, unlike `N2`; `123456789012345678` `0` → `123456789012346000`).
+The sign: `-` is written before the first character of the output, and only when the output is not empty; a value
+that shows only zeros keeps `-` (`-0.4` `0` → `-0`, `-0.4` `#` → empty, `-0.4` `#.#` → `-.4`).
+
+NaN and infinities, in every format: `NaN`, `Infinity`, `-Infinity`.
+
+### 4a.2 Dates (`DateTime`, ticks of 100 ns since 0001-01-01)
+
+| standard | pattern |
+|---|---|
+| empty, `G` | `MM/dd/yyyy HH:mm:ss` |
+| `d` | `MM/dd/yyyy` |
+| `D` | `dddd, dd MMMM yyyy` |
+| `t` | `HH:mm` |
+| `T` | `HH:mm:ss` |
+| `g` | `MM/dd/yyyy HH:mm` |
+
+Any other single character is an error (no `M`, `s`, `u`, `y`, `o`...). Custom patterns (two characters or more):
+`d` `dd` (day), `ddd` `dddd` (`Fri`, `Friday`), `M` `MM` `MMM` `MMMM` (`Jan`, `January`), `y` `yy` `yyy` `yyyy`
+`yyyyy`, `H` `HH` `h` `hh`, `m` `mm`, `s` `ss`, `t` `tt` (`A`/`P`, `AM`/`PM`), `f`… (1 to 7 fraction digits) and
+`F`… (the same without trailing zeros; with nothing to write, a `.` right before it is dropped too), quoted text,
+`\x`, and any character that is not a letter. Errors: any other letter (`K`, `z`, `g`...), a longer run (`HHH`,
+`ddddd`), `%`, an unterminated quote, a trailing `\`. Names are English (invariant).
+
+### 4a.3 Time spans (`TimeSpan`, ticks)
+
+Empty and `c`: `[-][d.]hh:mm:ss[.fffffff]`. Custom patterns: `d` to `dddddddd` (days, zero-padded), `h` `hh`, `m`
+`mm`, `s` `ss`, `f`… and `F`… (1 to 7), quoted text and `\x`; every other character must be quoted or escaped
+(`hh\:mm\:ss`), as in .NET. Errors: any other single-character format (`g`, `G`, `T`, `h`...), any other unescaped
+character, a longer run, `%`.
+
+### 4a.4 Expressions (frozen)
+
+Values: numbers (double), text, true/false, null, dates and time spans (from the chart). Operators by precedence:
+`c ? a : b` (right-associative), `||`, `&&`, one comparison (`< <= > >= == !=`, not chained), `+ -`, `* / %`, unary
+`- !`, then literals (`1.5`, `1e3`, `'text'`, `"text"` with `\n \t \'` `\"` escapes, `true`, `false`, `null`),
+names with member access (`model.name`, `model.tags.1`), calls and parentheses.
+- Numbers: every operand goes through `Num`: null → NaN, true → 1, text → `double.Parse` (invariant: `" 12.5 "`,
+  `"1,000"`, `"1e3"`, `"Infinity"` parse; anything else is an error), a date or a time span is its ticks. `/` and
+  `%` follow IEEE (`1/0` = Infinity, `-7 % 3` = -1).
+- `+` joins text when either side is text (`null` joins as empty, a number as `double.ToString()`, `true` as
+  `True`, a date as its `G` text); otherwise it adds numbers.
+- `==`/`!=`: as text when either side is text; null equals only null; otherwise as numbers (NaN ≠ NaN).
+- Truth (`!`, `&&`, `||`, `?`, `if`): null false, text non-empty, a number ≠ 0, a bool itself. `&&` and `||` give
+  true or false.
+- Functions (a call with another name or another argument count fails the load): `abs(x)`, `round(x)` and
+  `round(x, d)` (`Math.Round`: half to even; with `d` (0 to 15) the value is scaled by 10^d first, so
+  `round(2.675, 2)` = 2.68 and `round(1.005, 2)` = 1; any other `d` is an error), `floor(x)`, `ceil(x)`, `sqrt(x)`,
+  `pow(x, y)`, `log(x)` (natural), `log(x, base)`, `sin(x)`, `cos(x)`, `min(a, b)`, `max(a, b)` (NaN wins), `sign(x)`
+  (-1, 0, 1; NaN is an error), `if(c, a, b)`, `format(v, f)` (the tier 1 formats; a literal `f` is checked at load;
+  text or null ignores `f`), `upper(v)`, `lower(v)` (invariant), `string(v)`, `isNull(v)`, `now()` (the local wall
+  clock as a date), `date(v)` (ticks to a date; a date stays one; outside 0001 to 9999 is an error).
+- An expression's result is used as it is where the property takes a value; where text is needed, `ToString()`
+  (numbers as `double.ToString()`, `True`/`False`).
+
+`now()` reads the real clock, so a spec that shows it is not reproducible: the conformance tests never evaluate it
+(General.RealTime draws no x labels, and its tooltip suite is skipped by the oracle); when tooltips land (step 4),
+`now()` reads the clock a host controls (`lvc_set_clock`).
+
+### 4a.5 The formatting conformance table
+
+`conformance/formatting.tsv`, generated by `oracle formats` (oracle/Oracle/FormatTable.cs) from the C# loader, holds
+every format code above crossed with values (zero, -0, negative, large, small, rounding edges, NaN, infinities),
+the date and time span patterns, error rows (formats and expressions outside the subset), and expression and
+template rows. Every engine must give the same result on every row: the Rust check is `cargo test` (formats.rs) and
+`conformance run --formats`, which CI reports beside the suites.
 
 Culture: invariant by default. A spec-level `"culture"` setting, with the culture data delegated to the platform
 (browser `Intl`, the OS) so that the engines carry no locale tables, is **proposed, not decided**.

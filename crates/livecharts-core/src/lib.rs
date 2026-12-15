@@ -23,6 +23,7 @@ pub mod chart;
 pub mod drawing;
 pub mod expr;
 pub mod format;
+pub mod functions;
 pub mod host;
 pub mod json;
 pub mod motion;
@@ -54,8 +55,17 @@ thread_local! {
     pub static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
 }
 
-pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
-    ENGINE.with(|e| f(&mut e.borrow_mut()))
+/// Runs `f` on the engine. A call made while the engine is already running (a host function, or later an event
+/// handler, calling back into the engine from inside a measure) is refused with an error instead of a second
+/// borrow of the engine, which would panic (and abort the process in release builds).
+pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Result<R, Error> {
+    ENGINE.with(|e| match e.try_borrow_mut() {
+        Ok(mut e) => Ok(f(&mut e)),
+        Err(_) => Err(Error::other(
+            "the engine is busy: a host function or a callback called back into the engine while it was running \
+             (call it after the engine call returns)",
+        )),
+    })
 }
 
 /// An engine call that failed: the message, and whether it failed because the engine does not support something
@@ -92,7 +102,7 @@ pub mod api {
     /// Loads a spec (one chart or a layout); returns the document id. `animations: false` = every frame is the
     /// final state. A spec that uses something this engine has not ported fails here.
     pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
-        with(|e| spec::load(e, json, animations).map_err(Error::not_ported))
+        with(|e| spec::load(e, json, animations).map_err(Error::not_ported))?
     }
 
     /// The chart handles of a document, in spec order.
@@ -103,7 +113,7 @@ pub mod api {
                 .and_then(|d| d.as_ref())
                 .map(|d| d.charts.clone())
                 .ok_or_else(|| Error::other(format!("no document {doc}")))
-        })
+        })?
     }
 
     fn chart(e: &mut Engine, h: usize) -> Result<&mut Chart, Error> {
@@ -112,7 +122,7 @@ pub mod api {
 
     /// The chart's id in the spec ("id", or "chart{index}").
     pub fn chart_id(h: usize) -> Result<String, Error> {
-        with(|e| chart(e, h).map(|c| c.spec_id.clone()))
+        with(|e| chart(e, h).map(|c| c.spec_id.clone()))?
     }
 
     /// The control's size changed (OnDrawnViewSizeChanged: an update is requested).
@@ -125,7 +135,7 @@ pub mod api {
                 c.pending = true;
             }
             Ok(())
-        })
+        })?
     }
 
     /// Measures the chart now (what the update throttler runs after its delay). Clears the pending update.
@@ -135,12 +145,12 @@ pub mod api {
             c.pending = false;
             c.measure();
             Ok(())
-        })
+        })?
     }
 
     /// Whether an update was requested since the last measure (a host's throttle timer runs [`measure`] for it).
     pub fn pending(h: usize) -> Result<bool, Error> {
-        with(|e| chart(e, h).map(|c| c.pending))
+        with(|e| chart(e, h).map(|c| c.pending))?
     }
 
     /// Records a frame of the chart if anything changed since the last one: calls `f` with its floats and returns
@@ -150,12 +160,12 @@ pub mod api {
             let Engine { charts, recorder, .. } = e;
             let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
             Ok(if c.frame(recorder) { Some(f(&recorder.data)) } else { None })
-        })
+        })?
     }
 
     /// Applies update operations (one JSON object, or an array applied in order).
     pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
-        with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))
+        with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))?
     }
 
     /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). Not ported yet: tooltips,
@@ -176,7 +186,7 @@ pub mod api {
                 e.charts[h] = None;
             }
             Ok(())
-        })
+        })?
     }
 
     /// LiveCharts' animation clock: `ms >= 0` freezes it there, a negative value (or NaN) = real time.
@@ -186,14 +196,91 @@ pub mod api {
 
     /// Measure statistics of a chart: (time in measures, ms; throttled measures run; measures started).
     pub fn measure_stats(h: usize) -> Result<(f64, i32, i32), Error> {
-        with(|e| chart(e, h).map(|c| (c.measure_ms, c.measure_count, c.measures)))
+        with(|e| chart(e, h).map(|c| (c.measure_ms, c.measure_count, c.measures)))?
     }
 
     /// Drops every document and chart, and the text caches (a fresh engine; the conformance runner calls it
     /// between specs).
-    pub fn reset() {
-        with(|e| *e = Engine::default());
+    pub fn reset() -> Result<(), Error> {
+        with(|e| *e = Engine::default())?;
         text::reset();
         motion::set_clock(-1.0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::api;
+    use crate::expr::Val;
+    use crate::functions;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A host function as an axis labeler ("@name", SPEC.md 4a tier 3): the load fails until the host registers it,
+    /// then the engine calls it per label with the label's value and draws the text it returns.
+    #[test]
+    fn host_function_labeler() {
+        let spec = r#"{"series": [{"type": "line", "values": [1, 2, 3]}],
+            "yAxes": [{"type": "axis", "labeler": "@hosted"}]}"#;
+        api::reset().unwrap();
+        let err = api::load(spec, false).unwrap_err();
+        assert!(err.message.contains("the host function '@hosted' is not registered"), "{err}");
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        functions::register_function("hosted", move |a| {
+            log.borrow_mut().push(a.get("value")?.num()?);
+            Ok(Val::Str("hosted".into()))
+        })
+        .unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        api::measure(h).unwrap();
+        let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
+        functions::unregister_function("hosted");
+
+        // the label text in the frame: its length, then its UTF-16 code units (BUFFER.md)
+        let text: Vec<f32> = std::iter::once(6.0).chain("hosted".encode_utf16().map(|c| c as f32)).collect();
+        assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "no 'hosted' label drawn");
+        let seen = seen.borrow();
+        assert!(seen.len() > 1 && seen.iter().all(|v| v.is_finite()), "{seen:?}");
+        api::reset().unwrap();
+    }
+
+    /// A host function that calls back into the engine while it measures gets an error, never a panic (a second
+    /// borrow of the engine would abort the process in release builds), and the measure it interrupted finishes.
+    #[test]
+    fn host_function_reentry_is_an_error() {
+        let spec = r#"{"series": [{"type": "line", "values": [1, 2, 3]}],
+            "yAxes": [{"type": "axis", "labeler": "@reenter"}]}"#;
+        api::reset().unwrap();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        let log = errors.clone();
+        functions::register_function("reenter", move |_| {
+            let mut log = log.borrow_mut();
+            log.push(api::load(r#"{"series": []}"#, false).map(|_| ()).unwrap_err().message);
+            log.push(api::charts(0).map(|_| ()).unwrap_err().message);
+            log.push(api::measure(0).unwrap_err().message);
+            log.push(api::reset().unwrap_err().message);
+            Ok(Val::Str("ok".into()))
+        })
+        .unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        api::measure(h).unwrap();
+        let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
+        functions::unregister_function("reenter");
+
+        let errors = errors.borrow();
+        assert!(!errors.is_empty(), "the host function was not called");
+        assert!(errors.iter().all(|e| e.contains("the engine is busy")), "{errors:?}");
+        let text: Vec<f32> = std::iter::once(2.0).chain("ok".encode_utf16().map(|c| c as f32)).collect();
+        assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "the interrupted measure did not finish");
+        // the engine works again once the call returned
+        assert_eq!(api::charts(doc).unwrap(), vec![h]);
+        api::reset().unwrap();
     }
 }

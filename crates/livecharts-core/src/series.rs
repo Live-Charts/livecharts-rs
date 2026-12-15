@@ -84,7 +84,7 @@ impl Mapping {
         let names = |h: &str, m: Option<&str>| -> Result<Val, String> {
             match (h, m) {
                 ("index", None) => Ok(Val::Num(index as f64)),
-                ("model", Some(f)) => crate::expr::json_val(fields.iter().find(|(k, _)| k == f).map(|(_, v)| v)),
+                ("model", Some(f)) => crate::expr::json_member(fields, f),
                 _ => Err(format!("the name '{h}' in a mapping is step 3 (expressions)")),
             }
         };
@@ -99,17 +99,17 @@ impl Mapping {
             None => index as f64,
             Some(e) => match e.eval(&names)? {
                 Val::Null => index as f64,
-                v => v.num(),
+                v => v.num()?,
             },
         };
         let w = match &self.weight {
             None => 0.0,
             Some(e) => match e.eval(&names)? {
                 Val::Null => 0.0,
-                v => v.num(),
+                v => v.num()?,
             },
         };
-        Ok(Some((x, y.num(), w)))
+        Ok(Some((x, y.num()?, w)))
     }
 }
 
@@ -804,7 +804,7 @@ impl Series {
                     _ => Val::Null,
                 })
             };
-            let delay = e.eval(&names).map(|v| v.num()).unwrap_or(f64::NAN) as f32;
+            let delay = e.eval(&names).and_then(|v| v.num()).unwrap_or(f64::NAN) as f32;
             anim.easing = Some(pa.easing.delayed(delay));
         }
         g.set_transition_all(Some(anim));

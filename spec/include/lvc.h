@@ -158,6 +158,8 @@ typedef int32_t lvc_status;
 #define LVC_ERR_IO                  9  /* a file could not be written */
 #define LVC_ERR_UNSUPPORTED        10  /* an option this build does not implement */
 #define LVC_ERR_TIMEOUT            11  /* lvc_chart_settle: the chart was still changing when the time ran out */
+#define LVC_ERR_BUSY               12  /* PROPOSAL (host functions): a call made from inside an lvc_function_fn,
+                                          while the engine is running; nothing was done */
 #define LVC_ERR_INTERNAL           99  /* an unexpected engine failure; lvc_last_error has the message */
 
 /* A short constant name for a status ("LVC_OK", "LVC_ERR_SPEC"...; "LVC_ERR_?" for unknown values). Static. */
@@ -408,6 +410,45 @@ typedef struct lvc_event {
  * dropped (and a warning is logged). */
 #define LVC_EVENT_QUEUE_CAPACITY 4096
 LVC_API lvc_status lvc_poll_event(lvc_event* out_event, int32_t* out_has_event);
+
+/* ============================================================================================================== */
+/* Host functions (PROPOSAL, API 0.2: no library implements it yet; spec/CAPI.md, "Host functions")               */
+/* ============================================================================================================== */
+
+/* A spec may name a function where it takes a template, as "@name" (spec/SPEC.md 4a, tier 3): an axis "labeler",
+ * "dateTimeLabeler", "timeSpanLabeler"... The host registers that function before the spec loads; the engine calls
+ * it once per label (or point) and draws the text it returns. A spec that names a function no host registered fails
+ * lvc_document_load with LVC_ERR_SPEC, and lvc_last_error names the function. */
+
+#define LVC_VALUE_NULL   0 /* no value (a label shows "") */
+#define LVC_VALUE_NUMBER 1 /* number; formatted as a template's {value} would be (double.ToString, invariant) */
+#define LVC_VALUE_TEXT   2 /* text, used as it is */
+
+/* A host function's result, written by the callback. The library zeroes it (kind LVC_VALUE_NULL) before the call
+ * and copies text before lvc_function_fn returns to it, so text may point into the host's own buffer. */
+typedef struct lvc_value {
+    int32_t kind;       /* LVC_VALUE_* */
+    double number;      /* LVC_VALUE_NUMBER */
+    const char* text;   /* LVC_VALUE_TEXT: UTF-8, text_length bytes; also the message when the callback fails */
+    size_t text_length;
+} lvc_value;
+
+/* A host function. args_json is a JSON object with the names a template in that place sees, NUL-terminated and
+ * valid only during the call: {"value": 1250} for an axis labeler; dates and time spans as {"value": {"$date":
+ * <ticks>}} and {"value": {"$span": <ticks>}} (100 ns ticks, as in SPEC.md). Return LVC_OK with *out_result set,
+ * or any error status to fail this label: the label is then drawn empty, as LiveCharts draws a labeler that throws,
+ * and the message (out_result->text, if any) goes to the log callback. The callback runs on the thread that called
+ * the library, inside the call that measures the chart (lvc_chart_measure, lvc_chart_frame, lvc_chart_paint,
+ * lvc_chart_settle, lvc_document_apply). It must not call the library: the engine is in the middle of that call,
+ * so every call made from the callback (but the THREADS 1 functions) returns LVC_ERR_BUSY and does nothing; it
+ * never crashes. lvc_register_function itself may be called from it (the change applies to later loads). */
+typedef lvc_status (*lvc_function_fn)(void* user_data, const char* args_json, size_t args_length, lvc_value* out_result);
+
+/* Registers fn as "@name" (name without the '@': letters, digits and '_', not starting with a digit) for the
+ * documents loaded from now on; registering a name again replaces it for later loads, fn = NULL removes it. A
+ * document keeps the functions it bound when it loaded, so user_data must stay valid until those documents are
+ * destroyed. Process-wide, like lvc_init's settings. */
+LVC_API lvc_status lvc_register_function(const char* name, size_t name_length, lvc_function_fn fn, void* user_data);
 
 /* ============================================================================================================== */
 /* Debug (not part of the stable API: may change or disappear in any version; no struct_size)                   */

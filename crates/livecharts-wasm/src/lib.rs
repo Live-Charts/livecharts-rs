@@ -57,6 +57,8 @@ mod page {
             capacity: i32,
         ) -> i32;
         pub fn lvc_js_now() -> f64;
+        pub fn lvc_js_has_family(family: *const u16, length: i32) -> i32;
+        pub fn lvc_js_local_now() -> f64;
     }
 
     /// The page's text functions (the glue implements them with Module.lvcText: canvas measureText).
@@ -92,6 +94,14 @@ mod page {
         }
         fn now_ms(&self) -> f64 {
             unsafe { lvc_js_now() }
+        }
+        fn has_family(&self, family: &[u16]) -> bool {
+            unsafe { lvc_js_has_family(family.as_ptr(), family.len() as i32) != 0 }
+        }
+        fn now_ticks(&self) -> i64 {
+            // the page's local time in ms since 1970-01-01, as DateTime ticks (0001-01-01 is 62135596800000 ms before)
+            let ms = unsafe { lvc_js_local_now() };
+            (ms as i64 + 62_135_596_800_000) * 10_000
         }
     }
 }
@@ -277,7 +287,7 @@ pub extern "C" fn lvc_run_update(h: i32) -> i32 {
         let _ = api::measure(h as usize);
     }
     let spent = host::now_ms() - start;
-    with(|e| {
+    let _ = with(|e| {
         if let Some(Some(c)) = e.charts.get_mut(h as usize) {
             c.measure_ms += spent;
             c.measure_count += 1;
@@ -297,7 +307,8 @@ pub extern "C" fn lvc_pending() -> i32 {
             .filter(|(_, c)| c.as_ref().map(|c| c.pending).unwrap_or(false))
             .map(|(i, _)| i as u16)
             .collect()
-    });
+    })
+    .unwrap_or_default();
     EXPORTS.with(|x| {
         let mut x = x.borrow_mut();
         x.pending = list;

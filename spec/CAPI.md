@@ -64,6 +64,7 @@ The header is the reference; this is the map.
 | native painting | `lvc_chart_paint` (changed?), `lvc_chart_pixels` (`lvc_pixels`: data, width, height, stride, format), `lvc_chart_save_png`, `lvc_chart_encode_png` |
 | input | `lvc_chart_pointer` (move/down/up/leave/wheel, button, wheel delta) |
 | events | `lvc_set_event_callback`, `lvc_dispatch_events`, `lvc_poll_event` (`lvc_event`) |
+| host functions (proposal) | `lvc_register_function` (`"@name"` in a spec → a host callback, `lvc_function_fn` → `lvc_value`) |
 | debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times) |
 
 A window host does `lvc_init` → `lvc_document_load` → `lvc_document_chart` → `lvc_chart_resize(w, h, dpr)`, then per
@@ -157,6 +158,55 @@ Behind `lvc_debug_`: `lvc_measure_ms`, `lvc_measure_count`, `lvc_measures`, `lvc
 `lvc_document_chart`, not `lvc_chart`...), so the legacy ABI is untouched and still exported. The two cannot be mixed in
 one process: whichever initializes first owns the engine (`lvc_init` after the legacy `lvc_native_init`/`lvc_load`
 returns `LVC_ERR_ALREADY_INITIALIZED`), and handles of one are not valid in the other.
+
+## Host functions (proposal, step 3 of PLAN.md)
+
+A spec can name a function where it takes a template: `"labeler": "@kilo"` (spec/SPEC.md 4a, tier 3). The header
+declares the C side as a **proposal** (API 0.2): no library implements it yet; the Rust engine implements the same
+contract in `livecharts_core::functions`, and the native library (step 13) will forward it.
+
+```c
+static lvc_status kilo(void* user_data, const char* args_json, size_t args_length, lvc_value* out_result)
+{
+    double v = parse_value(args_json, args_length);  /* {"value": 1250} */
+    int n = snprintf(buffer, sizeof buffer, "%g k", v / 1000);
+    out_result->kind = LVC_VALUE_TEXT;
+    out_result->text = buffer;                       /* copied by the library before kilo returns to it */
+    out_result->text_length = (size_t)n;
+    return LVC_OK;
+}
+
+lvc_register_function("kilo", 4, kilo, NULL);       /* before lvc_document_load */
+```
+
+Decisions:
+- **Bound at load.** A spec binds its `@name` functions when it loads; an unregistered name fails
+  `lvc_document_load` with `LVC_ERR_SPEC` and a message that names it (the same rule as the Rust core, tested by
+  `host_function_labeler` in `crates/livecharts-core/src/lib.rs`). Registering again, or removing (`fn = NULL`),
+  changes later loads only, so a loaded document never calls a function that was swapped under it; the cost is that
+  `user_data` must outlive the documents that bound it.
+- **Arguments as JSON.** The names a template in that place sees, as one JSON object: `{"value": 1250}` for an axis
+  labeler, dates and time spans as `{"$date": ticks}` / `{"$span": ticks}`; points will add `index`, `model`... A
+  JSON object needs no new struct per context and every language parses it; labels are few (tens per measure), so the
+  cost does not matter. The Rust API reads names directly (`args.get("model.name")`), without JSON.
+- **Result as a small tagged struct** (`lvc_value`: null, number or text). A number is formatted by the engine as an
+  expression's result is (`double.ToString()`, invariant), so a host does not have to copy .NET's formatting. Text
+  is copied before the callback's call returns, so a host can reuse one buffer.
+- **Errors leave the label empty.** A non-`LVC_OK` return is what an exception in a C# labeler is: LiveCharts'
+  `TryGetLabelOrLogError` draws an empty label and logs; the engine does the same, with the host's message.
+- **Threads.** Labels are formatted while a chart measures. The Rust engine measures inside the host's calls
+  (`lvc_chart_measure`, `lvc_chart_frame`, `lvc_chart_paint`, `lvc_chart_settle`, `lvc_document_apply`), so the
+  callback runs on the calling thread. This is an exception to THREADS 3 of the .NET-based library (measures on
+  worker threads), which would need to marshal the call or measure on the caller to implement it.
+- **Re-entry is an error, never a crash.** A callback runs in the middle of an engine call, so it must not call
+  back into the engine. If it does, the call fails with `LVC_ERR_BUSY` (proposed status 12) and does nothing; the
+  interrupted call finishes normally. The Rust core enforces this at its single entry point (`livecharts_core::with`
+  takes the engine with `try_borrow_mut` and returns "the engine is busy" when it is already taken), instead of a
+  second `RefCell` borrow, which panics, and with `panic = "abort"` in release builds would end the host process.
+  Tested by `host_function_reentry_is_an_error` (crates/livecharts-core/src/lib.rs: load, charts, measure and reset
+  from inside a host function each return the error, and the label still draws). The same rule will cover event
+  handlers that run inside an engine call. Registering a function from a callback is allowed (the registry is not
+  borrowed while a function runs) and applies to later loads.
 
 ## Thread model
 

@@ -17,11 +17,17 @@ pub struct Typeface {
     pub weight: i32,
     pub width: i32,
     pub slant: i32,
+    /// How it was obtained (BUFFER.md, the Typeface op): 0 SKTypeface.Default, 1 FromFamilyName.
+    pub origin: u8,
+    /// The family FromFamilyName was asked for (None for the default).
+    pub request: Option<String>,
 }
 
 #[derive(Default)]
 struct Backend {
     default: Option<Rc<Typeface>>,
+    /// The typefaces by resolved family and style (JsTextBackend._byStyle), the default's included.
+    by_style: Vec<Rc<Typeface>>,
     metrics: FastMap<u32, [f32; 5]>,
     shapes: std::collections::HashMap<
         (u32, Vec<u16>),
@@ -48,14 +54,50 @@ pub fn default_typeface() -> Rc<Typeface> {
         }
         let family = host::default_family();
         let t = Rc::new(Typeface {
-            id: 0,
+            id: b.by_style.len() as u32,
             family16: family.encode_utf16().collect(),
             family,
             weight: 400,
             width: 5,
             slant: 0,
+            origin: 0,
+            request: None,
         });
+        b.by_style.push(t.clone());
         b.default = Some(t.clone());
+        t
+    })
+}
+
+/// SKTypeface.FromFamilyName(family, weight, width, slant) (JsTextBackend.FromFamilyName): a family the host has,
+/// otherwise the default family with the requested style; a style already resolved is the same typeface (a missing
+/// family in the default style is SKTypeface.Default itself). SkiaPaint's FontFamily setter asks for the default
+/// typeface's style, after creating it.
+pub fn from_family_name(family: &str, weight: i32, width: i32, slant: i32) -> Rc<Typeface> {
+    let default = default_typeface();
+    let family16: Vec<u16> = family.encode_utf16().collect();
+    let resolved =
+        if family.is_empty() || !host::has_family(&family16) { default.family.clone() } else { family.to_string() };
+    BACKEND.with(|b| {
+        let mut b = b.borrow_mut();
+        if let Some(t) = b
+            .by_style
+            .iter()
+            .find(|t| t.family == resolved && t.weight == weight && t.width == width && t.slant == slant)
+        {
+            return t.clone();
+        }
+        let t = Rc::new(Typeface {
+            id: b.by_style.len() as u32,
+            family16: resolved.encode_utf16().collect(),
+            family: resolved,
+            weight,
+            width,
+            slant,
+            origin: 1,
+            request: Some(family.to_string()),
+        });
+        b.by_style.push(t.clone());
         t
     })
 }

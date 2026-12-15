@@ -6,10 +6,11 @@
 
 use crate::chart::{Bounds, ChartState};
 use crate::drawing::{Align, Geom, Kind, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR};
+use crate::expr::Val;
 use crate::format;
 use crate::motion::{Motion, Padding};
 use crate::netset::NetMap;
-use crate::template::{Template, Value};
+use crate::template::Template;
 use crate::text;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -56,6 +57,8 @@ pub struct Axis {
     pub min_limit: Option<f64>,
     pub max_limit: Option<f64>,
     pub unit_width: f64,
+    /// AnimationsSpeed (ms; None = the chart's).
+    pub animations_speed: Option<i64>,
     pub position_start: bool,
     pub labels_rotation: f64,
     pub text_size: f64,
@@ -211,6 +214,7 @@ impl Axis {
             min_limit: None,
             max_limit: None,
             unit_width: 1.0,
+            animations_speed: None,
             position_start: true,
             labels_rotation: 0.0,
             text_size: 16.0,
@@ -512,7 +516,11 @@ impl Axis {
     /// CoreAxis.Invalidate (the built-in renderer).
     pub fn invalidate(&mut self, st: &mut ChartState) {
         // ---- BeginMeasure
-        let animation = st.animation;
+        // GetAnimation: the chart's, or the axis' own speed with the chart's easing
+        let animation = match self.animations_speed {
+            None => st.animation,
+            Some(ms) => crate::motion::Anim { duration: ms, easing: st.animation.easing },
+        };
         let control = st.control_size;
         let loc = st.draw_margin_location;
         let dms = st.draw_margin_size;
@@ -1248,7 +1256,7 @@ impl Labeler {
                     labels[index as usize].clone()
                 })
             }
-            Labeler::Template(t) => t.eval(Value::Num(v)),
+            Labeler::Template(t) => t.eval_value(Val::Num(v)),
             Labeler::Log(base) => Ok(format::number(base.powf(v), 2)),
             Labeler::DateTime(t) => {
                 // LiveCharts.AsDate: new DateTime((long)ticks), 0 when negative
@@ -1256,11 +1264,11 @@ impl Labeler {
                 if ticks > MAX_DATE_TICKS {
                     return Err("ticks out of the DateTime range".into());
                 }
-                t.eval(Value::Date(ticks))
+                t.eval_value(Val::Date(ticks))
             }
             Labeler::TimeSpan(t) => {
                 let ticks = if v < 0.0 { 0 } else { v as i64 };
-                t.eval(Value::Span(ticks))
+                t.eval_value(Val::Span(ticks))
             }
         }
     }
@@ -1278,11 +1286,11 @@ impl Labeler {
 
 /// new TTextGeometry { Text, TextSize, RotateTransform, Padding, Paint }.Measure(): the blob size, rotated; an
 /// empty text measures (0, 0).
-pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, _paint: &Rc<Paint>) -> (f32, f32) {
+pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, paint: &Rc<Paint>) -> (f32, f32) {
     if text_.is_empty() {
         return (0.0, 0.0);
     }
-    let tf = text::default_typeface();
+    let tf = paint.typeface();
     let b = text::blob_array(text_, &tf, size, padding, f32::MAX);
     crate::drawing::rotated_size(b.width, b.height, rotation)
 }

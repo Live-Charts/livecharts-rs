@@ -7,13 +7,26 @@ namespace LiveChartsSpec;
 /// A small expression language for the places where C# samples pass lambdas (formatters, per-point
 /// styles, mappings). It is deliberately tiny: literals ('text', 1.5, true, null), names and member
 /// access (value, model.name, stacked.share), calls (abs, round, min, max, if, format...), unary - !,
-/// * / % + -, comparisons, &amp;&amp; ||, and c ? a : b. '+' joins text when either side is text.
+/// * / % + -, comparisons, &amp;&amp; ||, and c ? a : b. '+' joins text when either side is text. Frozen (spec/SPEC.md
+/// 4a, tier 2): the function list and the argument counts are fixed, and a call outside them fails when the spec loads.
 /// Numbers are doubles; values from the chart (dates, time spans) pass through untouched.
 /// </summary>
 public sealed class Expr
 {
     private readonly Func<Func<string, object?>, object?> _eval;
     private Expr(Func<Func<string, object?>, object?> eval) => _eval = eval;
+
+    /// <summary>The value of a literal ('text', 1.5, true, null), checked when the spec loads (a literal format).</summary>
+    private object? Literal { get; init; }
+
+    /// <summary>The fixed function list (spec/SPEC.md 4a, tier 2) and the argument counts each takes.</summary>
+    private static readonly Dictionary<string, int[]> s_arity = new()
+    {
+        ["abs"] = [1], ["round"] = [1, 2], ["floor"] = [1], ["ceil"] = [1], ["sqrt"] = [1], ["pow"] = [2],
+        ["log"] = [1, 2], ["sin"] = [1], ["cos"] = [1], ["min"] = [2], ["max"] = [2], ["sign"] = [1], ["if"] = [3],
+        ["format"] = [2], ["upper"] = [1], ["lower"] = [1], ["string"] = [1], ["isNull"] = [1], ["now"] = [0],
+        ["date"] = [1],
+    };
 
     public object? Evaluate(Func<string, object?> names) => _eval(names);
 
@@ -109,7 +122,7 @@ public sealed class Expr
                 }
                 Pos++;
                 var str = sb.ToString();
-                return new(_ => str);
+                return new(_ => str) { Literal = str };
             }
             if (char.IsDigit(c) || (c == '.' && char.IsDigit(Peek(1))))
             {
@@ -142,6 +155,9 @@ public sealed class Expr
 
         private Expr Call(string f, List<Expr> a)
         {
+            if (!s_arity.TryGetValue(f, out var arity)) throw new SpecException($"unknown function '{f}'");
+            if (!arity.Contains(a.Count)) throw new SpecException($"'{f}' takes {string.Join(" or ", arity)} argument(s), not {a.Count}, in '{s}'");
+            if (f == "format" && a[1].Literal is string literal) SpecFormat.CheckAny(literal);
             object? A(Func<string, object?> n, int i) => a[i].Evaluate(n);
             return f switch
             {
@@ -158,7 +174,7 @@ public sealed class Expr
                 "max" => new(n => Math.Max(Num(A(n, 0)), Num(A(n, 1)))),
                 "sign" => new(n => (double)Math.Sign(Num(A(n, 0)))),
                 "if" => new(n => Truthy(A(n, 0)) ? A(n, 1) : A(n, 2)),
-                "format" => new(n => A(n, 0) is IFormattable x ? x.ToString(A(n, 1) as string, CultureInfo.CurrentCulture) : A(n, 0)?.ToString()),
+                "format" => new(n => A(n, 0) is IFormattable x ? SpecFormat.Format(x, A(n, 1) as string) : A(n, 0)?.ToString()),
                 "upper" => new(n => A(n, 0)?.ToString()?.ToUpperInvariant()),
                 "lower" => new(n => A(n, 0)?.ToString()?.ToLowerInvariant()),
                 "string" => new(n => A(n, 0)?.ToString()),

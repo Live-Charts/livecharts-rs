@@ -15,6 +15,10 @@ using Oracle;
 //
 //   oracle bench --corpus <dir> --text <text.json> --out <file.json> [--runs N] [spec ...]
 //       The .NET side of the benchmark (Bench.cs), text answered from the table.
+//
+//   oracle formats --out <file.tsv>
+//       The formatting conformance table (FormatTable.cs): the spec's format codes, expressions and templates with
+//       the C# loader's results (committed as conformance/formatting.tsv).
 
 var command = args.FirstOrDefault();
 string Arg(string name, string? fallback = null)
@@ -38,9 +42,19 @@ switch (command)
 {
     case "references": return References_();
     case "bench": return Bench_();
+    case "formats": return Formats_();
     default:
-        Console.Error.WriteLine("usage: oracle references|bench ... (see Program.cs)");
+        Console.Error.WriteLine("usage: oracle references|bench|formats ... (see Program.cs)");
         return 2;
+}
+
+int Formats_()
+{
+    var rows = FormatTable.Rows();
+    var outFile = Path.GetFullPath(Arg("--out"));
+    File.WriteAllText(outFile, string.Join("\n", rows) + "\n");
+    Console.WriteLine($"formatting table: {rows.Count(r => !r.StartsWith('#') && !r.StartsWith("names\t"))} rows -> {outFile}");
+    return 0;
 }
 
 int References_()

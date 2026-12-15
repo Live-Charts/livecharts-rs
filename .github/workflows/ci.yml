@@ -5,7 +5,8 @@ name: CI
 # corpus, and uploaded as an artifact for the jobs that compare the Rust engine with them.
 #
 # The Rust engine: build, test, clippy, rustfmt and the wasm build; the conformance runner against the references
-# (any suite outside conformance/expected-unsupported.tsv that does not pass fails CI); the benchmark of the Rust
+# (any suite outside conformance/expected-unsupported.tsv that does not pass fails CI) and the formatting table
+# (conformance/formatting.tsv, which the oracle regenerates: any row that differs fails CI); the benchmark of the Rust
 # engine (this branch and the pull request's base) and of LiveCharts (.NET JIT and NativeAOT); and the report: three
 # tables posted as a pull-request comment and as the run's summary.
 
@@ -95,6 +96,15 @@ jobs:
           fi
           echo "manifest OK: $(grep -vc '^#' references/manifest.tsv) lines"
 
+      - name: The committed formatting table matches the oracle
+        run: |
+          dotnet artifacts/oracle-bin/oracle.dll formats --out artifacts/formatting.tsv
+          if ! diff -u conformance/formatting.tsv artifacts/formatting.tsv > formatting.diff; then
+            echo "::error::conformance/formatting.tsv does not match what the oracle produces. If the change is intended (an oracle change), commit the table that 'oracle formats' writes."
+            head -100 formatting.diff
+            exit 1
+          fi
+
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -149,8 +159,10 @@ jobs:
 
       - name: Conformance (Rust vs LiveCharts, float for float)
         run: |
+          set -o pipefail  # the runner's exit code, not tee's (a step's default shell is bash -e without pipefail)
           ./target/bench-native/conformance run --references artifacts/references --out artifacts/report/head.json \
-            --expected conformance/expected-unsupported.tsv | tee artifacts/report/conformance.txt
+            --expected conformance/expected-unsupported.tsv --formats conformance/formatting.tsv \
+            | tee artifacts/report/conformance.txt
 
       - name: Wasm size
         run: |

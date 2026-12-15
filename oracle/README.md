@@ -11,7 +11,7 @@ outputs that the Rust engine must reproduce float for float. It is the only judg
 | `Shim/Painter` | replays a buffer on a real SkiaSharp canvas (the PNGs), and the oracle's text source (`FontFiles.cs`) |
 | `LiveChartsSpec` | the JSON spec loader, with its generated accessor table (no runtime reflection) |
 | `Host` | the chart controls of the spike's browser engine (LiveCharts' shared control code + the views), without the wasm exports |
-| `Oracle` | the CLI: the conformance driver, the text table, the reference writer, the .NET benchmark |
+| `Oracle` | the CLI: the conformance driver, the text table, the reference writer, the .NET benchmark, the formatting table (`oracle formats`, `FormatTable.cs`) |
 | `fonts` | Open Sans 3.003 (SIL Open Font License 1.1, `fonts/OFL.txt`) |
 | `skip.tsv` | suites the oracle does not run yet, with the reason |
 
