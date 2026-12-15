@@ -1,0 +1,148 @@
+# Plan: porting the LiveCharts core to Rust
+
+This is the roadmap of livecharts-rs, an experiment (see [README.md](README.md)). The port goes in steps. Each step
+is one pull request, or a few. The pull requests are **stacked**: each one's base is the previous one's branch, so a
+reviewer sees only that step's change. Nothing is merged until it is reviewed.
+
+## Rules for every step
+
+- **Judged by tests only.** A step is done when the specs it lists pass the conformance runner. Passing means the
+  Rust engine's drawing commands equal the oracle's references float for float, for the settled frame and for every
+  animation frame (`corpus/`, `references/`). A spec that the engine cannot load yet fails with an explicit "not
+  ported yet". The runner tracks it as *expected unsupported*, so progress shows in every pull request.
+- **No regressions.** A spec that passed before a step must still pass after it. A spec that the runner lists as
+  expected unsupported but that now passes must be moved out of that list in the same pull request. Then the table
+  shows the gain.
+- **Port, don't redesign.** The Rust code follows the C# code: the same float types, the same operation order and
+  the same quirks. Implicit .NET behavior is reproduced too (`HashSet` enumeration order, numeric formatting).
+  A redesign would lose the 1:1 mapping that makes parity checkable. Optimizations come after parity, as their own
+  pull requests, with the same tests.
+- **Port from the C# sources** of the pinned LiveCharts commit (`external/LiveCharts2`). The FerroUI project has
+  an independent MIT port (`ferroui-livecharts`). It may be read as a reference, with attribution in NOTICE. It is
+  not copied.
+- **Memory and speed are reported, not only correctness.** Every pull request shows the time to first chart, the
+  time per frame, allocations, peak memory and the wasm size. Each is compared with .NET (the oracle on the same
+  specs) and with the base branch, behind a noise gate.
+- **Commits**: one concept per commit (`feat(scope): …`, `fix(scope): …`, `test(scope): …`, `ci: …`, `docs: …`).
+  Generated or reference files go in their own commit, marked as generated. Pushed branches are never force-pushed:
+  fixes are new commits.
+- **Every pull request description follows the template** (`.github/pull_request_template.md`). It has three
+  tables: conformance before and after, performance, and memory and size. CI posts the same tables as a comment.
+- **Bumping LiveCharts** (the submodule) is its own pull request. It regenerates the references and shows which
+  frames changed, before any Rust change.
+
+## Foundation (stacked pull requests 1 to 3)
+
+| # | pull request | what |
+|---|---|---|
+| 1 | contracts | the JSON spec (`spec/SPEC.md`, including the formatting tiers), the JSON Schema and its validation test, the drawing-command buffer (`spec/BUFFER.md`), the C API (`spec/include/lvc.h`, `spec/CAPI.md`), and the conformance corpus (`corpus/`) |
+| 2 | the oracle (C#) | LiveCharts pinned as a submodule. The spec loader, the recording SkiaSharp shim and the recompiled SkiaSharpView. A CLI `oracle` that writes, for every spec, the settled frame, every animation frame on the controlled clock, the text-measure table, and PNGs. CI builds it and verifies the references |
+| 3 | Rust core foundation | the cargo workspace (core and wasm crates) with the spike's slice (cartesian line and column, bit-exact), the conformance runner, the benchmark and memory report, CI with the PR comment, and the PR template |
+
+Step 0 is the slice that pull request 3 brings. Specs (18): `samples/Lines.Basic`, `samples/Bars.Basic`, `samples/Lines.AutoUpdate`, `samples/Bars.AutoUpdate`, `samples/Bars.Spacing`, `samples/Lines.Properties`, `samples/Lines.Straight`, `samples/General.MultiThreading`, `samples/General.MultiThreading2`, `samples/VisualTest.Tabs`, `samples/VisualTest.DataTemplate`, `dynamic/Lines.AutoUpdate`, `dynamic/Lines.Properties`, `animation/Lines.AutoUpdate`, `animation/Bars.AutoUpdate`, `animation/Lines.Properties`, `perf/Lines.10k`, `perf/Columns.1k`.
+
+## Steps
+
+The spec lists are a first assignment, by the features each spec uses. A step may move a spec to a later step when
+it needs a feature of that step. The pull request says why. Every spec of the corpus is in exactly one step.
+The spec names are `<folder>/<Group>.<Name>` under `corpus/`.
+
+### 1. Cartesian series: scatter, step lines, areas, stacked, rows, ranges
+
+The rest of the cartesian series family: `ScatterSeries` (including bubbles), `StepLineSeries`, line areas,
+`StackedAreaSeries`, `StackedStepAreaSeries`, `StackedColumnSeries`/`StackedRowSeries` with stack groups,
+`RowSeries`, layered and background bars, delayed animations, the range series (`rangeLine`, `rangeColumn`,
+`rangeRow`), null points, user-defined types and the mapping, and series visibility.
+Specs (29): `samples/Scatter.Basic`, `samples/Scatter.Bubbles`, `samples/Scatter.AutoUpdate`, `samples/StepLines.Basic`, `samples/StepLines.Area`, `samples/StepLines.AutoUpdate`, `samples/StepLines.Properties`, `samples/Lines.Area`, `samples/Lines.Padding`, `samples/Lines.XY`, `samples/General.NullPoints`, `samples/General.UserDefinedTypes`, `samples/General.Visibility`, `samples/StackedArea.Basic`, `samples/StackedArea.StepArea`, `samples/StackedBars.Basic`, `samples/StackedBars.Groups`, `samples/Bars.Layered`, `samples/Bars.WithBackground`, `samples/Bars.DelayedAnimation`, `samples/Bars.Gantt`, `samples/Bars.Waterfall`, `samples/Lines.Range`, `samples/General.RealTime`, `animation/Scatter.AutoUpdate`, `animation/StepLines.AutoUpdate`, `animation/StepLines.Properties`, `animation/Bars.DelayedAnimation`, `animation/General.Visibility`.
+
+### 2. Cartesian axes: options, scales, sections, separators, paints
+
+Axis positions and colors, multiple axes, custom separator intervals, the logarithmic scale, date-time and
+time-span axes, named labels, rotated labels, axis names, sub-separators and ticks, sections (`RectangularSection`),
+dashed strokes and linear gradients in the recorder (resources: shaders, path effects).
+Specs (15): `samples/Axes.ColorsAndPosition`, `samples/Axes.CustomSeparatorsInterval`, `samples/Axes.DateTimeScaled`, `samples/Axes.TimeSpanScaled`, `samples/Axes.Logarithmic`, `samples/Axes.Multiple`, `samples/Axes.Style`, `samples/Axes.LabelsRotation`, `samples/Axes.NamedLabels`, `samples/General.Sections`, `samples/General.Sections2`, `samples/Design.StrokeDashArray`, `samples/Design.LinearGradients`, `animation/Axes.ColorsAndPosition`, `animation/Axes.LabelsRotation`.
+
+### 3. Templates, expressions and the spec-defined formatting
+
+The three decided tiers (SPEC.md, "Formatting and logic"): templates with the spec-defined format codes (`N`, `F`,
+`P`, `C`, `D`, simple custom patterns, a fixed list of date patterns, invariant culture by default), frozen
+expressions (`=…`), and the host-function hook (`@name`, error until a host registers it). This step also adds a
+formatting conformance table: values crossed with format codes, with references from .NET, so every engine
+implements the same subset.
+Specs (2): `samples/Axes.LabelsFormat`, `samples/Axes.LabelsFormat2`.
+
+### 4. Data labels, legends, tooltips, visual states
+
+Data labels on every series kind so far, the legend and tooltip layouts (drawn templates: stack panels, labels,
+geometries), the hover pipeline (`FindHoveredPointsBy`, tooltip throttling on the controlled clock), visual states
+(hover styling) and crosshairs. The oracle's *hover* frames (pointer at the chart's center) start passing here.
+Specs (14): `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
+
+### 5. Pies and gauges
+
+`PieChart` and `PieSeries`: doughnuts, push-out, nested pies, the nightingale rose, outer labels, radial gradients,
+and gauges (`gauge`, `gaugeBackground`, `gaugeValue` with live rings).
+Specs (18): `samples/Pies.Basic`, `samples/Pies.Doughnut`, `samples/Pies.AutoUpdate`, `samples/Pies.Custom`, `samples/Pies.Nested`, `samples/Pies.NightingaleRose`, `samples/Pies.OutLabels`, `samples/Pies.Pushout`, `samples/Pies.Gauge1`, `samples/Pies.Gauge2`, `samples/Pies.Gauge3`, `samples/Pies.Gauge4`, `samples/Pies.Gauge5`, `samples/Design.RadialGradients`, `samples/General.ChartToImage`, `dynamic/Pies.AutoUpdate`, `animation/Pies.AutoUpdate`, `animation/Pies.Gauge5`.
+
+### 6. Polar charts
+
+`PolarChart`, polar axes (angle and radius), `PolarLineSeries` with areas, rotated labels.
+Specs (3): `samples/Polar.Basic`, `samples/Polar.Coordinates`, `samples/Polar.RadialArea`.
+
+### 7. Financial, box, heat and error series
+
+Candlesticks and OHLC, box series, heat series with their legend, error series.
+Specs (5): `samples/Financial.BasicCandlesticks`, `samples/Financial.BasicOhlc`, `samples/Box.Basic`, `samples/Heat.Basic`, `samples/Error.Basic`.
+
+### 8. Updates, events and behaviors (the dynamic suites)
+
+The complete update API (SPEC.md 5a: every operation, on every object kind), the event channel (5b), behaviors in
+the spec (5d: event → operations, `forEach`, `if`, `state`), pointer input as a host forwards it (move, down, up),
+changing a series instance, dispose and reattach.
+Specs (8): `samples/Events.AddPointOnClick`, `samples/Events.Tutorial`, `samples/Test.ChangeSeriesInstance`, `samples/Test.Dispose`, `samples/VisualTest.ReattachVisual`, `dynamic/Events.AddPointOnClick`, `dynamic/Events.Tutorial`, `animation/Test.ChangeSeriesInstance`.
+
+### 9. Treemap and sankey
+
+`TreemapChart` and `SankeyChart` with their layouts and labels.
+Specs (2): `samples/Treemaps.Basic`, `samples/Sankeys.Basic`.
+
+### 10. Maps
+
+`GeoMap`: GeoJSON parsing, projections (Mercator, orthographic), the built-in world map (or a host-provided one),
+heat lands, markers on maps, globe rotation (`rotateTo`, one measure per validated frame).
+Specs (8): `samples/Maps.World`, `samples/Maps.CustomMap`, `samples/Maps.MarkersOnMap`, `samples/Maps.OrthographicWorld`, `samples/Maps.RotatingOrthographic`, `animation/Maps.World`, `animation/Maps.OrthographicWorld`, `animation/Maps.RotatingOrthographic`.
+
+### 11. Visual elements, drawn and custom geometries, SVG paths
+
+Visual elements (`visualElements`: drawn geometries, labels, needles, angular ticks), drawing on the canvas
+(`drawnTasks`), custom point geometries on every series, and SVG path geometries. The `SKPath.GetTightBounds` port
+(SkPathOps' `TightBounds`, about 1,900 lines of C# in the oracle's shim) lands here. The spike's slice computes the
+bounds of only one path (the star marker).
+Specs (11): `samples/General.VisualElements`, `samples/General.DrawOnCanvas`, `samples/Bars.Custom`, `samples/Lines.Custom`, `samples/Lines.CustomPoints`, `samples/Scatter.Custom`, `samples/StepLines.Custom`, `samples/Pies.Icons`, `samples/Pies.AngularGauge`, `animation/General.DrawOnCanvas`, `animation/Pies.AngularGauge`.
+
+### 12. Pointer interaction, zoom and pan
+
+Zoom and pan modes (wheel, drag, pinch as a host forwards them), paging, shared axes between charts, match-scale,
+scrollable charts (a chart driving another one's section). The conformance driver gains wheel and drag events.
+Specs (9): `samples/Lines.Zoom`, `samples/StepLines.Zoom`, `samples/Axes.Paging`, `samples/Axes.Shared`, `samples/Axes.MatchScale`, `samples/VisualTest.TwoChartsOneSeries`, `samples/General.Scrollable`, `dynamic/General.Scrollable`, `animation/Axes.Paging`.
+
+### 13. Hosts
+
+Each host is its own pull request. Each one is checked by running the conformance corpus through it.
+- **The wasm package** (`crates/livecharts-wasm`): the JS API (`load`, `apply`, events, `setClock`, the update
+  throttle), the Canvas 2D painter for buffer v2, the browser text backend (`measureText`), size budgets in CI
+  (raw and brotli).
+- **The native library** implementing `lvc.h` (`spec/CAPI.md`), with a Skia painter. A C header test runs the
+  corpus through it.
+- **The Win2D/WinUI host**: a painter for buffer v2 on Win2D. It reuses the native library.
+
+### 14. Bindings (paused)
+
+Python and Rust bindings over the native library (`lvc.h`). **Paused by the user**: nothing in this step starts
+until the user resumes it.
+
+## Later, not scheduled
+
+- Text shaping beyond the conformance table: RTL and font fallback through the host's text backend.
+- Large data through level of detail (the cost follows the chart's width, not the point count).
+- Size work on the wasm (feature profiles), once the port is complete.
