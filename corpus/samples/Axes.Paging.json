@@ -2,5 +2,16 @@
   "zoomMode": "x",
   "series": [{ "type": "column", "id": "values", "values": [120, 150, 135, 180, 210, 190, 240, 260, 230, 280] }],
   "xAxes": [{ "type": "axis", "id": "x", "minLimit": null, "maxLimit": null }],
-  "test": { "crop": true, "inject": true }
+  "test": {
+    "crop": true, "inject": true,
+    "steps": [
+      { "spec": [{ "op": "set", "target": "x", "path": "minLimit", "value": -0.5 }, { "op": "set", "target": "x", "path": "maxLimit", "value": 4.5 }] },
+      { "wheel": [[450, 300, 1], [450, 300, 1], [450, 300, 1]] },
+      { "drag": [[450, 300], [150, 300]] },
+      { "wheel": [450, 300, -1] },
+      { "spec": [{ "op": "set", "target": "x", "path": "minLimit", "value": null }, { "op": "set", "target": "x", "path": "maxLimit", "value": null }] },
+      { "wheel": [[300, 300, -1], [300, 300, -1]] },
+      { "drag": [[300, 300], [700, 300]] }
+    ]
+  }
 }
