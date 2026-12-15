@@ -151,8 +151,8 @@ valid); the rest are listed in the pull requests of steps 1 to 4.
 
 ## Chart kinds on the new architecture
 
-Step 5 ported the pie chart, the first chart kind after 4b, and step 6 the polar chart, without new shared state
-(the ownership counts did not change). How they fit:
+Step 5 ported the pie chart, the first chart kind after 4b, step 6 the polar chart and step 7 the financial, box,
+heat and error series, without new shared state (the ownership counts did not change). How they fit:
 
 - **A chart kind is an enum of per-kind state on the same `Chart`.** `Chart::kind` is a `ChartKind`: a cartesian
   chart's axes, sections and draw margin frame (`CartesianView`), IPieChartView's properties and PieChartEngine's
@@ -162,12 +162,18 @@ Step 5 ported the pie chart, the first chart kind after 4b, and step 6 the polar
 - **A series kind is a `SeriesKind` and its properties.** The cartesian series keep theirs in the series' fields;
   `Series::props` is a `KindProps` enum that boxes the others: `pie::PieProps` (the gauge flags, the radii, the
   push-outs, the polar label position, the gauge ring's entity) and `polar::PolarProps` (closed or not, the axes it
-  scales at, the label position, the tooltip formatters). A cartesian series carries 16 bytes for them. The stackers
-  are keyed like C#'s `$"{SeriesProperties}.{stackGroup}"`, so pies, gauge rings and gauge backgrounds never share
-  one.
+  scales at, the label position, the tooltip formatters), `financial::FinancialProps` (the up and down paints, OHLC
+  or candlesticks) and `heat::HeatProps` (the heat map, the color stops, the weight bounds, the cells' paint). The
+  error bars' settings (`ShowError`, `ErrorPaint`) box into the cartesian variant itself, set only when a spec names
+  them. A cartesian series carries 16 bytes for them. The box series reuses the series' stroke, fill, padding and
+  maximum bar width, as `CoreBoxSeries` declares the same properties. The stackers are keyed like C#'s
+  `$"{SeriesProperties}.{stackGroup}"`, so pies, gauge rings and gauge backgrounds never share one.
+- **A point keeps what only some models have in a box.** The values past the tertiary one (a candle's close and low,
+  a box's first quartile, min and median), the point's error and its two error bars are a `PointMore` behind one
+  pointer, allocated only for the models and series that use them.
 - **A geometry kind's own properties are boxed in its geometry.** A label's state, a layout's state, the pop-up
-  settings and the doughnut's seven motion properties are one `KindState` enum behind one pointer, so a geometry
-  carries 16 bytes for them, not four fields. The motion properties join the geometry's transitions table like the
+  settings, the doughnut's seven motion properties, a candle's or a box's four values and a heat cell's color are
+  one `KindState` enum behind one pointer, so a geometry carries 16 bytes for them, not six fields. The motion properties join the geometry's transitions table like the
   others (a label's background is one of them).
 - **The order .NET collects visuals in is kept.** A polar chart makes new default axes on every measure; the old
   ones leave the UI when the visuals are collected, in `_everMeasuredElements`' `HashSet` order (`polar::PolarView`
@@ -185,10 +191,9 @@ Step 5 ported the pie chart, the first chart kind after 4b, and step 6 the polar
 - **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
   stress, and so does the formatting table.
 - **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
-  engine, and seven long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a polar
-  chart). The
-  live heap must
-  return to its baseline, byte for byte. conformance/expected-leaks.tsv is empty.
+  engine, and nine long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a polar
+  chart, candlesticks with error bars, a heat map). The live heap must return to its baseline, byte for byte.
+  conformance/expected-leaks.tsv is empty.
 - **The report's fourth table** shows the ownership counts and the leak test, base vs head.
 - **Unit tests** cover the arenas, the collector's trigger, the clock, the transitions table, the handle tables,
   re-entrancy and the panic boundary. A node test (crates/livecharts-wasm/test-glue) traps the wasm engine through

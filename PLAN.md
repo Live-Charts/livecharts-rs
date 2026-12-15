@@ -253,6 +253,22 @@ Nothing was deferred.
 Candlesticks and OHLC, box series, heat series with their legend, error series.
 Specs (5): `samples/Financial.BasicCandlesticks`, `samples/Financial.BasicOhlc`, `samples/Box.Basic`, `samples/Heat.Basic`, `samples/Error.Basic`.
 
+Done: `CoreFinancialSeries` (candlesticks and OHLC, with `CandlestickGeometry` and `OhlcGeometry`, the up and down
+paints, `DataFactory.GetFinancialBounds`), `CoreBoxSeries` (`BoxGeometry`, `BoxMeasureHelper`, the box positions in
+`SeriesContext`), `CoreHeatSeries` (`ColoredRectangleGeometry`, the cell steps, the weight bounds, `HeatFunctions`'
+color stops and interpolation), `SKHeatLegend` (with `CoreAbsoluteLayout` and its linear gradient), the error bars of
+the column, line and scatter series (`ErrorVisual`, the error paint, the errors in the cartesian bounds), the five new
+models (`FinancialPoint`, `BoxValue`, `ErrorValue`, `ErrorPoint`, `ErrorDateTimePoint`), their theme rules, tooltip
+texts and hover anchors. The new kinds are variants of the per-kind enums (ARCHITECTURE.md, "Chart kinds on the new
+architecture"); a geometry did not grow, a point grew by its 8-byte box for the values past the tertiary one. All 5
+specs pass their settled, hover and animation suites, with and without GC stress. The leak test runs them and two
+more long-lived charts (`stream/financial`: candles and error columns appended and removed while hovered on a
+scrolling date axis, a box series added and removed; `stream/heat`), and every case returns to its baseline. The
+financial stream first grew 544 bytes once, cycles after the warm-up, then stayed flat for 60 cycles: an axis
+paint's geometry set churned its hash index until it grew one size. `NetMap` now keeps room for twice its peak, so
+its size follows the peak alone (a series is 1328 -> 1336 bytes). The ownership counts did not change. Data labels
+on the new kinds stay unported (no spec covers them). Nothing was deferred.
+
 ### 8. Updates, events and behaviors (the dynamic suites)
 
 The complete update API (SPEC.md 5a: every operation, on every object kind), the event channel (5b), behaviors in
