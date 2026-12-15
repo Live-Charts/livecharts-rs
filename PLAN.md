@@ -196,7 +196,14 @@ Delivery: one stacked pull request per subsystem, each keeping every suite that 
   an engine's first call (it started at the process's first property read). Tried and dropped: checking a
   property's progress before its transition (no measurable gain once the transition is read by reference). Left:
   the `api` engine and the wasm exports (one thread-local each, at the FFI edge).
-- **4b6, allocations and speed.** Buffer reuse; the step-4a regression.
+- **4b6, allocations and speed.** Buffer reuse; the step-4a regression. Done: a series keeps its measure buffers
+  (the fetched points, the null-gap runs, the spline), the canvas its frame lists, and the vector paths are written
+  in place in the recording; the star's commands are built once; axis labels are measured without building their
+  blobs (`text::blob_size`), shaped tokens are looked up without a key, and the default labeler formats on the
+  stack; the last ExponentialOut value is remembered (one atomic word, a cache of a pure function). Lines.10k
+  allocates 6.7 KB per frame instead of 4.16 MB and keeps 1.1 MB more between frames (the buffers); its intro frame
+  is a quarter faster than step 3's, its frame as fast. No quirk moved. Left: an axis' separator keys and
+  orphan-separator list, and the label geometries a measure creates.
 - **4b7, the panic boundary, then ARCHITECTURE.md.**
 
 ### 5. Pies and gauges
