@@ -359,6 +359,11 @@ fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
             a.name_padding = padding(x)?;
             "namePadding"
         }
+        "animationsSpeed" => {
+            // TimeSpan?; GetAnimation takes (long)TotalMilliseconds
+            a.animations_speed = if x.is_null() { None } else { Some(time_span(x, k)? / TICKS_PER_MS) };
+            "animationsSpeed"
+        }
         "position" => {
             a.position_start = match x.as_str().map(|p| p.to_ascii_lowercase()).as_deref() {
                 Some("start") => true,

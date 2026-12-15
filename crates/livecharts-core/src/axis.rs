@@ -56,6 +56,8 @@ pub struct Axis {
     pub min_limit: Option<f64>,
     pub max_limit: Option<f64>,
     pub unit_width: f64,
+    /// AnimationsSpeed (ms; None = the chart's).
+    pub animations_speed: Option<i64>,
     pub position_start: bool,
     pub labels_rotation: f64,
     pub text_size: f64,
@@ -211,6 +213,7 @@ impl Axis {
             min_limit: None,
             max_limit: None,
             unit_width: 1.0,
+            animations_speed: None,
             position_start: true,
             labels_rotation: 0.0,
             text_size: 16.0,
@@ -512,7 +515,11 @@ impl Axis {
     /// CoreAxis.Invalidate (the built-in renderer).
     pub fn invalidate(&mut self, st: &mut ChartState) {
         // ---- BeginMeasure
-        let animation = st.animation;
+        // GetAnimation: the chart's, or the axis' own speed with the chart's easing
+        let animation = match self.animations_speed {
+            None => st.animation,
+            Some(ms) => crate::motion::Anim { duration: ms, easing: st.animation.easing },
+        };
         let control = st.control_size;
         let loc = st.draw_margin_location;
         let dms = st.draw_margin_size;
