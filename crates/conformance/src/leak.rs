@@ -180,8 +180,32 @@ pub const MAP_STREAM: &str = r##"{"id": "chart", "chart": "map", "mapProjection"
         "element": {"type": "circleGeometry", "width": 14, "height": 14, "fill": "#FF5733",
         "translateTransform": [-7, -7]}}}]}"##;
 
+/// The visuals stream's chart: custom point geometries (a static shape, an SVG path, a drawn geometry), a drawn data
+/// label, a template tooltip, and visual elements (a drawn element with an animated variable, an SVG path, layouts).
+pub const VISUALS_STREAM: &str = r##"{"id": "chart", "series": [
+    {"type": "column", "id": "bars", "geometry": "variableSVGPath", "geometrySvg": "M0 0L10 0L10 10L0 10Z",
+        "values": [3, 1, 4, 2], "dataLabelsPaint": "#000",
+        "dataLabel": {"translateTransform": [-5, -5], "draw": [{"text": "{value}", "at": ["x", "y"], "paint": "#000"}]}},
+    {"type": "line", "id": "line", "geometry": "star", "values": [2, 4, 1, 3]},
+    {"type": "scatter", "id": "dots", "geometry": {"draw": [{"circle": ["x + width / 2", "y + height / 2", "width / 3"]}]},
+        "values": [[0, 1], [1, 3], [2, 2]]}],
+    "tooltip": {"type": "tooltip", "wedge": 5, "easing": "bounceOut", "animationsSpeed": 300,
+        "layout": {"type": "stackLayout", "orientation": "vertical"},
+        "item": {"type": "stackLayout", "children": [{"type": "miniature"},
+            {"type": "labelGeometry", "text": "{value:N1}", "paint": "$theme.tooltipTextPaint"}]}},
+    "visualElements": [{"type": "visual", "x": 1, "y": 2, "locationUnit": "chartValues", "element": {
+        "type": "drawnGeometry", "id": "dot", "fill": "#640000FF", "vars": {"radius": 10},
+        "animation": {"duration": 300, "easing": "bounceOut"}, "draw": [{"circle": ["x", "y", "radius"]}]}}]}"##;
+
+/// The angular gauge stream's chart: angular sections, a needle and the ticks.
+pub const ANGULAR_STREAM: &str = r##"{"id": "chart", "chart": "pie", "initialRotation": -225, "maxAngle": 270,
+    "minValue": 0, "maxValue": 100, "series": [{"type": "angularGauge", "gaugeValue": 60},
+        {"type": "angularGauge", "id": "section", "gaugeValue": 30}],
+    "visualElements": [{"type": "needle", "id": "needle", "value": 45},
+        {"type": "angularTicks", "id": "ticks", "labelsSize": 16, "outerOffset": 65, "ticksLength": 20}]}"##;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 15] = [
+pub const STREAMS: [(&str, &str); 17] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -225,6 +249,17 @@ pub const STREAMS: [(&str, &str); 15] = [
          parent into a leaf and back, a treemap series added and removed, all while hovered",
     ),
     (
+        "stream/visuals",
+        "a drawn element's variable set (it animates), the visual elements replaced (a drawn element, an SVG path, a \
+         layout of labels and shapes: one set, then another), custom-geometry points appended and removed, the \
+         pointer over them (a template tooltip)",
+    ),
+    (
+        "stream/angular",
+        "an angular gauge's needle value set, a section's value set, the max value changed (ticks added and \
+         removed)",
+    ),
+    (
         "stream/map",
         "a globe's lands set (one land more, one less, a new value), its markers replaced (one added, one gone), a \
          rotation to a new center run to its end one measure per validated frame, the pointer over the lands; the \
@@ -255,6 +290,8 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             "stream/treemap" => TREEMAP_STREAM,
             "stream/sankey" => SANKEY_STREAM,
             "stream/map" => MAP_STREAM,
+            "stream/visuals" => VISUALS_STREAM,
+            "stream/angular" => ANGULAR_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
@@ -357,6 +394,63 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     } else if v == (PERIOD - 1) as f64 {
                         api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "g3"}"#)?;
                     }
+                    settle(&mut clock)?;
+                }
+                "stream/visuals" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "set", "target": "dot", "path": "radius", "value": {}}},
+                               {{"op": "append", "target": "bars", "values": [{v}]}}, {{"op": "remove", "target": "bars", "index": 0}},
+                               {{"op": "append", "target": "line", "values": [{v}]}}, {{"op": "remove", "target": "line", "index": 0}},
+                               {{"op": "append", "target": "dots", "values": [[{}, {v}]]}},
+                               {{"op": "remove", "target": "dots", "index": 0}}]"#,
+                            10.0 + v * 3.0,
+                            v * 0.5
+                        ),
+                    )?;
+                    if v == 2.0 || v == 6.0 {
+                        let more = if v == 2.0 {
+                            r##"{"type": "visual", "x": 100, "y": 80, "element": {"type": "variableSVGPathGeometry",
+                                "width": 30, "height": 30, "fill": "#008000", "svgPath": "M0 0L10 5L0 10Z"}},
+                               {"type": "visual", "x": 300, "y": 80, "zIndex": -1, "element": {"type": "absoluteLayout",
+                                "width": 60, "height": 40, "children": [{"type": "rectangleGeometry", "width": 60,
+                                "height": 40, "fill": "#808080"}, {"type": "labelGeometry", "text": "A", "paint": "#000"}]}}"##
+                        } else {
+                            r##"{"type": "visual", "x": 200, "y": 60, "element": {"type": "container",
+                                "content": {"type": "labelGeometry", "text": "B", "textSize": 20, "padding": 10,
+                                "paint": "#000"}, "geometry": {"fill": "#D3D3D3"}}},
+                               {"type": "visual", "x": 400, "y": 60, "element": {"type": "tableLayout", "cells": [
+                                {"row": 0, "column": 0, "content": {"type": "diamondGeometry", "width": 20, "height": 20,
+                                "fill": "#B0C4DE"}}, {"row": 0, "column": 1, "content": {"type": "labelGeometry",
+                                "text": "C", "paint": "#000"}}]}}"##
+                        };
+                        api::apply(
+                            doc,
+                            &format!(
+                                r##"{{"op": "set", "target": "chart", "path": "visualElements", "value": [
+                                    {{"type": "visual", "x": 1, "y": 2, "locationUnit": "chartValues", "element": {{
+                                    "type": "drawnGeometry", "id": "dot", "fill": "#640000FF", "vars": {{"radius": 10}},
+                                    "animation": {{"duration": 300, "easing": "bounceOut"}},
+                                    "draw": [{{"circle": ["x", "y", "radius"]}}]}}}}, {more}]}}"##
+                            ),
+                        )?;
+                    }
+                    api::pointer(h, 0, v as f32 * 90.0 + 10.0, 200.0 + (v % 3.0) as f32 * 100.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/angular" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "set", "target": "needle", "path": "value", "value": {}}},
+                               {{"op": "set", "target": "section", "path": "gaugeValue", "value": {}}},
+                               {{"op": "set", "target": "chart", "path": "maxValue", "value": {}}}]"#,
+                            v * 10.0,
+                            20.0 + v,
+                            if i % 2 == 0 { 100.0 } else { 120.0 }
+                        ),
+                    )?;
                     settle(&mut clock)?;
                 }
                 "stream/polar" => {
