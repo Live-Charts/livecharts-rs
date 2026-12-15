@@ -750,6 +750,16 @@ impl Geom {
         l.background.set(Background { color: c, empty: false }, self.now, &self.transitions, &mut self.valid)
     }
 
+    /// Sets a label's Background to a color, or to LvcColor.Empty (None) (Label kind only).
+    pub fn set_background_opt(&mut self, c: Option<Color>) {
+        let KindState::Label(l) = &mut self.state else { panic!("a label geometry") };
+        let b = match c {
+            Some(color) => Background { color, empty: false },
+            None => Background::EMPTY,
+        };
+        l.background.set(b, self.now, &self.transitions, &mut self.valid)
+    }
+
     pub fn label_ref(&self) -> &LabelState {
         match &self.state {
             KindState::Label(l) => l,

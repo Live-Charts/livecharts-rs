@@ -71,7 +71,8 @@ pub struct Axis {
     pub labels_density: f32,
     pub name_paint: Option<PaintId>,
     pub labels_paint: Option<PaintId>,
-    /// The crosshair (drawn when a measure finds the last pointer position in the draw margin: not ported yet).
+    /// The crosshair (InvalidateCrosshair: drawn on a pointer move, and by a measure, when the pointer is in the draw
+    /// margin).
     pub crosshair_paint: Option<PaintId>,
     pub crosshair_labels_paint: Option<PaintId>,
     pub crosshair_labels_background: Option<crate::motion::Color>,
@@ -107,6 +108,9 @@ pub struct Axis {
     name_geometry: Option<GeomId>,
     zero_line: Option<GeomId>,
     ticks_path: Option<GeomId>,
+    /// _crosshairLine and _crosshairLabel, created when the crosshair is first drawn.
+    crosshair_line: Option<GeomId>,
+    crosshair_label: Option<GeomId>,
     pub is_visible: bool,
 }
 
@@ -266,6 +270,8 @@ impl Axis {
             name_geometry: None,
             zero_line: None,
             ticks_path: None,
+            crosshair_line: None,
+            crosshair_label: None,
             is_visible: true,
         }
     }
@@ -313,7 +319,7 @@ impl Axis {
         for &p in self.deleting.iter() {
             m.paint(p);
         }
-        for g in [self.name_geometry, self.zero_line, self.ticks_path] {
+        for g in [self.name_geometry, self.zero_line, self.ticks_path, self.crosshair_line, self.crosshair_label] {
             m.geom_opt(g);
         }
         for (_, sep) in self.separators.iter() {
@@ -326,6 +332,95 @@ impl Axis {
                 }
             }
         }
+    }
+
+    /// CoreAxis.InvalidateCrosshair from where the crosshair goes (the chart finds the snapped point,
+    /// [`crate::chart::Chart`]): the line in the draw margin zone, the label in the axis' crosshair zone. `at` is
+    /// the pointer position or the snapped point (pixels) and `value` the label's value; the caller checked that the
+    /// pointer is in the draw margin and that the axis has a crosshair paint.
+    pub fn draw_crosshair(&mut self, st: &mut ChartState, at: f32, value: f64) {
+        let Some(paint) = self.crosshair_paint else { return };
+        let (loc, dms, control) = (st.draw_margin_location, st.draw_margin_size, st.control_size);
+        let (lyi, lyj, lxi, lxj) = (loc.1, loc.1 + dms.1, loc.0, loc.0 + dms.0);
+        let (x, y) = if self.orientation == Orientation::X {
+            (at, if self.position_start { control.1 - self.yo } else { self.yo })
+        } else {
+            (if self.position_start { self.xo } else { control.0 - self.xo }, at)
+        };
+        let sc = &mut st.scene;
+        if sc.paints[paint].zindex == 0.0 {
+            sc.paints[paint].zindex = 1050.0; // PaintConstants.CrosshairPaintZIndex
+        }
+        st.canvas.add_task(paint, ZONE_DRAW_MARGIN);
+        let line = match self.crosshair_line {
+            Some(g) => g,
+            None => {
+                let g = sc.geom(Kind::Line);
+                self.crosshair_line = Some(g);
+                self.crosshair_separator(sc, g, x, y, (lxi, lxj, lyi, lyj), UpdateMode::UpdateAndComplete);
+                g
+            }
+        };
+        sc.paints[paint].add_geometry(line);
+        if let Some(labels) = self.crosshair_labels_paint {
+            if sc.paints[labels].zindex == 0.0 {
+                sc.paints[labels].zindex = 1050.0; // PaintConstants.CrosshairLabelsPaintZIndex
+            }
+            let zone = if self.orientation == Orientation::X { ZONE_X_CROSSHAIR } else { ZONE_Y_CROSSHAIR };
+            st.canvas.add_task(labels, zone);
+            let label = *self.crosshair_label.get_or_insert_with(|| sc.geom(Kind::Label));
+            let text = self.actual_labeler().try_label(value, sc.time.now_ticks());
+            let gm = &mut sc.geoms[label];
+            gm.label_mut().text = text;
+            gm.set_text_size(self.text_size as f32);
+            gm.set_background_opt(self.crosshair_labels_background);
+            gm.set_padding(self.padding); // CrosshairPadding ?? Padding (no spec sets CrosshairPadding)
+            gm.set_x(x);
+            gm.set_y(y);
+            gm.label_mut().paint = Some(labels);
+            let r = self.labels_rotation as f32;
+            if r.abs() > 0.01 {
+                gm.set_rotate(r);
+            }
+            sc.paints[labels].add_geometry(label);
+        }
+        self.crosshair_separator(sc, line, x, y, (lxi, lxj, lyi, lyj), UpdateMode::Update);
+        st.canvas.invalidate();
+    }
+
+    /// CoreAxis.ClearCrosshair: the line and the label leave their paints.
+    pub fn clear_crosshair(&mut self, sc: &mut Scene) {
+        if let (Some(g), Some(p)) = (self.crosshair_line, self.crosshair_paint) {
+            sc.paints[p].remove_geometry(g);
+        }
+        if let (Some(g), Some(p)) = (self.crosshair_label, self.crosshair_labels_paint) {
+            sc.paints[p].remove_geometry(g);
+        }
+    }
+
+    /// UpdateSeparator with the draw margin's edges (lxi, lxj, lyi, lyj).
+    fn crosshair_separator(
+        &self,
+        sc: &mut Scene,
+        line: GeomId,
+        x: f32,
+        y: f32,
+        (lxi, lxj, lyi, lyj): (f32, f32, f32, f32),
+        mode: UpdateMode,
+    ) {
+        let l = &mut sc.geoms[line];
+        if self.orientation == Orientation::X {
+            l.set_x(x);
+            l.set_x1(x);
+            l.set_y(lyi);
+            l.set_y1(lyj);
+        } else {
+            l.set_x(lxi);
+            l.set_x1(lxj);
+            l.set_y(y);
+            l.set_y1(y);
+        }
+        set_update_mode(sc, line, mode);
     }
 
     fn can_set(&self, prop: &str) -> bool {
