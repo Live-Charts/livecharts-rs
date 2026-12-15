@@ -94,8 +94,30 @@ pub const POLAR_STREAM: &str = r#"{"id": "chart", "chart": "polar", "series": [
     {"type": "polarLine", "id": "q", "modelType": "polarPoint", "showDataLabels": true, "values": [
         {"angle": 0, "radius": 4}, {"angle": 1, "radius": 6}, {"angle": 2, "radius": 3}, {"angle": 3, "radius": 5}]}]}"#;
 
+/// The financial stream's chart: candlesticks and a column series with error bars on a date axis (its range moves
+/// with the data), and an axis for the box series the stream adds.
+pub const FINANCIAL_STREAM: &str = r#"{"id": "chart", "series": [
+    {"type": "candlesticks", "id": "candles", "values": [
+        {"date": "2021-01-01", "high": 523, "open": 500, "close": 450, "low": 400},
+        {"date": "2021-01-02", "high": 500, "open": 450, "close": 425, "low": 400},
+        {"date": "2021-01-03", "high": 490, "open": 425, "close": 400, "low": 380},
+        {"date": "2021-01-04", "high": 420, "open": 400, "close": 420, "low": 380},
+        {"date": "2021-01-05", "high": 520, "open": 420, "close": 490, "low": 410}]},
+    {"type": "column", "id": "errors", "modelType": "errorDateTimePoint", "showError": true, "values": [
+        {"dateTime": "2021-01-01", "y": 400, "yError": 20}, {"dateTime": "2021-01-02", "y": 450, "yErrorI": 30,
+        "yErrorJ": 10}, {"dateTime": "2021-01-03", "y": 420, "yError": 15},
+        {"dateTime": "2021-01-04", "y": 440, "yError": 25}, {"dateTime": "2021-01-05", "y": 410, "yError": 5}]}],
+    "xAxes": [{"type": "dateTimeAxis", "id": "x", "interval": "1.00:00:00", "dateFormatter": "{value:MMM dd}"},
+        {"type": "axis", "id": "boxes"}],
+    "yAxes": [{"type": "axis", "id": "y"}]}"#;
+
+/// The heat stream's chart: a heat series with the heat legend.
+pub const HEAT_STREAM: &str = r#"{"id": "chart", "legendPosition": "right", "legend": {"type": "heatLegend"},
+    "series": [{"type": "heat", "id": "heat", "values": [[0, 0, 10], [0, 1, 50], [1, 0, 30], [1, 1, 90], [2, 0, 70],
+        [2, 1, 20]]}]}"#;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 7] = [
+pub const STREAMS: [(&str, &str); 9] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -109,6 +131,15 @@ pub const STREAMS: [(&str, &str); 7] = [
         "stream/polar",
         "a polar line's value appended and the oldest removed, a polar line added and removed, the pointer over the \
          points; the default axes are new on every measure",
+    ),
+    (
+        "stream/financial",
+        "a candle and an error column appended a day later and the oldest removed while the pointer is over them \
+         (the date axis scrolls), a box series on its own axis added and removed",
+    ),
+    (
+        "stream/heat",
+        "a heat cell appended and the oldest removed while hovered; the heat legend is new on every measure",
     ),
 ];
 
@@ -124,6 +155,8 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
         let spec = match name {
             _ if pie => PIE_STREAM,
             "stream/polar" => POLAR_STREAM,
+            "stream/financial" => FINANCIAL_STREAM,
+            "stream/heat" => HEAT_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
@@ -252,6 +285,50 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     // around the center, over the points and between them
                     let a = v as f32 * 0.7;
                     api::pointer(h, 0, 450.0 + a.cos() * 120.0, 300.0 + a.sin() * 120.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/financial" => {
+                    let o = 400.0 + v * 10.0;
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "remove", "target": "candles", "index": 0}},
+                               {{"op": "append", "target": "candles", "values": [{{"date": "2021-01-{0:02}", "high": {1},
+                                   "open": {o}, "close": {2}, "low": {3}}}]}},
+                               {{"op": "remove", "target": "errors", "index": 0}},
+                               {{"op": "append", "target": "errors", "values": [{{"dateTime": "2021-01-{0:02}", "y": {o},
+                                   "yError": {v}}}]}}]"#,
+                            6 + i % PERIOD,
+                            o + 40.0,
+                            if i % 2 == 0 { o + 20.0 } else { o - 20.0 },
+                            o - 40.0
+                        ),
+                    )?;
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            r#"{"op": "addSeries", "target": "chart", "value": {"type": "box", "id": "box",
+                                "scalesXAt": 1, "modelType": "boxValue", "values": [{"max": 500, "thirdQuartile": 470,
+                                "firstQuartile": 430, "min": 400, "median": 450}]}}"#,
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "box"}"#)?;
+                    }
+                    api::pointer(h, 0, 100.0 + v as f32 * 75.0, 300.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/heat" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "append", "target": "heat", "values": [[{}, {}, {}]]}},
+                               {{"op": "remove", "target": "heat", "index": 0}}]"#,
+                            3 + i % PERIOD / 2,
+                            i % 2,
+                            10.0 + v * 9.0
+                        ),
+                    )?;
+                    api::pointer(h, 0, 100.0 + v as f32 * 60.0, 150.0 + (i % 2) as f32 * 300.0, 0.0)?;
                     settle(&mut clock)?;
                 }
                 _ => {

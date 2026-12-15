@@ -31,11 +31,19 @@ pub struct NetMap<K: std::hash::Hash + Eq + Clone, V> {
     entries: Vec<Option<(K, V)>>,
     free: Vec<usize>,
     index: FastMap<K, usize>,
+    /// The most entries the map has held: once entries were removed, the index keeps room for twice as many (see
+    /// [`NetMap::add`]).
+    peak: u32,
+    /// The peak the index was last sized for; [`NOT_CHURNED`] until an entry is removed (a map filled once keeps the
+    /// table's own sizes).
+    sized_for: u32,
 }
+
+const NOT_CHURNED: u32 = u32::MAX;
 
 impl<K: std::hash::Hash + Eq + Clone, V> Default for NetMap<K, V> {
     fn default() -> Self {
-        NetMap { entries: Vec::new(), free: Vec::new(), index: FastMap::default() }
+        NetMap { entries: Vec::new(), free: Vec::new(), index: FastMap::default(), peak: 0, sized_for: NOT_CHURNED }
     }
 }
 
@@ -48,6 +56,21 @@ impl<K: std::hash::Hash + Eq + Clone, V> NetMap<K, V> {
     pub fn add(&mut self, k: K, v: V) -> bool {
         if self.index.contains_key(&k) {
             return false;
+        }
+        // A hash table grows when its removed entries use up its free room while it is over half full, so a map
+        // whose keys keep changing (a paint's geometries) would grow at a moment that depends on where the keys
+        // hash. Once the map has removed entries, it is sized for twice its peak whenever the peak rises: then,
+        // full of removed entries, it rehashes in place, and only a new peak grows it.
+        let n = self.index.len() as u32 + 1;
+        if n > self.peak {
+            self.peak = n;
+        }
+        if self.sized_for < self.peak {
+            self.sized_for = self.peak;
+            let want = 2 * self.peak as usize;
+            if self.index.capacity() < want {
+                self.index.reserve(want - self.index.len());
+            }
         }
         let slot = if let Some(s) = self.free.pop() {
             self.entries[s] = Some((k.clone(), v));
@@ -62,6 +85,9 @@ impl<K: std::hash::Hash + Eq + Clone, V> NetMap<K, V> {
 
     pub fn remove(&mut self, k: &K) -> Option<V> {
         let slot = self.index.remove(k)?;
+        if self.sized_for == NOT_CHURNED {
+            self.sized_for = 0;
+        }
         let (_, v) = self.entries[slot].take().unwrap();
         self.free.push(slot);
         Some(v)

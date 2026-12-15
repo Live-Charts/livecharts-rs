@@ -745,6 +745,11 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("object") => Ok(ModelKind::Object),
             Some("rangeValue") => Ok(ModelKind::RangeValue),
             Some("polarPoint") => Ok(ModelKind::PolarPoint),
+            Some("financialPoint") => Ok(ModelKind::FinancialPoint),
+            Some("boxValue") => Ok(ModelKind::BoxValue),
+            Some("errorValue") => Ok(ModelKind::ErrorValue),
+            Some("errorPoint") => Ok(ModelKind::ErrorPoint),
+            Some("errorDateTimePoint") => Ok(ModelKind::ErrorDateTimePoint),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
         };
@@ -772,7 +777,7 @@ fn model_of(v: &Json) -> R<ModelKind> {
                 return Ok(ModelKind::TimeSpanPoint);
             }
             if has("high") && has("date") {
-                return Err("FinancialPoint (financial series) is not in the Rust port yet".into());
+                return Ok(ModelKind::FinancialPoint);
             }
             if keys.len() == 2 && has("low") && has("high") {
                 return Ok(ModelKind::RangeValue);
@@ -890,6 +895,74 @@ fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
                 return Err(format!("ObservablePolarPoint property '{k}' is not in the Rust port yet"));
             }
             entity(Model::Point(opt_num(field(o, "angle"), "angle")?, opt_num(field(o, "radius"), "radius")?))
+        }
+        ModelKind::FinancialPoint | ModelKind::BoxValue => {
+            let financial = model == ModelKind::FinancialPoint;
+            let (what, names): (&str, [&str; 5]) = if financial {
+                ("FinancialPoint", ["date", "high", "open", "close", "low"])
+            } else {
+                // Data.Normalizers: "firstQuartile" is BoxValue's misspelled FirtQuartile
+                ("BoxValue", ["max", "thirdQuartile", "firstQuartile", "min", "median"])
+            };
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err(format!("{what} items are objects with named fields, not arrays")),
+            };
+            if let Some((k, _)) = o.iter().find(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n))) {
+                return Err(format!("{what} property '{k}' is not in the Rust port yet"));
+            }
+            let mut v = [0.0; 5];
+            for (i, n) in names.iter().enumerate() {
+                v[i] = match field(o, n) {
+                    // the properties are doubles (and a DateTime), unset by default
+                    None => 0.0,
+                    Some(d @ Json::Str(_)) if financial && i == 0 => date_time(d, n)? as f64,
+                    Some(x) => num(x, n)?,
+                };
+            }
+            entity(if financial { Model::Financial(v) } else { Model::Box(v) })
+        }
+        ModelKind::ErrorValue | ModelKind::ErrorPoint | ModelKind::ErrorDateTimePoint => {
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("error points are objects with named fields, not arrays".into()),
+            };
+            let key = match model {
+                ModelKind::ErrorValue => None,
+                ModelKind::ErrorPoint => Some("x"),
+                _ => Some("dateTime"),
+            };
+            // Data.Normalizers: "yError" is yErrorI and yErrorJ (and "xError" for the points)
+            let mut allowed = vec!["y", "yError", "yErrorI", "yErrorJ"];
+            if let Some(k) = key {
+                allowed.extend([k, "xError", "xErrorI", "xErrorJ"]);
+            }
+            if let Some((k, _)) = o.iter().find(|(k, _)| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))) {
+                return Err(format!("error point property '{k}' is not in the Rust port yet"));
+            }
+            // the symmetric error replaces the I and J fields where it is (Normalizers: Expand)
+            let err = |axis: &str, side: &str| -> R<f64> {
+                let sym = format!("{axis}Error");
+                let one = format!("{axis}Error{side}");
+                let v = if o.iter().any(|(k, _)| *k == sym) { field(o, &sym) } else { field(o, &one) };
+                Ok(opt_num(v, &one)?.unwrap_or(0.0))
+            };
+            let y = opt_num(field(o, "y"), "y")?;
+            let (yi, yj) = (err("y", "I")?, err("y", "J")?);
+            match key {
+                None => entity(Model::ErrorValue(y, yi, yj)),
+                Some(k) => {
+                    let x = match field(o, k) {
+                        None | Some(Json::Null) if model == ModelKind::ErrorDateTimePoint => Some(0.0),
+                        Some(d @ Json::Str(_)) if model == ModelKind::ErrorDateTimePoint => {
+                            Some(date_time(d, k)? as f64)
+                        }
+                        v => opt_num(v, k)?,
+                    };
+                    let error = [err("x", "I")?, err("x", "J")?, yi, yj];
+                    entity(Model::ErrorPoint(Box::new(crate::series::ErrorModel { x, y, error })))
+                }
+            }
         }
         ModelKind::Object => match x {
             Json::Obj(o) => entity(Model::Object(o.clone())),
@@ -1048,7 +1121,7 @@ fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 18] = [
+const DEFAULT_KEYS: [&str; 22] = [
     "series",
     "line",
     "stepLine",
@@ -1067,6 +1140,10 @@ const DEFAULT_KEYS: [&str; 18] = [
     "pie",
     "gauge",
     "gaugeBackground",
+    "candlesticks",
+    "ohlc",
+    "box",
+    "heat",
 ];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
@@ -1075,7 +1152,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
             "series type '{type_name}' is not in the Rust port yet (line, stepLine, column, scatter, stackedArea, \
-             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground, polarLine)"
+             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground, polarLine, candlesticks, ohlc, box, heat)"
         )
     })?;
     let gauge = s.pie_props().is_some_and(|p| p.gauge);
@@ -1320,6 +1397,91 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 }
                 "geometry"
             }
+            "upFill" | "upStroke" | "downFill" | "downStroke" => {
+                only(kind == SeriesKind::Financial)?;
+                let style = if k.ends_with("Fill") { crate::drawing::STYLE_FILL } else { crate::drawing::STYLE_STROKE };
+                let p = paint(sc, x, style, k)?;
+                let f = s.financial_mut();
+                match k.as_str() {
+                    "upFill" => {
+                        f.up_fill = p;
+                        "upFill"
+                    }
+                    "upStroke" => {
+                        f.up_stroke = p;
+                        "upStroke"
+                    }
+                    "downFill" => {
+                        f.down_fill = p;
+                        "downFill"
+                    }
+                    _ => {
+                        f.down_stroke = p;
+                        "downStroke"
+                    }
+                }
+            }
+            "heatMap" => {
+                only(kind == SeriesKind::Heat)?;
+                let a = x.as_arr().ok_or("'heatMap' must be an array of colors")?;
+                let mut colors = Vec::with_capacity(a.len());
+                for c in a {
+                    colors.push(parse_color(c.as_str().ok_or("'heatMap' must be an array of colors")?)?);
+                }
+                s.heat_mut().heat_map = colors;
+                "heatMap"
+            }
+            "colorStops" => {
+                only(kind == SeriesKind::Heat)?;
+                s.heat_mut().color_stops = match x {
+                    Json::Null => None,
+                    _ => {
+                        let a = x.as_arr().ok_or("'colorStops' must be an array of numbers")?;
+                        Some(a.iter().map(|v| num(v, k)).collect::<R<Vec<f64>>>()?)
+                    }
+                };
+                "colorStops"
+            }
+            "pointPadding" => {
+                only(kind == SeriesKind::Heat)?;
+                s.heat_mut().point_padding = padding(x)?;
+                "pointPadding"
+            }
+            "minValue" | "maxValue" => {
+                only(kind == SeriesKind::Heat)?;
+                let v = opt_num(Some(x), k)?;
+                if k == "minValue" {
+                    s.heat_mut().min_value = v;
+                    "minValue"
+                } else {
+                    s.heat_mut().max_value = v;
+                    "maxValue"
+                }
+            }
+            "showError" => {
+                only(matches!(kind, SeriesKind::Line | SeriesKind::Column | SeriesKind::Scatter) && !s.range)?;
+                if s.horizontal {
+                    return Err("the error bars of a row series are not in the Rust port yet".into());
+                }
+                let b = boolean(x, k)?;
+                // the setter pauses the error paint when false (Paint.IsPaused is not in the port)
+                if !b && s.error_paint().is_some() {
+                    return Err("'showError': false with an error paint is not in the Rust port yet".into());
+                }
+                s.error_props_mut().show = b;
+                "showError"
+            }
+            "errorPaint" => {
+                only(matches!(kind, SeriesKind::Line | SeriesKind::Column | SeriesKind::Scatter) && !s.range)?;
+                if s.horizontal {
+                    return Err("the error bars of a row series are not in the Rust port yet".into());
+                }
+                let p = paint(sc, x, crate::drawing::STYLE_STROKE, k)?;
+                let e = s.error_props_mut();
+                e.paint = p;
+                e.show = p.is_some();
+                "errorPaint"
+            }
             "rx" => {
                 only(kind == SeriesKind::Column)?;
                 s.rx = num(x, k)?;
@@ -1331,12 +1493,12 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "ry"
             }
             "padding" => {
-                only(kind == SeriesKind::Column)?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::BoxPlot))?;
                 s.padding = num(x, k)?;
                 "padding"
             }
             "maxBarWidth" => {
-                only(kind == SeriesKind::Column)?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::BoxPlot | SeriesKind::Financial))?;
                 s.max_bar_width = num(x, k)?;
                 "maxBarWidth"
             }
@@ -1638,6 +1800,18 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             | "totalAngle"
             | "innerRadius"
             | "fitToBounds" => chart_prop(&mut c, k, x)?,
+            "legend" if x.get("type").and_then(|t| t.as_str()) == Some("heatLegend") => {
+                let mut h = crate::heat::HeatLegend::default();
+                for (lk, lv) in obj(x)? {
+                    match lk.as_str() {
+                        "type" | "$comment" => {}
+                        "badgePadding" => h.badge_padding = padding(lv)?,
+                        "badgeWidth" => h.badge_width = opt_num(Some(lv), lk)?,
+                        _ => return Err(format!("heat legend property '{lk}' is not in the Rust port yet")),
+                    }
+                }
+                c.legend.heat = Some(Box::new(h));
+            }
             "legend" => {
                 if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
                     return Err("'legend' must be a \"legend\"".into());

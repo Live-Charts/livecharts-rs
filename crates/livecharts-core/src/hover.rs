@@ -103,6 +103,16 @@ impl HoverArea {
         self
     }
 
+    pub fn start_x_tooltip(&mut self) -> &mut HoverArea {
+        self.sx = self.x;
+        self
+    }
+
+    pub fn end_x_tooltip(&mut self) -> &mut HoverArea {
+        self.sx = self.x + self.width;
+        self
+    }
+
     pub fn center_y_tooltip(&mut self) -> &mut HoverArea {
         self.sy = self.y + self.height * 0.5;
         self

@@ -24,6 +24,12 @@ pub enum SeriesKind {
     Pie,
     /// PolarLineSeries (see [`crate::polar::PolarProps`]).
     PolarLine,
+    /// CandlesticksSeries and OhlcSeries (see [`crate::financial::FinancialProps`]).
+    Financial,
+    /// BoxSeries.
+    BoxPlot,
+    /// HeatSeries (see [`crate::heat::HeatProps`]).
+    Heat,
 }
 
 /// The data model of a series' values (oracle Data.ModelType): plain numbers, or chart entities.
@@ -43,6 +49,16 @@ pub enum ModelKind {
     RangeValue,
     /// ObservablePolarPoint: Coordinate(angle, radius) (a Model::Point), empty without one of them.
     PolarPoint,
+    /// FinancialPoint: Coordinate(date, high, open, close, low).
+    FinancialPoint,
+    /// BoxValue: Coordinate(index, max, third quartile, first quartile, min, median).
+    BoxValue,
+    /// ErrorValue: Coordinate(index, y) with a y error.
+    ErrorValue,
+    /// ErrorPoint: Coordinate(x, y) with an x and a y error.
+    ErrorPoint,
+    /// ErrorDateTimePoint: Coordinate(date, y) with an x and a y error (a Model::ErrorPoint at the date's ticks).
+    ErrorDateTimePoint,
 }
 
 /// The state of an IChartEntity model.
@@ -57,6 +73,21 @@ pub enum Model {
     Object(Vec<(String, Json)>),
     /// RangeValue (low, high).
     Range(Option<f64>, Option<f64>),
+    /// FinancialPoint [date ticks, high, open, close, low].
+    Financial([f64; 5]),
+    /// BoxValue [max, third quartile, first quartile, min, median].
+    Box([f64; 5]),
+    /// ErrorValue (y, y error i, y error j).
+    ErrorValue(Option<f64>, f64, f64),
+    /// ErrorPoint and ErrorDateTimePoint (boxed: the largest model).
+    ErrorPoint(Box<ErrorModel>),
+}
+
+/// ErrorPoint's and ErrorDateTimePoint's fields: x (the date's ticks), y and the errors (xi, xj, yi, yj).
+pub struct ErrorModel {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub error: [f64; 4],
 }
 
 /// An IChartEntity: identity follows the object, not its index. Entities live in their series' arena
@@ -170,6 +201,40 @@ pub struct Point {
     /// ChartPoint.StackedValue (set when the stack of a stacked point is read; boxed: few points are stacked).
     pub stacked: Option<Box<StackedValue>>,
     pub is_entity: bool,
+    /// What only the financial, box and error points have (boxed: the other points carry one pointer).
+    pub more: Option<Box<PointMore>>,
+}
+
+/// The coordinate values past the tertiary one, the point's error and its error bars: what only the points of
+/// some models and series have.
+#[derive(Default)]
+pub struct PointMore {
+    /// Coordinate.QuaternaryValue, QuinaryValue and SenaryValue (a financial point's close and low; a box's
+    /// first quartile, min and median).
+    pub quaternary: f64,
+    pub quinary: f64,
+    pub senary: f64,
+    /// Coordinate.PointError (xi, xj, yi, yj); None is Error.Empty.
+    pub error: Option<[f64; 4]>,
+    /// The error bars (ErrorVisual, or the line point's YError and XError): (y error, x error) line geometries.
+    pub error_visuals: Option<(GeomId, GeomId)>,
+}
+
+/// A Coordinate: (secondary, primary, tertiary), the values past it and the error.
+#[derive(Clone, Copy)]
+pub(crate) struct Coord {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    /// (quaternary, quinary, senary), the values past the tertiary one.
+    pub more: Option<[f64; 3]>,
+    pub error: Option<[f64; 4]>,
+}
+
+impl Coord {
+    fn xyw(x: f64, y: f64, w: f64) -> Coord {
+        Coord { x, y, w, more: None, error: None }
+    }
 }
 
 impl Point {
@@ -192,6 +257,7 @@ impl Point {
             hover_key: (0.0, 0.0),
             stacked: None,
             is_entity,
+            more: None,
         }
     }
     /// ChartPoint.Empty.
@@ -207,23 +273,58 @@ impl Point {
         m.geom_opt(self.visual_low);
         m.segment_opt(self.segment);
         m.segment_opt(self.segment_low);
+        if let Some((ye, xe)) = self.more.as_ref().and_then(|m| m.error_visuals) {
+            m.geom(ye);
+            m.geom(xe);
+        }
     }
-    fn set_coordinate(&mut self, c: Option<(f64, f64, f64)>) {
-        match c {
+    fn set_coordinate(&mut self, c: Option<Coord>) {
+        let (more, error) = match c {
             // Coordinate: a NaN primary or secondary value is empty
-            Some((x, y, w)) => {
-                self.x = x;
-                self.y = y;
-                self.w = w;
-                self.empty = x.is_nan() || y.is_nan();
+            Some(c) => {
+                self.x = c.x;
+                self.y = c.y;
+                self.w = c.w;
+                self.empty = c.x.is_nan() || c.y.is_nan();
+                (c.more, c.error)
             }
             None => {
                 self.x = 0.0;
                 self.y = 0.0;
                 self.w = 0.0;
                 self.empty = true;
+                (None, None)
             }
+        };
+        if more.is_none() && error.is_none() && self.more.is_none() {
+            return;
         }
+        let m = self.more.get_or_insert_with(Box::default);
+        let [q, qq, s] = more.unwrap_or([0.0; 3]);
+        m.quaternary = q;
+        m.quinary = qq;
+        m.senary = s;
+        m.error = error;
+    }
+    /// Coordinate.QuaternaryValue.
+    pub fn quaternary(&self) -> f64 {
+        self.more.as_ref().map_or(0.0, |m| m.quaternary)
+    }
+    /// Coordinate.QuinaryValue.
+    pub fn quinary(&self) -> f64 {
+        self.more.as_ref().map_or(0.0, |m| m.quinary)
+    }
+    /// Coordinate.SenaryValue.
+    pub fn senary(&self) -> f64 {
+        self.more.as_ref().map_or(0.0, |m| m.senary)
+    }
+    /// Coordinate.PointError (None: Error.Empty).
+    pub fn error(&self) -> Option<[f64; 4]> {
+        self.more.as_ref().and_then(|m| m.error)
+    }
+    /// The point's error bars (y error, x error).
+    pub fn error_visuals(&self) -> Option<(GeomId, GeomId)> {
+        self.more.as_ref().and_then(|m| m.error_visuals)
     }
 }
 
@@ -386,6 +487,8 @@ pub struct SeriesContext {
     stacked_rows_count: usize,
     stackers: Vec<(StackKey, Stacker)>,
     weight_bounds: Vec<(i32, (f64, f64))>,
+    box_positions: Vec<(usize, usize)>,
+    box_count: usize,
 }
 
 impl SeriesContext {
@@ -393,6 +496,11 @@ impl SeriesContext {
     pub fn new(series: &[Series]) -> SeriesContext {
         let mut c = SeriesContext::default();
         for (i, s) in series.iter().enumerate() {
+            if s.is_visible && s.kind == SeriesKind::BoxPlot {
+                c.box_positions.push((i, c.box_count));
+                c.box_count += 1;
+                continue;
+            }
             if !s.is_visible || s.kind != SeriesKind::Column {
                 continue;
             }
@@ -439,6 +547,13 @@ impl SeriesContext {
             let pos = if s.is_visible { single.iter().find(|(i, _)| *i == index).map(|x| x.1).unwrap_or(0) } else { 0 };
             (pos, single_count)
         }
+    }
+
+    /// GetBoxPosition and GetBoxSeriesCount (an invisible series is at 0).
+    pub(crate) fn box_position(&self, index: usize, s: &Series) -> (usize, usize) {
+        let pos =
+            if s.is_visible { self.box_positions.iter().find(|(i, _)| *i == index).map_or(0, |x| x.1) } else { 0 };
+        (pos, self.box_count)
     }
 
     /// GetStackPosition: the series' stacker (keyed by its properties and stack group) and its position in it.
@@ -601,9 +716,19 @@ pub struct Series {
 /// The properties only one kind of series has. The cartesian series share theirs (they are the series' own fields);
 /// a pie or a polar series boxes its own, so the other series do not carry them.
 pub enum KindProps {
-    Cartesian,
+    /// A cartesian series; the error bars' settings when the spec sets them (line, column and scatter series).
+    Cartesian(Option<Box<ErrorProps>>),
     Pie(Box<crate::pie::PieProps>),
     Polar(Box<crate::polar::PolarProps>),
+    Financial(Box<crate::financial::FinancialProps>),
+    Heat(Box<crate::heat::HeatProps>),
+}
+
+/// IErrorSeries: ShowError and ErrorPaint.
+pub struct ErrorProps {
+    pub show: bool,
+    /// ErrorPaint (Paint.Default until set: then the theme sets it when the errors show).
+    pub paint: Option<PaintId>,
 }
 
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
@@ -760,6 +885,9 @@ impl Series {
             // CorePieSeries: SeriesProperties.Stacked
             "pie" | "gauge" | "gaugeBackground" => (SeriesKind::Pie, true, false, false),
             "polarLine" => (SeriesKind::PolarLine, false, false, false),
+            "candlesticks" | "ohlc" => (SeriesKind::Financial, false, false, false),
+            "box" => (SeriesKind::BoxPlot, false, false, false),
+            "heat" => (SeriesKind::Heat, false, false, false),
             _ => return None,
         };
         let mut s = Series {
@@ -816,8 +944,11 @@ impl Series {
                 SeriesKind::Column if horizontal => (1.0, 0.0),
                 SeriesKind::Column => (0.0, 1.0),
                 SeriesKind::Scatter => (1.0, 1.0),
-                SeriesKind::Pie => (0.0, 0.0),
+                SeriesKind::Pie | SeriesKind::Heat => (0.0, 0.0),
                 SeriesKind::PolarLine => (1.0, 1.5),
+                // Series' default
+                SeriesKind::Financial => (0.5, 0.5),
+                SeriesKind::BoxPlot => (0.0, 1.0),
             },
             rx: 0.0,
             ry: 0.0,
@@ -839,9 +970,23 @@ impl Series {
             props: match kind {
                 SeriesKind::Pie => KindProps::Pie(Box::default()),
                 SeriesKind::PolarLine => KindProps::Polar(Box::default()),
-                _ => KindProps::Cartesian,
+                SeriesKind::Financial => KindProps::Financial(Box::new(crate::financial::FinancialProps {
+                    ohlc: type_name == "ohlc",
+                    ..Default::default()
+                })),
+                SeriesKind::Heat => KindProps::Heat(Box::default()),
+                _ => KindProps::Cartesian(None),
             },
         };
+        match kind {
+            SeriesKind::Financial => s.max_bar_width = 25.0,
+            SeriesKind::BoxPlot => {
+                s.max_bar_width = 25.0;
+                s.padding = 5.0;
+            }
+            SeriesKind::Heat => s.data_labels_position = LabelsPosition::Middle,
+            _ => {}
+        }
         if kind == SeriesKind::Pie {
             s.data_labels_position = LabelsPosition::Middle;
             s.pie_init(type_name);
@@ -899,6 +1044,10 @@ impl Series {
     pub fn trace(&self, m: &mut Marker) {
         for p in self.paints() {
             m.paint(p);
+        }
+        // the paints a kind's GetPaintTasks leaves out (a heat series' data labels) are still the series'
+        for p in [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint] {
+            m.paint_opt(p);
         }
         for &p in self.deleting.iter() {
             m.paint(p);
@@ -1029,6 +1178,64 @@ impl Series {
                 }
             }
             SeriesKind::Pie => self.apply_pie_theme(sc, palette),
+            // HasRuleForBoxSeries
+            SeriesKind::BoxPlot => {
+                if self.can_set("maxBarWidth") {
+                    self.max_bar_width = 60.0;
+                }
+                if self.can_set("stroke") {
+                    self.stroke = Some(crate::axis::stroke_paint(sc, Color::rgb(30, 30, 30), 2.0));
+                }
+                if self.can_set("fill") {
+                    self.fill = Some(crate::axis::fill_paint(sc, palette));
+                }
+            }
+            // HasRuleForFinancialSeries
+            SeriesKind::Financial => {
+                let (up, down) = (Color::rgba(139, 195, 74, 255), Color::rgba(239, 83, 80, 255));
+                if self.can_set("upFill") {
+                    self.financial_mut().up_fill = Some(crate::axis::fill_paint(sc, up));
+                }
+                if self.can_set("upStroke") {
+                    self.financial_mut().up_stroke = Some(crate::axis::stroke_paint(sc, up, 3.0));
+                }
+                if self.can_set("downFill") {
+                    self.financial_mut().down_fill = Some(crate::axis::fill_paint(sc, down));
+                }
+                if self.can_set("downStroke") {
+                    self.financial_mut().down_stroke = Some(crate::axis::stroke_paint(sc, down, 3.0));
+                }
+            }
+            // HasRuleForHeatSeries: no rule
+            SeriesKind::Heat => {}
+        }
+        // the line, bar and scatter rules: `if (ShowError) ErrorPaint = ...`
+        if self.show_error() && self.can_set("errorPaint") {
+            let p = Some(crate::axis::stroke_paint(sc, Color::rgb(45, 45, 45), 1.0));
+            if let KindProps::Cartesian(Some(e)) = &mut self.props {
+                e.paint = p;
+            }
+        }
+    }
+
+    /// IErrorSeries.ShowError (false for the series without error bars).
+    pub fn show_error(&self) -> bool {
+        matches!(&self.props, KindProps::Cartesian(Some(e)) if e.show)
+    }
+
+    /// ErrorPaint when the errors show.
+    pub fn error_paint(&self) -> Option<PaintId> {
+        match &self.props {
+            KindProps::Cartesian(Some(e)) if e.show => e.paint,
+            _ => None,
+        }
+    }
+
+    /// The error settings, created when the spec first sets one.
+    pub fn error_props_mut(&mut self) -> &mut ErrorProps {
+        match &mut self.props {
+            KindProps::Cartesian(e) => e.get_or_insert_with(|| Box::new(ErrorProps { show: false, paint: None })),
+            _ => panic!("a cartesian series"),
         }
     }
 
@@ -1075,6 +1282,9 @@ impl Series {
             }
             SeriesKind::Column => (Kind::RoundRect, v_fill.or(self.fill), v_stroke.or(self.stroke)),
             SeriesKind::Scatter | SeriesKind::Pie => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
+            SeriesKind::Financial | SeriesKind::BoxPlot => return self.candle_miniature(sc, v),
+            // CoreHeatSeries.GetMiniatureGeometry: an empty cell
+            SeriesKind::Heat => return sc.geom(Kind::ColoredRect),
         };
         let g = sc.geom(kind);
         sc.set_fill(g, fill);
@@ -1094,8 +1304,8 @@ impl Series {
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => (true, false),
             SeriesKind::Column if self.horizontal => (false, true),
-            SeriesKind::Column => (true, false),
-            SeriesKind::Scatter | SeriesKind::Pie | SeriesKind::PolarLine => (false, false),
+            SeriesKind::Column | SeriesKind::Financial | SeriesKind::BoxPlot => (true, false),
+            SeriesKind::Scatter | SeriesKind::Pie | SeriesKind::PolarLine | SeriesKind::Heat => (false, false),
         }
     }
 
@@ -1176,7 +1386,7 @@ impl Series {
                     });
                     let pm = &mut points[p];
                     pm.entity_index = index as i32;
-                    pm.set_coordinate(Some((index as f64, *v, 0.0)));
+                    pm.set_coordinate(Some(Coord::xyw(index as f64, *v, 0.0)));
                     out.push(p);
                 }
                 Item::Entity(e) => {
@@ -1186,23 +1396,47 @@ impl Series {
                         *next_id += 1;
                         points.add(Point::new(*next_id - 1, true))
                     });
+                    let i = index as f64;
                     let c = match &e.model {
-                        Model::Value(v) => v.map(|v| (index as f64, v, 0.0)),
+                        Model::Value(v) => v.map(|v| Coord::xyw(i, v, 0.0)),
                         Model::Point(x, y) => match (x, y) {
-                            (Some(x), Some(y)) => Some((*x, *y, 0.0)),
+                            (Some(x), Some(y)) => Some(Coord::xyw(*x, *y, 0.0)),
                             _ => None,
                         },
                         Model::Weighted(x, y, w) => match (x, y) {
-                            (Some(x), Some(y)) => Some((*x, *y, w.filter(|w| !w.is_nan()).unwrap_or(0.0))),
+                            (Some(x), Some(y)) => Some(Coord::xyw(*x, *y, w.filter(|w| !w.is_nan()).unwrap_or(0.0))),
                             _ => None,
                         },
                         Model::Object(fields) => {
                             let m = self.mapping.as_ref().expect("an object series has a mapping");
-                            m.map(fields, index as i32, now).unwrap_or(None)
+                            m.map(fields, index as i32, now).unwrap_or(None).map(|(x, y, w)| Coord::xyw(x, y, w))
                         }
                         // RangeValue.OnCoordinateChanged: (high, index, low), empty without high or low (or a NaN low)
                         Model::Range(low, high) => match (low, high) {
-                            (Some(l), Some(h)) if !l.is_nan() => Some((index as f64, *h, *l)),
+                            (Some(l), Some(h)) if !l.is_nan() => Some(Coord::xyw(i, *h, *l)),
+                            _ => None,
+                        },
+                        // FinancialPoint: Coordinate(date.Ticks, high, open, close, low)
+                        Model::Financial([date, high, open, close, low]) => {
+                            Some(Coord { x: *date, y: *high, w: *open, more: Some([*close, *low, 0.0]), error: None })
+                        }
+                        // BoxValue: Coordinate(index, max, third, first, min, median)
+                        Model::Box([max, third, first, min, median]) => {
+                            Some(Coord { x: i, y: *max, w: *third, more: Some([*first, *min, *median]), error: None })
+                        }
+                        // ErrorValue: Coordinate(y, index, 0, 0, 0, 0, Error(0, 0, yi, yj)), empty without y
+                        Model::ErrorValue(y, yi, yj) => y.map(|y| Coord {
+                            x: i,
+                            y,
+                            w: 0.0,
+                            more: Some([0.0; 3]),
+                            error: Some([0.0, 0.0, *yi, *yj]),
+                        }),
+                        // ErrorPoint / ErrorDateTimePoint: empty without x or y
+                        Model::ErrorPoint(m) => match (m.x, m.y) {
+                            (Some(x), Some(y)) => {
+                                Some(Coord { x, y, w: 0.0, more: Some([0.0; 3]), error: Some(m.error) })
+                            }
                             _ => None,
                         },
                     };
@@ -1237,7 +1471,7 @@ impl Series {
 
     fn requested_secondary_offset(&self) -> f64 {
         match self.kind {
-            SeriesKind::Column => 0.5f32 as f64,
+            SeriesKind::Column | SeriesKind::Heat => 0.5f32 as f64,
             _ => 0.0,
         }
     }
@@ -1275,10 +1509,23 @@ impl Series {
             b.primary.append_value(primary);
             b.secondary.append_value(secondary);
             b.tertiary.append_value(tertiary);
+            let error = p.error();
+            if let Some([xi, xj, yi, yj]) = error {
+                b.primary.append_value(primary + yi);
+                b.primary.append_value(primary - yj);
+                b.secondary.append_value(secondary - xi);
+                b.secondary.append_value(secondary + xj);
+            }
             if primary >= y_min && primary <= y_max && secondary >= x_min && secondary <= x_max {
                 b.visible_primary.append_value(primary);
                 b.visible_secondary.append_value(secondary);
                 b.visible_tertiary.append_value(tertiary);
+                if let Some([xi, xj, yi, yj]) = error {
+                    b.visible_primary.append_value(primary + yi);
+                    b.visible_primary.append_value(primary - yj);
+                    b.visible_secondary.append_value(secondary - xi);
+                    b.visible_secondary.append_value(secondary + xj);
+                }
             }
             if let Some((prev_x, prev_y)) = previous {
                 let dx = (prev_x - secondary).abs();
@@ -1317,6 +1564,10 @@ impl Series {
             plane2.min_limit.unwrap_or(f64::MIN),
             plane2.max_limit.unwrap_or(f64::MAX),
         );
+        if self.kind == SeriesKind::Heat {
+            // CoreHeatSeries.GetBounds: the cell steps first
+            self.compute_cell_steps(&mut st.scene, x.unit_width, y.unit_width);
+        }
         let raw = self.data_bounds(&mut st.scene, stack.map(|pos| (&mut *ctx, pos)), limits);
         let RawBounds {
             secondary: sec,
@@ -1330,7 +1581,11 @@ impl Series {
         let dp = self.data_padding;
         let rgs = self.requested_geometry_size(&st.scene);
         let rso = self.requested_secondary_offset();
-        let rpo = 0.0;
+        let rpo = if self.kind == SeriesKind::Heat { 0.5f32 as f64 } else { 0.0 };
+        if self.kind == SeriesKind::Heat {
+            let h = self.heat_mut();
+            h.weight_bounds = (h.min_value.unwrap_or(ter.min), h.max_value.unwrap_or(ter.max));
+        }
         if self.kind == SeriesKind::Scatter {
             ctx.append_weight_bounds(self.scatter_stack_group.unwrap_or(self.series_id), ter.max, ter.min);
         }
@@ -1361,6 +1616,17 @@ impl Series {
                 let tp = y.get_tick(&mut st.scene, st.control_size, Some(&vp)).0 * dp.1 as f64;
                 pr.padding_max = tp;
                 pr.padding_min = tp;
+            }
+            let (mut s, mut vs) = (s, vs);
+            if self.kind == SeriesKind::Heat {
+                // the offsets in cell steps, not in unit widths
+                let (x_step, y_step) = self.heat_steps();
+                let dx = (x_step - x.unit_width) * rso;
+                let dy = (y_step - y.unit_width) * rpo;
+                for (b, d) in [(&mut s, dx), (&mut vs, dx), (&mut pr, dy), (&mut vp, dy)] {
+                    b.max += d;
+                    b.min -= d;
+                }
             }
             return SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty };
         }
@@ -1460,11 +1726,23 @@ impl Series {
         }
     }
 
+    /// The series' paints, in GetPaintTasks' order.
     pub(crate) fn paints(&self) -> Vec<PaintId> {
-        [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint]
-            .into_iter()
-            .flatten()
-            .collect()
+        match &self.props {
+            KindProps::Financial(_) => self.financial_paints().into_iter().flatten().collect(),
+            KindProps::Heat(h) => h.paint.into_iter().collect(),
+            KindProps::Cartesian(e) => {
+                let error = e.as_ref().and_then(|e| e.paint);
+                [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint, error]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            _ => [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
     }
 
     /// The (stacker, position) of this series when it is stacked.
@@ -1682,6 +1960,7 @@ impl Series {
                     // OnPointCreated -> SetDefaultPointTransitions
                     sc.animate_all(g, animation);
                     sm.animate_all(animation);
+                    self.create_error_visuals(sc, pid, secondary_scale.to_pixels(point_x), pivot_px, animation);
                     let s = sc.add_segment(sm);
                     let point = &mut sc.points[pid];
                     point.visual = Some(g);
@@ -1699,6 +1978,7 @@ impl Series {
                 if let Some(p) = self.geometry_stroke {
                     sc.paints[p].add_geometry(g);
                 }
+                self.attach_error_visuals(sc, pid);
                 sc.segments[s].id = entity_index;
                 if self.fill.is_some() {
                     fill_vector.as_mut().unwrap().add_consecutive_segment(sc, s, is_visual_new && !is_first_draw);
@@ -1721,6 +2001,16 @@ impl Series {
                 gm.set_width(gs);
                 gm.set_height(gs);
                 gm.remove_on_completed = false;
+                // MeasureLineErrorBars (in values, not in pixels)
+                let (x2, y2) = (data.x2, data.y2);
+                self.measure_error_bars(sc, pid, |[xi, xj, yi, yj]| {
+                    let (ps, ss) = (&primary_scale, &secondary_scale);
+                    let (px, py) = (ss.to_pixels(x2), ps.to_pixels(y2));
+                    (
+                        (px, px, ps.to_pixels(y2 + yi), ps.to_pixels(y2 - yj)),
+                        (ss.to_pixels(x2 - xi), ss.to_pixels(x2 + xj), py, py),
+                    )
+                });
                 let point = &mut sc.points[pid];
                 let px = secondary_scale.to_pixels(point.x);
                 let py = primary_scale.to_pixels(point.y + cs(point));
@@ -1741,6 +2031,8 @@ impl Series {
         }
         self.scratch = scratch;
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
+        // the data labels' task, then the error paint's
+        self.add_error_task(st, actual_zindex);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
     }
 
@@ -1780,7 +2072,7 @@ impl Series {
     }
 
     /// ChartPointCleanupContext.CollectPoints: the points not measured again are soft deleted.
-    fn collect_points(&mut self, sc: &mut Scene, cleanup: Cleanup, primary: &Scaler, secondary: &Scaler) {
+    pub(crate) fn collect_points(&mut self, sc: &mut Scene, cleanup: Cleanup, primary: &Scaler, secondary: &Scaler) {
         if cleanup.to_delete == 0 {
             return;
         }
@@ -1800,6 +2092,8 @@ impl Series {
             SeriesKind::Scatter => self.soft_delete_scatter_point(sc, p, primary, secondary),
             SeriesKind::Pie => self.soft_delete_pie_point(sc, p),
             SeriesKind::PolarLine => unreachable!("a polar series soft deletes with its polar scaler"),
+            SeriesKind::Financial | SeriesKind::BoxPlot => self.soft_delete_financial_point(sc, p, primary, secondary),
+            SeriesKind::Heat => self.soft_delete_heat_point(sc, p),
         }
     }
 
@@ -1902,6 +2196,7 @@ impl Series {
         gm.set_width(0.0);
         gm.set_opacity(0.0);
         gm.remove_on_completed = true;
+        Self::soft_delete_error_visuals(sc, pid, x, y);
         if let Some(s) = segment {
             for &path in self.stroke_paths.iter().chain(self.fill_paths.iter()) {
                 let cmds = &mut sc.geoms[path].commands;
@@ -2424,6 +2719,7 @@ impl Series {
         // InitializePaints
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         self.initialize_fill_and_stroke(st, actual_zindex);
+        self.add_error_task(st, actual_zindex);
         let labels_paint = if self.show_data_labels { self.data_labels_paint } else { None };
         if let Some(p) = labels_paint {
             st.scene.paints[p].zindex = actual_zindex + 0.4; // SeriesGeometryStrokeZIndexOffset
@@ -2468,7 +2764,10 @@ impl Series {
             // EnsureVisualForPoint
             let existing = point.visual;
             let visual = match existing {
-                Some(v) => v,
+                Some(v) => {
+                    self.attach_error_visuals(sc, pid);
+                    v
+                }
                 None => {
                     let (h, ss, pc) = if is_first_draw {
                         (&helper, &secondary_scale, &primary_scale)
@@ -2504,9 +2803,12 @@ impl Series {
                         rm.set_height(0.0);
                     }
                     rm.set_border_radius(Pt::new(rx, ry));
+                    // the error bars enter at the bar's center, at the pivot
+                    self.create_error_visuals(sc, pid, c + h.uw * 0.5, h.p, animation);
                     sc.points[pid].visual = Some(r);
                     sc.animate_all(r, animation); // OnPointCreated
                     self.ever_fetched.add(point_id, pid);
+                    self.attach_error_visuals(sc, pid);
                     r
                 }
             };
@@ -2576,6 +2878,16 @@ impl Series {
             vm.set_y(ly);
             vm.set_width(lw);
             vm.set_height(lh);
+            // VerticalBarSeries.MeasureErrorBars
+            let xe = c + helper.uw * 0.5;
+            self.measure_error_bars(sc, pid, |[xi, xj, yi, yj]| {
+                let (ps, ss) = (&primary_scale, &secondary_scale);
+                (
+                    (xe, xe, primary + ps.measure_in_pixels(yi), primary - ps.measure_in_pixels(yj)),
+                    (xe - ss.measure_in_pixels(xi), xe + ss.measure_in_pixels(xj), primary, primary),
+                )
+            });
+            let vm = &mut sc.geoms[visual];
             vm.set_border_radius(Pt::new(rx, ry));
             vm.remove_on_completed = false;
             // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
@@ -2659,6 +2971,7 @@ impl Series {
     /// The data label of a point: DataLabelsFormatter, by default the primary value's ToString().
     pub(crate) fn data_label_text(&self, point: &Point, now: i64) -> String {
         match &self.data_labels_formatter {
+            None if matches!(self.kind, SeriesKind::Financial | SeriesKind::BoxPlot) => self.candle_text(point, false),
             None => crate::expr::Val::Num(point.y).text().unwrap_or_default(),
             Some(t) => t.eval(&|h, m| self.point_name(point, h, m), now).unwrap_or_default(),
         }
@@ -2670,7 +2983,8 @@ impl Series {
             "value" => Val::Num(point.y),
             "secondary" => Val::Num(point.x),
             "tertiary" => Val::Num(point.w),
-            "quaternary" | "quinary" => Val::Num(0.0),
+            "quaternary" => Val::Num(point.quaternary()),
+            "quinary" => Val::Num(point.quinary()),
             "index" => Val::Num(point.entity_index as f64),
             // ChartPoint.Empty (a null value's point) has no series
             "series" if point.id == 0 => Val::Null,
@@ -2746,9 +3060,11 @@ impl Series {
                 vm.set_x(s - w * 0.5);
                 vm.set_y(p);
                 vm.set_height(0.0);
+                vm.remove_on_completed = true;
+                Self::soft_delete_error_visuals(sc, pid, s - w * 0.5, p);
             }
         }
-        vm.remove_on_completed = true;
+        sc.geoms[v].remove_on_completed = true;
         let point = &sc.points[pid];
         self.dispose_point(point);
         let Some(label) = point.label else { return };
@@ -2773,6 +3089,7 @@ impl Series {
         // InitializePaints
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         self.initialize_fill_and_stroke(st, actual_zindex);
+        self.add_error_task(st, actual_zindex);
         let sc = &mut st.scene;
         let mut fetched = std::mem::take(&mut self.scratch.fetched);
         self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
@@ -2798,17 +3115,23 @@ impl Series {
             // EnsureVisualForPoint
             let existing = point.visual;
             let visual = match existing {
-                Some(v) => v,
+                Some(v) => {
+                    self.attach_error_visuals(sc, pid);
+                    v
+                }
                 None => {
+                    let (x0, y0) = (x_scale.to_pixels(point_x), y_scale.to_pixels(point_y));
                     let r = sc.geom(Kind::Circle);
                     let rm = &mut sc.geoms[r];
-                    rm.set_x(x_scale.to_pixels(point_x));
-                    rm.set_y(y_scale.to_pixels(point_y));
+                    rm.set_x(x0);
+                    rm.set_y(y0);
                     rm.set_width(0.0);
                     rm.set_height(0.0);
+                    self.create_error_visuals(sc, pid, x0, y0, animation);
                     sc.points[pid].visual = Some(r);
                     sc.animate_all(r, animation); // OnPointCreated
                     self.ever_fetched.add(point_id, pid);
+                    self.attach_error_visuals(sc, pid);
                     r
                 }
             };
@@ -2831,7 +3154,13 @@ impl Series {
             vm.set_y(data_y - hgs);
             vm.set_width(gs);
             vm.set_height(gs);
-            vm.remove_on_completed = false;
+            self.measure_error_bars(sc, pid, |[xi, xj, yi, yj]| {
+                (
+                    (data_x, data_x, data_y + y_scale.measure_in_pixels(yi), data_y - y_scale.measure_in_pixels(yj)),
+                    (data_x - x_scale.measure_in_pixels(xi), data_x + x_scale.measure_in_pixels(xj), data_y, data_y),
+                )
+            });
+            sc.geoms[visual].remove_on_completed = false;
             let point = &mut sc.points[pid];
             let mut ha = crate::hover::Area::rect(point.hover_area);
             ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
@@ -2854,6 +3183,7 @@ impl Series {
         vm.set_height(0.0);
         vm.set_width(0.0);
         vm.remove_on_completed = true;
+        Self::soft_delete_error_visuals(sc, pid, x, y);
         self.dispose_point(&sc.points[pid]);
     }
 
@@ -2943,7 +3273,7 @@ fn style_paint(sc: &mut Scene, color: &str) -> Option<PaintId> {
 
 /// CartesianSeries.GetLabelPosition.
 #[allow(clippy::too_many_arguments)]
-fn label_position(
+pub(crate) fn label_position(
     x: f32,
     y: f32,
     width: f32,
