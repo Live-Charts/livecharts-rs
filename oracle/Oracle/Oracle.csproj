@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The oracle: runs LiveCharts (C#, external/LiveCharts2) on the conformance corpus through the engine host
+  (../Host: the spec loader + LiveCharts' chart controls + the recorded SkiaSharpView) and writes the reference
+  outputs the Rust engine must match (oracle/README.md). Real SkiaSharp (the font files' measurements, the PNGs) is
+  referenced under the extern alias RealSkia: the recording shim owns the SkiaSharp namespace in this process.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>oracle</AssemblyName>
+    <RootNamespace>Oracle</RootNamespace>
+    <NoWarn>$(NoWarn);IL2026;IL2067;IL2070;IL2072;IL2075;IL2080;IL3050;CS8618</NoWarn>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Host/Host.csproj" />
+    <ProjectReference Include="../Shim/Painter/Painter.csproj" />
+    <ProjectReference Include="$(LvcRoot)src/LiveChartsCore/LiveChartsCore.csproj" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" Aliases="RealSkia" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="2.88.9" Aliases="RealSkia" />
+    <!-- the loader's reflection fallback is off (the generated table only), as in the NativeAOT/wasm engines -->
+    <RuntimeHostConfigurationOption Include="LiveChartsSpec.Reflect.IsReflectionSupported" Value="false" Trim="true" />
+  </ItemGroup>
+
+</Project>
