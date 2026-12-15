@@ -1,0 +1,8 @@
+<Project>
+  <!-- Executables get the native library (lvc.dll / liblvc.so / liblvc.dylib) from $(LvcNativeDir) next to them. -->
+  <ItemGroup Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">
+    <None Include="$(LvcNativeDir)lvc.dll" Condition="Exists('$(LvcNativeDir)lvc.dll')" Link="lvc.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(LvcNativeDir)liblvc.so" Condition="Exists('$(LvcNativeDir)liblvc.so')" Link="liblvc.so" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(LvcNativeDir)liblvc.dylib" Condition="Exists('$(LvcNativeDir)liblvc.dylib')" Link="liblvc.dylib" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>
