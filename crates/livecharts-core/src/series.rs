@@ -1376,17 +1376,14 @@ impl Series {
     ) -> Vec<BezierData> {
         // every point of the segment is read (its stack too) before the curve is computed: the C# code reads the
         // stack of a point once per window it is in, and every read gives the same value
-        let pts: Vec<SplinePoint> = segment
-            .iter()
-            .filter_map(|&id| {
-                let p = &mut points[id];
-                if p.empty {
-                    return None;
-                }
+        let mut pts: Vec<SplinePoint> = Vec::with_capacity(segment.len());
+        for &id in segment {
+            let p = &mut points[id];
+            if !p.empty {
                 let cs = cs(p);
-                Some(SplinePoint { id, x: p.x, y: yv(p), cs })
-            })
-            .collect();
+                pts.push(SplinePoint { id, x: p.x, y: yv(p), cs });
+            }
+        }
         let mut out = Vec::new();
         if pts.is_empty() {
             return out;
