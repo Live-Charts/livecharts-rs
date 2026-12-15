@@ -149,6 +149,7 @@ jobs:
 
       - name: Conformance (Rust vs LiveCharts, float for float)
         run: |
+          set -o pipefail  # the runner's exit code, not tee's (a step's default shell is bash -e without pipefail)
           ./target/bench-native/conformance run --references artifacts/references --out artifacts/report/head.json \
             --expected conformance/expected-unsupported.tsv | tee artifacts/report/conformance.txt
 
