@@ -3,15 +3,9 @@
 # suite starts passing (remove it here: the pull request shows the progress). Suites the oracle skips
 # (oracle/skip.tsv) are not listed.
 
-animation/Axes.ColorsAndPosition	settled
 animation/Axes.ColorsAndPosition	hover
-animation/Axes.ColorsAndPosition	anim
-animation/Axes.LabelsRotation	settled
 animation/Axes.LabelsRotation	hover
-animation/Axes.LabelsRotation	anim
-animation/Axes.Paging	settled
 animation/Axes.Paging	hover
-animation/Axes.Paging	anim
 animation/Bars.AutoUpdate	hover
 animation/Bars.DelayedAnimation	hover
 animation/Bars.Race	settled
@@ -23,7 +17,6 @@ animation/General.DrawOnCanvas	anim
 animation/General.Legends	settled
 animation/General.Legends	hover
 animation/General.Legends	anim
-animation/General.Tooltips	settled
 animation/General.Tooltips	hover
 animation/General.Tooltips	anim
 animation/General.Visibility	hover
@@ -68,18 +61,12 @@ dynamic/Pies.AutoUpdate	hover
 dynamic/Pies.AutoUpdate	anim
 perf/Columns.1k	hover
 perf/Lines.10k	hover
-samples/Axes.ColorsAndPosition	settled
 samples/Axes.ColorsAndPosition	hover
-samples/Axes.ColorsAndPosition	anim
 samples/Axes.Crosshairs	settled
 samples/Axes.Crosshairs	hover
 samples/Axes.Crosshairs	anim
-samples/Axes.CustomSeparatorsInterval	settled
 samples/Axes.CustomSeparatorsInterval	hover
-samples/Axes.CustomSeparatorsInterval	anim
-samples/Axes.DateTimeScaled	settled
 samples/Axes.DateTimeScaled	hover
-samples/Axes.DateTimeScaled	anim
 samples/Axes.LabelsFormat	settled
 samples/Axes.LabelsFormat	hover
 samples/Axes.LabelsFormat	anim
@@ -88,10 +75,7 @@ samples/Axes.LabelsFormat2	hover
 samples/Axes.LabelsFormat2	anim
 samples/Axes.LabelsRotation	settled
 samples/Axes.LabelsRotation	hover
-samples/Axes.LabelsRotation	anim
-samples/Axes.Logarithmic	settled
 samples/Axes.Logarithmic	hover
-samples/Axes.Logarithmic	anim
 samples/Axes.MatchScale	settled
 samples/Axes.MatchScale	hover
 samples/Axes.MatchScale	anim
@@ -100,19 +84,12 @@ samples/Axes.Multiple	hover
 samples/Axes.Multiple	anim
 samples/Axes.NamedLabels	settled
 samples/Axes.NamedLabels	hover
-samples/Axes.NamedLabels	anim
-samples/Axes.Paging	settled
 samples/Axes.Paging	hover
-samples/Axes.Paging	anim
 samples/Axes.Shared	settled
 samples/Axes.Shared	hover
 samples/Axes.Shared	anim
-samples/Axes.Style	settled
 samples/Axes.Style	hover
-samples/Axes.Style	anim
-samples/Axes.TimeSpanScaled	settled
 samples/Axes.TimeSpanScaled	hover
-samples/Axes.TimeSpanScaled	anim
 samples/Bars.AutoUpdate	hover
 samples/Bars.Basic	hover
 samples/Bars.Custom	settled
@@ -143,15 +120,11 @@ samples/Design.LinearGradients	anim
 samples/Design.RadialGradients	settled
 samples/Design.RadialGradients	hover
 samples/Design.RadialGradients	anim
-samples/Design.StrokeDashArray	settled
 samples/Design.StrokeDashArray	hover
-samples/Design.StrokeDashArray	anim
 samples/Error.Basic	settled
 samples/Error.Basic	hover
 samples/Error.Basic	anim
-samples/Events.AddPointOnClick	settled
 samples/Events.AddPointOnClick	hover
-samples/Events.AddPointOnClick	anim
 samples/Events.Tutorial	settled
 samples/Events.Tutorial	hover
 samples/Events.Tutorial	anim
@@ -187,12 +160,8 @@ samples/General.RealTime	anim
 samples/General.Scrollable	settled
 samples/General.Scrollable	hover
 samples/General.Scrollable	anim
-samples/General.Sections	settled
 samples/General.Sections	hover
-samples/General.Sections	anim
-samples/General.Sections2	settled
 samples/General.Sections2	hover
-samples/General.Sections2	anim
 samples/General.TemplatedLegends	settled
 samples/General.TemplatedLegends	hover
 samples/General.TemplatedLegends	anim
@@ -201,7 +170,6 @@ samples/General.TemplatedTooltips	hover
 samples/General.TemplatedTooltips	anim
 samples/General.Tooltips	settled
 samples/General.Tooltips	hover
-samples/General.Tooltips	anim
 samples/General.UserDefinedTypes	settled
 samples/General.UserDefinedTypes	hover
 samples/General.Visibility	hover
@@ -227,9 +195,7 @@ samples/Lines.Range	hover
 samples/Lines.Range	anim
 samples/Lines.Straight	hover
 samples/Lines.XY	hover
-samples/Lines.Zoom	settled
 samples/Lines.Zoom	hover
-samples/Lines.Zoom	anim
 samples/Maps.CustomMap	settled
 samples/Maps.CustomMap	hover
 samples/Maps.CustomMap	anim
@@ -310,9 +276,7 @@ samples/StackedArea.StepArea	hover
 samples/StackedBars.Basic	settled
 samples/StackedBars.Basic	hover
 samples/StackedBars.Basic	anim
-samples/StackedBars.Groups	settled
 samples/StackedBars.Groups	hover
-samples/StackedBars.Groups	anim
 samples/StepLines.Area	hover
 samples/StepLines.AutoUpdate	hover
 samples/StepLines.Basic	hover
@@ -320,9 +284,7 @@ samples/StepLines.Custom	settled
 samples/StepLines.Custom	hover
 samples/StepLines.Custom	anim
 samples/StepLines.Properties	hover
-samples/StepLines.Zoom	settled
 samples/StepLines.Zoom	hover
-samples/StepLines.Zoom	anim
 samples/Test.ChangeSeriesInstance	settled
 samples/Test.ChangeSeriesInstance	hover
 samples/Test.ChangeSeriesInstance	anim
@@ -337,6 +299,4 @@ samples/VisualTest.ReattachVisual	settled
 samples/VisualTest.ReattachVisual	hover
 samples/VisualTest.ReattachVisual	anim
 samples/VisualTest.Tabs	hover
-samples/VisualTest.TwoChartsOneSeries	settled
 samples/VisualTest.TwoChartsOneSeries	hover
-samples/VisualTest.TwoChartsOneSeries	anim
