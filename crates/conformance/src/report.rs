@@ -252,6 +252,19 @@ pub fn build(i: &Inputs) -> Report {
         let _ = writeln!(md, "| **all** | **{matched} of {rows}** | **{}** |\n", rows - matched);
     }
 
+    // ------------------------------------------------------------------------------------- the tight-bounds table
+    let b = &i.head["tightBounds"];
+    if let (Some(rows), Some(matched)) = (b["rows"].as_u64(), b["matched"].as_u64()) {
+        let invalid = b["invalid"].as_u64().unwrap_or(0);
+        let _ = writeln!(
+            md,
+            "### Tight-bounds table (conformance/tightbounds.tsv, Rust vs .NET)\n\n\
+             SVG path data parsed and measured (`SKPath.ParseSvgPathData`, `GetTightBounds`): **{matched} of {rows}** \
+             paths match bit for bit ({invalid} of them invalid data), {} differ.\n",
+            rows - matched
+        );
+    }
+
     // ---------------------------------------------------------------------------------------------- performance
     let _ = writeln!(md, "### Performance (ms, mean of the runs; lower is better)\n");
     let Some(rh) = i.rust_head.as_ref() else {
