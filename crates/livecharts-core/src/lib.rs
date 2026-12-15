@@ -30,6 +30,7 @@ pub mod expr;
 pub mod financial;
 pub mod format;
 pub mod functions;
+pub mod geo;
 pub mod heat;
 pub mod host;
 pub mod hover;
