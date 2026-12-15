@@ -1,0 +1,17 @@
+[package]
+name = "livecharts-skia"
+description = "Experiment: a buffer v2 painter (spec/BUFFER.md) on Skia (the skia-safe crate, prebuilt binaries): the native library's painter"
+# not a workspace member (see the root Cargo.toml's exclude), so the package fields are spelled out
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Live-Charts/livecharts-rs"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# skia-safe's default features (pdf, jpeg, the binary cache) are the smallest set rust-skia publishes prebuilt
+# binaries for on Linux, macOS and Windows; other sets compile Skia from source (ninja, python, clang, ~20 min)
+skia-safe = "=0.159.0"

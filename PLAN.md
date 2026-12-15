@@ -464,7 +464,10 @@ Each host is its own pull request. Each one is checked by running the conformanc
   (33,901), the world map 40,000 (38,517). Left: deterministic sin, cos, tan and atan2 shared by the oracle's shim
   and the engine, so the tight-bounds table is the same on every platform.
 - **The native library** implementing `lvc.h` (`spec/CAPI.md`), with a Skia painter. A C header test runs the
-  corpus through it.
+  corpus through it. Done as an experiment: `crates/livecharts-native` (liblvc, every function of `lvc.h`, API 0.2)
+  and `crates/livecharts-skia` (the painter, skia-safe), checked by `.github/workflows/native.yml` on Linux, macOS
+  and Windows: the 446 suites bit-exact through the C API, the API contract and a panic from C, the painted PNGs
+  against the oracle's (spec/CAPI.md, "The native library: liblvc").
 - **The Win2D/WinUI host**: a painter for buffer v2 on Win2D. It reuses the native library.
 
 ### 14. Bindings (paused)
