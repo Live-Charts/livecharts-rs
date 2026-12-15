@@ -47,20 +47,31 @@ The spec lists are a first assignment, by the features each spec uses. A step ma
 it needs a feature of that step. The pull request says why. Every spec of the corpus is in exactly one step.
 The spec names are `<folder>/<Group>.<Name>` under `corpus/`.
 
-### 1. Cartesian series: scatter, step lines, areas, stacked, rows, ranges
+### 1. Cartesian series: scatter, step lines, areas, stacked, layered, visibility
 
-The rest of the cartesian series family: `ScatterSeries` (including bubbles), `StepLineSeries`, line areas,
-`StackedAreaSeries`, `StackedStepAreaSeries`, `StackedColumnSeries`/`StackedRowSeries` with stack groups,
-`RowSeries`, layered and background bars, delayed animations, the range series (`rangeLine`, `rangeColumn`,
-`rangeRow`), null points, user-defined types and the mapping, and series visibility.
-Specs (29): `samples/Scatter.Basic`, `samples/Scatter.Bubbles`, `samples/Scatter.AutoUpdate`, `samples/StepLines.Basic`, `samples/StepLines.Area`, `samples/StepLines.AutoUpdate`, `samples/StepLines.Properties`, `samples/Lines.Area`, `samples/Lines.Padding`, `samples/Lines.XY`, `samples/General.NullPoints`, `samples/General.UserDefinedTypes`, `samples/General.Visibility`, `samples/StackedArea.Basic`, `samples/StackedArea.StepArea`, `samples/StackedBars.Basic`, `samples/StackedBars.Groups`, `samples/Bars.Layered`, `samples/Bars.WithBackground`, `samples/Bars.DelayedAnimation`, `samples/Bars.Gantt`, `samples/Bars.Waterfall`, `samples/Lines.Range`, `samples/General.RealTime`, `animation/Scatter.AutoUpdate`, `animation/StepLines.AutoUpdate`, `animation/StepLines.Properties`, `animation/Bars.DelayedAnimation`, `animation/General.Visibility`.
+The rest of the cartesian series family that the step's specs can check: `ScatterSeries` (including bubbles),
+`StepLineSeries`, line areas, `StackedAreaSeries`, `StackedStepAreaSeries`, `StackedColumnSeries` with stack groups,
+layered and background bars, delayed animations, null points, user-defined types and the mapping, series
+visibility, and the draw margin frame.
+Specs (23): `samples/Scatter.Basic`, `samples/Scatter.Bubbles`, `samples/Scatter.AutoUpdate`, `samples/StepLines.Basic`, `samples/StepLines.Area`, `samples/StepLines.AutoUpdate`, `samples/StepLines.Properties`, `samples/Lines.Area`, `samples/Lines.Padding`, `samples/Lines.XY`, `samples/General.NullPoints`, `samples/General.UserDefinedTypes`, `samples/General.Visibility`, `samples/StackedArea.Basic`, `samples/StackedArea.StepArea`, `samples/Bars.Layered`, `samples/Bars.WithBackground`, `samples/Bars.DelayedAnimation`, `animation/Scatter.AutoUpdate`, `animation/StepLines.AutoUpdate`, `animation/StepLines.Properties`, `animation/Bars.DelayedAnimation`, `animation/General.Visibility`.
+
+samples/General.UserDefinedTypes passes its animation suite in step 1. Its settled suite hovers a point
+(`test.pointer`), so it passes with step 4.
+
+Moved out of step 1 to the step whose features they also need (each also needs the step 1 series):
+samples/StackedBars.Groups to step 2 (rotated axis labels), samples/General.RealTime to step 3 (date-time
+points and axis, and a `now()` expression), and samples/StackedBars.Basic, samples/Bars.Waterfall,
+samples/Bars.Gantt and samples/Lines.Range to step 4 (each hovers a point with a templated tooltip; some also
+need axis names, a date-time axis or a labeler template). The range series (`rangeLine`, `rangeColumn`,
+`rangeRow`) and the row series (`RowSeries`, `StackedRowSeries`) move with the specs that use them, since no step 1
+spec can check them bit-exact.
 
 ### 2. Cartesian axes: options, scales, sections, separators, paints
 
 Axis positions and colors, multiple axes, custom separator intervals, the logarithmic scale, date-time and
 time-span axes, named labels, rotated labels, axis names, sub-separators and ticks, sections (`RectangularSection`),
 dashed strokes and linear gradients in the recorder (resources: shaders, path effects).
-Specs (15): `samples/Axes.ColorsAndPosition`, `samples/Axes.CustomSeparatorsInterval`, `samples/Axes.DateTimeScaled`, `samples/Axes.TimeSpanScaled`, `samples/Axes.Logarithmic`, `samples/Axes.Multiple`, `samples/Axes.Style`, `samples/Axes.LabelsRotation`, `samples/Axes.NamedLabels`, `samples/General.Sections`, `samples/General.Sections2`, `samples/Design.StrokeDashArray`, `samples/Design.LinearGradients`, `animation/Axes.ColorsAndPosition`, `animation/Axes.LabelsRotation`.
+Specs (16): `samples/StackedBars.Groups`, `samples/Axes.ColorsAndPosition`, `samples/Axes.CustomSeparatorsInterval`, `samples/Axes.DateTimeScaled`, `samples/Axes.TimeSpanScaled`, `samples/Axes.Logarithmic`, `samples/Axes.Multiple`, `samples/Axes.Style`, `samples/Axes.LabelsRotation`, `samples/Axes.NamedLabels`, `samples/General.Sections`, `samples/General.Sections2`, `samples/Design.StrokeDashArray`, `samples/Design.LinearGradients`, `animation/Axes.ColorsAndPosition`, `animation/Axes.LabelsRotation`.
 
 ### 3. Templates, expressions and the spec-defined formatting
 
@@ -69,14 +80,16 @@ The three decided tiers (SPEC.md, "Formatting and logic"): templates with the sp
 expressions (`=…`), and the host-function hook (`@name`, error until a host registers it). This step also adds a
 formatting conformance table: values crossed with format codes, with references from .NET, so every engine
 implements the same subset.
-Specs (2): `samples/Axes.LabelsFormat`, `samples/Axes.LabelsFormat2`.
+Specs (3): `samples/Axes.LabelsFormat`, `samples/Axes.LabelsFormat2`, `samples/General.RealTime`.
 
 ### 4. Data labels, legends, tooltips, visual states
 
 Data labels on every series kind so far, the legend and tooltip layouts (drawn templates: stack panels, labels,
 geometries), the hover pipeline (`FindHoveredPointsBy`, tooltip throttling on the controlled clock), visual states
 (hover styling) and crosshairs. The oracle's *hover* frames (pointer at the chart's center) start passing here.
-Specs (14): `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
+The range series (`rangeLine`, `rangeColumn`, `rangeRow`) and the row series (`RowSeries`, `StackedRowSeries`)
+come with their specs here.
+Specs (18): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
 
 ### 5. Pies and gauges
 

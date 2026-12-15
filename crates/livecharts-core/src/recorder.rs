@@ -258,6 +258,11 @@ impl Recorder {
         self.add(&[op::DRAW_CIRCLE, cx, cy, r]);
     }
 
+    pub fn draw_rect(&mut self, p: &PaintState, l: f32, t: f32, r: f32, b: f32) {
+        self.use_paint(p);
+        self.add(&[op::DRAW_RECT, l, t, r, b]);
+    }
+
     pub fn draw_round_rect(&mut self, p: &PaintState, l: f32, t: f32, r: f32, b: f32, rx: f32, ry: f32) {
         self.use_paint(p);
         self.add(&[op::DRAW_ROUND_RECT, l, t, r, b, rx, ry]);
