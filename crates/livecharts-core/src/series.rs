@@ -35,6 +35,8 @@ pub enum ModelKind {
     DateTimePoint,
     /// TimeSpanPoint (a Model::Point at the span's ticks).
     TimeSpanPoint,
+    /// RangeValue: Coordinate(high, index, low).
+    RangeValue,
 }
 
 /// The state of an IChartEntity model.
@@ -47,6 +49,8 @@ pub enum Model {
     Weighted(Option<f64>, Option<f64>, Option<f64>),
     /// SpecModel: its fields, mapped by the series mapping.
     Object(Vec<(String, Json)>),
+    /// RangeValue (low, high).
+    Range(Option<f64>, Option<f64>),
 }
 
 /// An IChartEntity: identity follows the object, not its index.
@@ -130,6 +134,8 @@ pub struct Point {
     pub empty: Cell<bool>,
     pub remove_on_completed: Cell<bool>,
     pub visual: RefCell<Option<Rc<Geom>>>,
+    /// ChartPointContext.Label: the data label.
+    pub label: RefCell<Option<Rc<Geom>>>,
     pub segment: RefCell<Option<Rc<Segment>>>,
     pub is_entity: bool,
 }
@@ -145,6 +151,7 @@ impl Point {
             empty: Cell::new(false),
             remove_on_completed: Cell::new(false),
             visual: RefCell::new(None),
+            label: RefCell::new(None),
             segment: RefCell::new(None),
             is_entity,
         })
@@ -160,6 +167,7 @@ impl Point {
             empty: Cell::new(true),
             remove_on_completed: Cell::new(false),
             visual: RefCell::new(None),
+            label: RefCell::new(None),
             segment: RefCell::new(None),
             is_entity: false,
         })
@@ -288,7 +296,11 @@ pub struct SeriesContext {
     columns_count: usize,
     stacked_column_positions: Vec<(i32, usize)>,
     stacked_columns_count: usize,
-    stackers: Vec<((SeriesKind, i32), Stacker)>,
+    row_positions: Vec<(usize, usize)>,
+    rows_count: usize,
+    stacked_row_positions: Vec<(i32, usize)>,
+    stacked_rows_count: usize,
+    stackers: Vec<((SeriesKind, bool, i32), Stacker)>,
     weight_bounds: Vec<(i32, (f64, f64))>,
 }
 
@@ -298,6 +310,18 @@ impl SeriesContext {
         let mut c = SeriesContext::default();
         for (i, s) in series.iter().enumerate() {
             if !s.is_visible || s.kind != SeriesKind::Column {
+                continue;
+            }
+            if s.horizontal {
+                if !s.stacked {
+                    c.row_positions.push((i, c.rows_count));
+                    c.rows_count += 1;
+                    continue;
+                }
+                if !c.stacked_row_positions.iter().any(|(g, _)| *g == s.stack_group) {
+                    c.stacked_row_positions.push((s.stack_group, c.stacked_rows_count));
+                    c.stacked_rows_count += 1;
+                }
                 continue;
             }
             if !s.stacked {
@@ -315,26 +339,27 @@ impl SeriesContext {
 
     /// The (position, count) of a column series (GetColumnPostion / GetStackedColumnPostion and the counts).
     fn bar_position(&self, index: usize, s: &Series) -> (usize, usize) {
+        let (stacked, stacked_count, single, single_count) = if s.horizontal {
+            (&self.stacked_row_positions, self.stacked_rows_count, &self.row_positions, self.rows_count)
+        } else {
+            (&self.stacked_column_positions, self.stacked_columns_count, &self.column_positions, self.columns_count)
+        };
         if s.stacked {
             let pos = if s.is_visible {
-                self.stacked_column_positions.iter().find(|(g, _)| *g == s.stack_group).map(|x| x.1).unwrap_or(0)
+                stacked.iter().find(|(g, _)| *g == s.stack_group).map(|x| x.1).unwrap_or(0)
             } else {
                 0
             };
-            (pos, self.stacked_columns_count)
+            (pos, stacked_count)
         } else {
-            let pos = if s.is_visible {
-                self.column_positions.iter().find(|(i, _)| *i == index).map(|x| x.1).unwrap_or(0)
-            } else {
-                0
-            };
-            (pos, self.columns_count)
+            let pos = if s.is_visible { single.iter().find(|(i, _)| *i == index).map(|x| x.1).unwrap_or(0) } else { 0 };
+            (pos, single_count)
         }
     }
 
     /// GetStackPosition: the series' stacker (keyed by its properties and stack group) and its position in it.
     pub fn stack_position(&mut self, index: usize, s: &Series) -> usize {
-        let key = (s.kind, s.stack_group());
+        let key = (s.kind, s.horizontal, s.stack_group());
         let i = match self.stackers.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
             None => {
@@ -346,12 +371,12 @@ impl SeriesContext {
     }
 
     fn stacker(&self, s: &Series) -> Option<&Stacker> {
-        let key = (s.kind, s.stack_group());
+        let key = (s.kind, s.horizontal, s.stack_group());
         self.stackers.iter().find(|(k, _)| *k == key).map(|(_, st)| st)
     }
 
     fn stacker_mut(&mut self, s: &Series) -> &mut Stacker {
-        let key = (s.kind, s.stack_group());
+        let key = (s.kind, s.horizontal, s.stack_group());
         &mut self.stackers.iter_mut().find(|(k, _)| *k == key).unwrap().1
     }
 
@@ -393,7 +418,27 @@ pub struct Series {
     /// The spec's series type ("line", "stackedArea"...).
     pub type_name: String,
     pub stacked: bool,
+    /// A bar series whose values go along the X axis (PrimaryAxisHorizontalOrientation: row series).
+    pub horizontal: bool,
+    /// A range series (RangeValue points: high and low).
+    pub range: bool,
+    pub scales_x_at: usize,
+    pub scales_y_at: usize,
+    // data labels
+    pub show_data_labels: bool,
+    pub data_labels_paint: Option<Rc<Paint>>,
+    pub data_labels_size: f64,
+    pub data_labels_rotation: f64,
+    pub data_labels_padding: crate::motion::Padding,
+    pub data_labels_max_width: f64,
+    pub data_labels_position: LabelsPosition,
+    pub data_labels_formatter: Option<Rc<crate::template::Template>>,
+    pub data_labels_translate: Option<(f32, f32)>,
+    /// The spec's "pointStyle": visual property -> template, applied when a point is measured.
+    pub point_style: Vec<(String, Rc<crate::template::Template>)>,
     pub spec_id: Option<String>,
+    /// The spec's "key": the field that identifies an item across a "set" of the values.
+    pub key: Option<String>,
     pub name: Option<String>,
     pub values: Vec<Item>,
     pub model: ModelKind,
@@ -454,6 +499,48 @@ pub const PALETTE: [Color; 9] = [
 ];
 
 /// The visible bounds and the bounds of a series (DimensionalBounds, the parts the cartesian chart reads).
+/// DataLabelsPosition.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LabelsPosition {
+    End,
+    Start,
+    Middle,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl LabelsPosition {
+    pub fn parse(s: &str) -> Option<LabelsPosition> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "end" => LabelsPosition::End,
+            "start" => LabelsPosition::Start,
+            "middle" => LabelsPosition::Middle,
+            "top" => LabelsPosition::Top,
+            "bottom" => LabelsPosition::Bottom,
+            "left" => LabelsPosition::Left,
+            "right" => LabelsPosition::Right,
+            _ => return None,
+        })
+    }
+}
+
+/// The names a point template sees (Templates.Names for a ChartPoint).
+pub const POINT_NAMES: [&str; 11] = [
+    "value",
+    "secondary",
+    "tertiary",
+    "quaternary",
+    "quinary",
+    "index",
+    "series",
+    "model",
+    "stacked",
+    "point",
+    "visual",
+];
+
 pub struct SeriesBounds {
     pub secondary: Bounds,
     pub primary: Bounds,
@@ -496,21 +583,40 @@ impl Cleanup {
 impl Series {
     /// A series of a spec type: line, stepLine, column, scatter, stackedArea, stackedStepArea, stackedColumn.
     pub fn of_type(type_name: &str) -> Option<Series> {
-        let (kind, stacked) = match type_name {
-            "line" => (SeriesKind::Line, false),
-            "stepLine" => (SeriesKind::StepLine, false),
-            "column" => (SeriesKind::Column, false),
-            "scatter" => (SeriesKind::Scatter, false),
-            "stackedArea" => (SeriesKind::Line, true),
-            "stackedStepArea" => (SeriesKind::StepLine, true),
-            "stackedColumn" => (SeriesKind::Column, true),
+        let (kind, stacked, horizontal, range) = match type_name {
+            "line" => (SeriesKind::Line, false, false, false),
+            "stepLine" => (SeriesKind::StepLine, false, false, false),
+            "column" => (SeriesKind::Column, false, false, false),
+            "row" => (SeriesKind::Column, false, true, false),
+            "rangeColumn" => (SeriesKind::Column, false, false, true),
+            "rangeRow" => (SeriesKind::Column, false, true, true),
+            "scatter" => (SeriesKind::Scatter, false, false, false),
+            "stackedArea" => (SeriesKind::Line, true, false, false),
+            "stackedStepArea" => (SeriesKind::StepLine, true, false, false),
+            "stackedColumn" => (SeriesKind::Column, true, false, false),
+            "stackedRow" => (SeriesKind::Column, true, true, false),
             _ => return None,
         };
         let mut s = Series {
             kind,
             type_name: type_name.to_string(),
             stacked,
+            horizontal,
+            range,
+            scales_x_at: 0,
+            scales_y_at: 0,
+            show_data_labels: false,
+            data_labels_paint: None,
+            data_labels_size: 16.0,
+            data_labels_rotation: 0.0,
+            data_labels_padding: crate::motion::Padding { l: 6.0, t: 8.0, r: 6.0, b: 8.0 },
+            data_labels_max_width: crate::legend::MAX_LABELS_WIDTH,
+            data_labels_position: LabelsPosition::End,
+            data_labels_formatter: None,
+            data_labels_translate: None,
+            point_style: Vec::new(),
             spec_id: None,
+            key: None,
             name: None,
             values: Vec::new(),
             model: ModelKind::Number,
@@ -533,6 +639,8 @@ impl Series {
             star: false,
             data_padding: match kind {
                 SeriesKind::Line | SeriesKind::StepLine => (0.5, 1.0),
+                // HorizontalBarSeries: (1, 0)
+                SeriesKind::Column if horizontal => (1.0, 0.0),
                 SeriesKind::Column => (0.0, 1.0),
                 SeriesKind::Scatter => (1.0, 1.0),
             },
@@ -581,6 +689,9 @@ impl Series {
         // HasRuleForAnySeries
         if self.can_set("name") {
             self.name = Some(IGNORE_SERIES_NAME.to_string());
+        }
+        if self.show_data_labels && self.can_set("dataLabelsPaint") {
+            self.data_labels_paint = Some(crate::axis::text_paint(Color::rgb(45, 45, 45)));
         }
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => {
@@ -634,6 +745,18 @@ impl Series {
                 }
                 if self.can_set("ry") {
                     self.ry = r;
+                }
+                if self.stacked && self.can_set("dataLabelsPosition") {
+                    self.data_labels_position = LabelsPosition::Middle;
+                }
+                if self.show_data_labels && self.can_set("dataLabelsPaint") {
+                    // the bar rule: light labels in the middle of a bar; the stacked bar rule: always light
+                    let c = if self.stacked || self.data_labels_position == LabelsPosition::Middle {
+                        Color::rgb(245, 245, 245)
+                    } else {
+                        Color::rgb(45, 45, 45)
+                    };
+                    self.data_labels_paint = Some(crate::axis::text_paint(c));
                 }
             }
             SeriesKind::Scatter => {
@@ -728,6 +851,11 @@ impl Series {
                             let m = self.mapping.as_ref().expect("an object series has a mapping");
                             m.map(fields, index as i32).unwrap_or(None)
                         }
+                        // RangeValue.OnCoordinateChanged: (high, index, low), empty without high or low (or a NaN low)
+                        Model::Range(low, high) => match (low, high) {
+                            (Some(l), Some(h)) if !l.is_nan() => Some((index as f64, *h, *l)),
+                            _ => None,
+                        },
                     };
                     p.set_coordinate(c);
                     out.push(p);
@@ -775,15 +903,20 @@ impl Series {
         y: &mut Axis,
     ) -> SeriesBounds {
         let stack = if self.stacked { Some(ctx.stack_position(index, self)) } else { None };
-        let x_min = x.min_limit.unwrap_or(f64::MIN);
-        let x_max = x.max_limit.unwrap_or(f64::MAX);
-        let y_min = y.min_limit.unwrap_or(f64::MIN);
-        let y_max = y.max_limit.unwrap_or(f64::MAX);
+        // DataFactory.GetCartesianBounds(plane1, plane2): plane1's limits apply to the secondary values (the
+        // category axis of a row series is Y), plane2's to the primary values
+        let horizontal = self.horizontal;
+        let (plane1, plane2): (&Axis, &Axis) = if horizontal { (&*y, &*x) } else { (&*x, &*y) };
+        let x_min = plane1.min_limit.unwrap_or(f64::MIN);
+        let x_max = plane1.max_limit.unwrap_or(f64::MAX);
+        let y_min = plane2.min_limit.unwrap_or(f64::MIN);
+        let y_max = plane2.max_limit.unwrap_or(f64::MAX);
         let mut sec = Bounds::new();
         let mut pri = Bounds::new();
         let mut ter = Bounds::new();
         let mut vsec = Bounds::new();
         let mut vpri = Bounds::new();
+        let mut vter = Bounds::new();
         let mut previous: Option<Rc<Point>> = None;
         for p in self.fetch() {
             if p.empty.get() {
@@ -799,6 +932,7 @@ impl Series {
             if primary >= y_min && primary <= y_max && secondary >= x_min && secondary <= x_max {
                 vpri.append_value(primary);
                 vsec.append_value(secondary);
+                vter.append_value(tertiary);
             }
             if let Some(prev) = &previous {
                 let dx = (prev.x.get() - secondary).abs();
@@ -812,37 +946,55 @@ impl Series {
             }
             previous = Some(p);
         }
-        let (tick_primary, _) = y.get_tick(st.control_size, Some(&vpri));
-        let (tick_secondary, _) = x.get_tick(st.control_size, Some(&vsec));
+        let is_empty = pri.is_empty; // SeriesBounds.IsEmpty: no point appended
         let dp = self.data_padding;
-        let ts = tick_secondary * dp.0 as f64;
-        let tp = tick_primary * dp.1 as f64;
         let rgs = self.requested_geometry_size();
         let rso = self.requested_secondary_offset();
         let rpo = 0.0;
-        let is_empty = pri.is_empty; // SeriesBounds.IsEmpty: no point appended
-        let mut s = Bounds::new();
-        s.max = sec.max + rso * x.unit_width;
-        s.min = sec.min - rso * x.unit_width;
-        s.min_delta = sec.min_delta;
-        s.padding_max = ts;
-        s.padding_min = ts;
-        s.requested_geometry_size = rgs;
-        let mut pr = Bounds::new();
-        pr.max = pri.max + rpo * y.unit_width;
-        pr.min = pri.min - rpo * y.unit_width;
-        pr.min_delta = pri.min_delta;
-        pr.padding_max = tp;
-        pr.padding_min = tp;
-        pr.requested_geometry_size = rgs;
-        let mut vs = Bounds::new();
-        vs.max = vsec.max + rso * x.unit_width;
-        vs.min = vsec.min - rso * x.unit_width;
-        let mut vp = Bounds::new();
-        vp.max = vpri.max + rpo * y.unit_width;
-        vp.min = vpri.min - rpo * y.unit_width;
         if self.kind == SeriesKind::Scatter {
             ctx.append_weight_bounds(self.scatter_stack_group.unwrap_or(self.series_id), ter.max, ter.min);
+        }
+        // the bounds of an axis: the values (the offset `o` in unit widths of that axis) with the padding of its
+        // tick
+        let make = |raw: &Bounds, vis: &Bounds, o: f64, axis: &Axis, padding: f64| {
+            let mut b = Bounds::new();
+            b.max = raw.max + o * axis.unit_width;
+            b.min = raw.min - o * axis.unit_width;
+            b.min_delta = raw.min_delta;
+            b.padding_max = padding;
+            b.padding_min = padding;
+            b.requested_geometry_size = rgs;
+            let mut v = Bounds::new();
+            v.max = vis.max + o * axis.unit_width;
+            v.min = vis.min - o * axis.unit_width;
+            (b, v)
+        };
+        if !horizontal {
+            let (tick_primary, _) = y.get_tick(st.control_size, Some(&vpri));
+            let (tick_secondary, _) = x.get_tick(st.control_size, Some(&vsec));
+            let (s, vs) = make(&sec, &vsec, rso, x, tick_secondary * dp.0 as f64);
+            let (mut pr, mut vp) = make(&pri, &vpri, rpo, y, tick_primary * dp.1 as f64);
+            if self.range {
+                // CoreRangeColumnSeries.GetBounds: the lows join the values, the padding is the tick of both
+                pr.append_bounds(&ter);
+                vp.append_bounds(&vter);
+                let tp = y.get_tick(st.control_size, Some(&vp)).0 * dp.1 as f64;
+                pr.padding_max = tp;
+                pr.padding_min = tp;
+            }
+            return SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty };
+        }
+        // HorizontalBarSeries.GetBounds: the values go to X, the categories to Y
+        let (tick_primary, _) = y.get_tick(st.control_size, Some(&vsec));
+        let (tick_secondary, _) = x.get_tick(st.control_size, Some(&vpri));
+        let (mut s, mut vs) = make(&pri, &vpri, rpo, x, tick_secondary * dp.0 as f64);
+        let (pr, vp) = make(&sec, &vsec, rso, y, tick_primary * dp.1 as f64);
+        if self.range {
+            s.append_bounds(&ter);
+            vs.append_bounds(&vter);
+            let ts = x.get_tick(st.control_size, Some(&vs)).0 * dp.0 as f64;
+            s.padding_max = ts;
+            s.padding_min = ts;
         }
         SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty }
     }
@@ -850,6 +1002,9 @@ impl Series {
     /// Series.OnPointMeasured with the spec's "pointAnimation" handler: the visual takes the point's transition.
     /// OnPointMeasured: the spec's pointAnimation (callers check that there is one).
     fn on_point_measured(&self, point: &Point) {
+        if !self.point_style.is_empty() {
+            self.apply_point_style(point);
+        }
         let Some(pa) = &self.point_animation else { return };
         let Some(g) = point.visual.borrow().clone() else { return };
         let mut anim = Anim::new(pa.duration, pa.easing);
@@ -871,8 +1026,25 @@ impl Series {
         g.set_transition_all(Some(anim));
     }
 
+    /// The spec's "pointStyle" (oracle PointStyles): every rule's template sets a property of the point's visual; a
+    /// color becomes a solid paint (one per color text, shared), "null" removes the paint.
+    fn apply_point_style(&self, point: &Point) {
+        let Some(visual) = point.visual.borrow().clone() else { return };
+        for (name, template) in self.point_style.iter() {
+            let text = match template.eval(&|h, m| self.point_name(point, h, m)) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let paint = if text == "null" { None } else { style_paint(&text) };
+            match name.as_str() {
+                "fill" => visual.set_fill(paint),
+                _ => visual.set_stroke(paint),
+            }
+        }
+    }
+
     fn paints(&self) -> Vec<Rc<Paint>> {
-        [&self.stroke, &self.fill, &self.geometry_fill, &self.geometry_stroke]
+        [&self.stroke, &self.fill, &self.geometry_fill, &self.geometry_stroke, &self.data_labels_paint]
             .iter()
             .filter_map(|p| (*p).clone())
             .collect()
@@ -1065,9 +1237,7 @@ impl Series {
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
                 cleanup.clean(&point);
-                if self.point_animation.is_some() {
-                    self.on_point_measured(&point);
-                }
+                self.on_point_measured(&point);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -1112,7 +1282,7 @@ impl Series {
     fn soft_delete_point(&mut self, p: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => self.soft_delete_line_point(p, primary, secondary),
-            SeriesKind::Column => self.soft_delete_column_point(p, primary, secondary),
+            SeriesKind::Column => self.soft_delete_bar_point(p, primary, secondary),
             SeriesKind::Scatter => self.soft_delete_scatter_point(p, primary, secondary),
         }
     }
@@ -1325,9 +1495,7 @@ impl Series {
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
                 cleanup.clean(point);
-                if self.point_animation.is_some() {
-                    self.on_point_measured(point);
-                }
+                self.on_point_measured(point);
                 previous_primary = py + s;
                 previous_secondary = px;
             }
@@ -1349,7 +1517,9 @@ impl Series {
     // ------------------------------------------------------------------------------------------ columns
 
     #[allow(clippy::too_many_arguments)]
-    pub fn invalidate_column(
+    /// BarSeries.Invalidate with VerticalBarSeries / HorizontalBarSeries (and the range bars' layouts): column,
+    /// row, stacked column, stacked row, range column and range row series.
+    pub fn invalidate_bar(
         &mut self,
         st: &mut ChartState,
         ctx: &SeriesContext,
@@ -1359,17 +1529,43 @@ impl Series {
         is_first_draw: bool,
     ) {
         let animation = st.animation;
-        let secondary_scale = x.next_scaler(st);
-        let primary_scale = y.next_scaler(st);
-        let previous_primary = y.actual_scaler(st);
-        let previous_secondary = x.actual_scaler(st);
-        let min_p = st.draw_margin_location.1;
-        let max_p = st.draw_margin_location.1 + st.draw_margin_size.1;
+        let horizontal = self.horizontal;
+        // BeginMeasure: the primary axis is the value axis (Y for a column, X for a row)
+        let (primary_axis, secondary_axis) = if horizontal { (x, y) } else { (y, x) };
+        let secondary_scale = secondary_axis.next_scaler(st);
+        let primary_scale = primary_axis.next_scaler(st);
+        let previous_primary = primary_axis.actual_scaler(st);
+        let previous_secondary = secondary_axis.actual_scaler(st);
+        let (min_p, max_p) = if horizontal {
+            (st.draw_margin_location.0, st.draw_margin_location.0 + st.draw_margin_size.0)
+        } else {
+            (st.draw_margin_location.1, st.draw_margin_location.1 + st.draw_margin_size.1)
+        };
+        let pivot = 0.0;
         let (pos, count) = ctx.bar_position(index, self);
-        let helper = BarHelper::new(&secondary_scale, x, primary_scale.to_pixels(0.0), min_p, max_p, self, pos, count);
-        let p_helper =
-            BarHelper::new(&previous_secondary, x, previous_primary.to_pixels(0.0), min_p, max_p, self, pos, count);
+        let helper = BarHelper::new(
+            &secondary_scale,
+            secondary_axis,
+            primary_scale.to_pixels(pivot),
+            min_p,
+            max_p,
+            self,
+            pos,
+            count,
+        );
+        let p_helper = BarHelper::new(
+            &previous_secondary,
+            secondary_axis,
+            previous_primary.to_pixels(pivot),
+            min_p,
+            max_p,
+            self,
+            pos,
+            count,
+        );
         let stack = ctx.stack_of(index, self);
+        let inverted = primary_axis.is_inverted;
+        let data_labels_size = self.data_labels_size as f32;
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched);
 
@@ -1383,18 +1579,36 @@ impl Series {
             s.zindex.set(actual_zindex + 0.2);
             st.canvas.add_task(s, ZONE_DRAW_MARGIN);
         }
+        let labels_paint = if self.show_data_labels { self.data_labels_paint.clone() } else { None };
+        if let Some(p) = &labels_paint {
+            p.zindex.set(actual_zindex + 0.4); // SeriesGeometryStrokeZIndexOffset
+            st.canvas.add_task(p, ZONE_DRAW_MARGIN);
+        }
         let rx = self.rx as f32;
         let ry = self.ry as f32;
         for point in self.fetch() {
             if point.empty.get() || !self.is_visible {
                 // CollapseEmptyVisual
                 let secondary = secondary_scale.to_pixels(point.x.get());
+                let c = secondary - helper.uwm + helper.cp;
+                let (lx, ly) = if horizontal { (helper.p, c) } else { (c, helper.p) };
                 if let Some(v) = point.visual.borrow_mut().take() {
-                    v.set_x(secondary - helper.uwm + helper.cp);
-                    v.set_y(helper.p);
-                    v.set_width(helper.uw);
-                    v.set_height(0.0);
+                    v.set_x(lx);
+                    v.set_y(ly);
+                    if horizontal {
+                        v.set_width(0.0);
+                        v.set_height(helper.uw);
+                    } else {
+                        v.set_width(helper.uw);
+                        v.set_height(0.0);
+                    }
                     v.remove_on_completed.set(true);
+                }
+                if let Some(l) = point.label.borrow_mut().take() {
+                    l.set_x(lx);
+                    l.set_y(ly);
+                    l.set_opacity(0.0);
+                    l.remove_on_completed.set(true);
                 }
                 cleanup.clean(&point);
                 continue;
@@ -1404,13 +1618,38 @@ impl Series {
             let visual = match existing {
                 Some(v) => v,
                 None => {
-                    let (h, sc) =
-                        if is_first_draw { (&helper, &secondary_scale) } else { (&p_helper, &previous_secondary) };
+                    let (h, sc, pc) = if is_first_draw {
+                        (&helper, &secondary_scale, &primary_scale)
+                    } else {
+                        (&p_helper, &previous_secondary, &previous_primary)
+                    };
+                    let c = sc.to_pixels(point.x.get()) - h.uwm + h.cp;
                     let r = Geom::new(Kind::RoundRect);
-                    r.set_x(sc.to_pixels(point.x.get()) - h.uwm + h.cp);
-                    r.set_y(h.p);
-                    r.set_width(h.uw);
-                    r.set_height(0.0);
+                    if self.range {
+                        // the range bars enter at the middle of [low, high]
+                        let mid = (pc.to_pixels(point.y.get()) + pc.to_pixels(point.w.get())) * 0.5;
+                        if horizontal {
+                            r.set_x(mid);
+                            r.set_y(c);
+                            r.set_width(0.0);
+                            r.set_height(h.uw);
+                        } else {
+                            r.set_x(c);
+                            r.set_y(mid);
+                            r.set_width(h.uw);
+                            r.set_height(0.0);
+                        }
+                    } else if horizontal {
+                        r.set_x(h.p);
+                        r.set_y(c);
+                        r.set_width(0.0);
+                        r.set_height(h.uw);
+                    } else {
+                        r.set_x(c);
+                        r.set_y(h.p);
+                        r.set_width(h.uw);
+                        r.set_height(0.0);
+                    }
                     r.set_border_radius(Pt::new(rx, ry));
                     *point.visual.borrow_mut() = Some(r.clone());
                     r.animate_all(animation); // OnPointCreated
@@ -1427,43 +1666,188 @@ impl Series {
             // MeasureBarLayout
             let primary = primary_scale.to_pixels(point.y.get());
             let secondary = secondary_scale.to_pixels(point.x.get());
-            let mut b = (primary - helper.p).abs();
-            let mut cy = if point.y.get() > 0.0 { primary } else { primary - b };
-            let xx = secondary - helper.uwm + helper.cp;
-            if let Some((stacker, pos)) = stack {
-                let sy = stacker.get_stack(&point, pos);
-                let (pi, pj) = if point.y.get() >= 0.0 {
-                    (primary_scale.to_pixels(sy.start), primary_scale.to_pixels(sy.end))
+            let c = secondary - helper.uwm + helper.cp;
+            let value = point.y.get();
+            let (lx, ly, lw, lh) = if self.range {
+                let low = primary_scale.to_pixels(point.w.get());
+                let m = if primary < low { primary } else { low }; // Math.Min(high, low)
+                let size = (primary - low).abs();
+                if horizontal {
+                    (m, c, size, helper.uw)
                 } else {
-                    (primary_scale.to_pixels(sy.negative_start), primary_scale.to_pixels(sy.negative_end))
+                    (c, m, helper.uw, size)
+                }
+            } else {
+                let mut b = (primary - helper.p).abs();
+                let mut cp = if horizontal {
+                    if inverted {
+                        if value > pivot {
+                            primary
+                        } else {
+                            primary - b
+                        }
+                    } else if value > pivot {
+                        primary - b
+                    } else {
+                        primary
+                    }
+                } else if inverted {
+                    if value > pivot {
+                        primary - b
+                    } else {
+                        primary
+                    }
+                } else if value > pivot {
+                    primary
+                } else {
+                    primary - b
                 };
-                cy = pj;
-                b = pi - pj;
-            }
-            visual.set_x(xx);
-            visual.set_y(cy);
-            visual.set_width(helper.uw);
-            visual.set_height(b);
+                if let Some((stacker, pos)) = stack {
+                    let sv = stacker.get_stack(&point, pos);
+                    let (pi, pj) = if value >= 0.0 {
+                        (primary_scale.to_pixels(sv.start), primary_scale.to_pixels(sv.end))
+                    } else {
+                        (primary_scale.to_pixels(sv.negative_start), primary_scale.to_pixels(sv.negative_end))
+                    };
+                    cp = pj;
+                    b = pi - pj;
+                }
+                if horizontal {
+                    (cp, c, b, helper.uw)
+                } else {
+                    (c, cp, helper.uw, b)
+                }
+            };
+            visual.set_x(lx);
+            visual.set_y(ly);
+            visual.set_width(lw);
+            visual.set_height(lh);
             visual.set_border_radius(Pt::new(rx, ry));
             visual.remove_on_completed.set(false);
             cleanup.clean(&point);
-            if self.point_animation.is_some() {
-                self.on_point_measured(&point);
+            // MeasureDataLabel
+            if let Some(paint) = &labels_paint {
+                let existing = point.label.borrow().clone();
+                let label = match existing {
+                    Some(l) => l,
+                    None => {
+                        let l = Geom::new(Kind::Label);
+                        l.set_x(visual.x());
+                        l.set_y(visual.y());
+                        l.set_rotate(self.data_labels_rotation as f32);
+                        l.with_label(|ls| ls.max_width = self.data_labels_max_width as f32);
+                        l.animate_xy(animation);
+                        *point.label.borrow_mut() = Some(l.clone());
+                        l
+                    }
+                };
+                paint.add_geometry(&label);
+                let text = self.data_label_text(&point);
+                label.with_label(|ls| ls.text = text);
+                label.set_text_size(data_labels_size);
+                label.set_padding(self.data_labels_padding);
+                label.set_fill(Some(paint.clone()));
+                if is_first_draw {
+                    label.text_size.finish();
+                    label.x.finish();
+                    label.y.finish();
+                    label.rotate.finish();
+                }
+                let m = label.measure();
+                let position =
+                    label_position(lx, ly, lw, lh, m, self.data_labels_position, horizontal, point.y.get() > pivot);
+                if let Some((tx, ty)) = self.data_labels_translate {
+                    label.set_translate(Pt::new(m.0 * tx, m.1 * ty));
+                }
+                label.set_x(position.0);
+                label.set_y(position.1);
             }
+            self.on_point_measured(&point);
         }
         self.collect_points(cleanup, &primary_scale, &secondary_scale);
     }
 
-    fn soft_delete_column_point(&mut self, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
+    /// The data label of a point: DataLabelsFormatter, by default the primary value's ToString().
+    fn data_label_text(&self, point: &Point) -> String {
+        match &self.data_labels_formatter {
+            None => crate::expr::Val::Num(point.y.get()).text().unwrap_or_default(),
+            Some(t) => t.eval(&|h, m| self.point_name(point, h, m)).unwrap_or_default(),
+        }
+    }
+
+    /// Templates.Names for a chart point (the names a series template sees).
+    pub fn point_name(&self, point: &Point, head: &str, member: Option<&str>) -> Result<Val, String> {
+        let v = match head {
+            "value" => Val::Num(point.y.get()),
+            "secondary" => Val::Num(point.x.get()),
+            "tertiary" => Val::Num(point.w.get()),
+            "quaternary" | "quinary" => Val::Num(0.0),
+            "index" => Val::Num(point.entity_index.get() as f64),
+            "series" => self.name.as_deref().map(Val::str).unwrap_or(Val::Null),
+            "model" => return self.model_member(point, member),
+            _ => return Err(format!("the name '{head}' is not in the Rust port yet")),
+        };
+        match member {
+            None => Ok(v),
+            Some(m) => Err(format!("'{head}' has no member '{m}'")),
+        }
+    }
+
+    /// `model` and its members (Templates.Member): the item of the point.
+    fn model_member(&self, point: &Point, member: Option<&str>) -> Result<Val, String> {
+        let i = point.entity_index.get() as usize;
+        let item = self.values.get(i);
+        match item {
+            Some(Item::Entity(e)) => match (&*e.model.borrow(), member) {
+                (Model::Object(fields), Some(m)) => crate::expr::json_member(fields, m),
+                (Model::Value(v), Some(m)) if m.eq_ignore_ascii_case("value") => {
+                    Ok(v.map(Val::Num).unwrap_or(Val::Null))
+                }
+                (Model::Range(l, h), Some(m)) if m.eq_ignore_ascii_case("low") => {
+                    Ok(l.map(Val::Num).unwrap_or(Val::Null))
+                }
+                (Model::Range(l, h), Some(m)) if m.eq_ignore_ascii_case("high") => {
+                    let _ = l;
+                    Ok(h.map(Val::Num).unwrap_or(Val::Null))
+                }
+                _ => Err("this model member is not in the Rust port yet".into()),
+            },
+            Some(Item::Plain(v)) if member.is_none() => Ok(v.map(Val::Num).unwrap_or(Val::Null)),
+            _ => Err("this model is not in the Rust port yet".into()),
+        }
+    }
+
+    fn soft_delete_bar_point(&mut self, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
         let Some(v) = point.visual.borrow().clone() else { return };
-        let p = primary.to_pixels(0.0);
         let s = secondary.to_pixels(point.x.get());
-        let w = v.width();
-        v.set_x(s - w * 0.5);
-        v.set_y(p);
-        v.set_height(0.0);
+        if self.range {
+            let mid = (primary.to_pixels(point.y.get()) + primary.to_pixels(point.w.get())) * 0.5;
+            if self.horizontal {
+                v.set_x(mid);
+                v.set_y(s - v.height() * 0.5);
+                v.set_width(0.0);
+            } else {
+                v.set_x(s - v.width() * 0.5);
+                v.set_y(mid);
+                v.set_height(0.0);
+            }
+        } else {
+            let p = primary.to_pixels(0.0);
+            if self.horizontal {
+                v.set_x(p);
+                v.set_y(s - v.height() * 0.5);
+                v.set_width(0.0);
+            } else {
+                v.set_x(s - v.width() * 0.5);
+                v.set_y(p);
+                v.set_height(0.0);
+            }
+        }
         v.remove_on_completed.set(true);
         self.dispose_point(point);
+        let Some(label) = point.label.borrow().clone() else { return };
+        label.set_text_size(1.0);
+        label.remove_on_completed.set(true);
     }
 
     // ------------------------------------------------------------------------------------------ scatter
@@ -1541,9 +1925,7 @@ impl Series {
             visual.set_height(gs);
             visual.remove_on_completed.set(false);
             cleanup.clean(&point);
-            if self.point_animation.is_some() {
-                self.on_point_measured(&point);
-            }
+            self.on_point_measured(&point);
         }
         self.collect_points(cleanup, &y_scale, &x_scale);
     }
@@ -1639,7 +2021,63 @@ fn compute_segment(
     }
 }
 
-/// BarMeasureHelper (columns).
+thread_local! {
+    /// PointStyles.s_paints: one SolidColorPaint per color text.
+    static STYLE_PAINTS: RefCell<Vec<(String, Rc<Paint>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The shared paint of a pointStyle color (None when the text is not a color).
+fn style_paint(color: &str) -> Option<Rc<Paint>> {
+    STYLE_PAINTS.with(|c| {
+        if let Some((_, p)) = c.borrow().iter().find(|(k, _)| k == color) {
+            return Some(p.clone());
+        }
+        let p = Paint::solid(crate::spec::parse_color(color).ok()?, 1.0);
+        c.borrow_mut().push((color.to_string(), p.clone()));
+        Some(p)
+    })
+}
+
+/// CartesianSeries.GetLabelPosition.
+#[allow(clippy::too_many_arguments)]
+fn label_position(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    size: (f32, f32),
+    position: LabelsPosition,
+    horizontal: bool,
+    greater_than_pivot: bool,
+) -> (f32, f32) {
+    let middle_x = (x + x + width) * 0.5;
+    let middle_y = (y + y + height) * 0.5;
+    let top = (middle_x, y - size.1 * 0.5);
+    let bottom = (middle_x, y + height + size.1 * 0.5);
+    let left = (x - size.0 * 0.5, middle_y);
+    let right = (x + width + size.0 * 0.5, middle_y);
+    match position {
+        LabelsPosition::Middle => (middle_x, middle_y),
+        LabelsPosition::Top => top,
+        LabelsPosition::Bottom => bottom,
+        LabelsPosition::Left => left,
+        LabelsPosition::Right => right,
+        LabelsPosition::End => match (horizontal, greater_than_pivot) {
+            (true, true) => right,
+            (true, false) => left,
+            (false, true) => top,
+            (false, false) => bottom,
+        },
+        LabelsPosition::Start => match (horizontal, greater_than_pivot) {
+            (true, true) => left,
+            (true, false) => right,
+            (false, true) => bottom,
+            (false, false) => top,
+        },
+    }
+}
+
+/// BarMeasureHelper.
 struct BarHelper {
     uw: f32,
     uwm: f32,

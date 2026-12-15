@@ -302,17 +302,21 @@ impl Chart {
             if !s.is_visible {
                 continue;
             }
-            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[0], &mut self.y_axes[0]);
+            // GetXAxis / GetYAxis: an index out of range is the first axis
+            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let b = s.get_bounds(&self.st, &mut ctx, i, &mut self.x_axes[xi], &mut self.y_axes[yi]);
             if b.is_empty {
                 continue;
             }
-            let x = &mut self.x_axes[0];
+            // AppendLimits
+            let x = &mut self.x_axes[xi];
             x.data_bounds.append_bounds(&b.secondary);
             x.visible_data_bounds.append_bounds(&b.visible_secondary);
-            let y = &mut self.y_axes[0];
+            let y = &mut self.y_axes[yi];
             y.data_bounds.append_bounds(&b.primary);
             y.visible_data_bounds.append_bounds(&b.visible_primary);
-            are_all_columns &= s.kind == SeriesKind::Column;
+            are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
         for a in self.x_axes.iter_mut().chain(self.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
@@ -527,12 +531,14 @@ impl Chart {
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
             let first = !self.drawn_series.contains(&id);
-            let (xa, ya) = (&self.x_axes[0], &self.y_axes[0]);
             let s = &mut self.series[i];
+            let xi = if s.scales_x_at > self.x_axes.len() - 1 { 0 } else { s.scales_x_at };
+            let yi = if s.scales_y_at > self.y_axes.len() - 1 { 0 } else { s.scales_y_at };
+            let (xa, ya) = (&self.x_axes[xi], &self.y_axes[yi]);
             match s.kind {
                 SeriesKind::Line => s.invalidate_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
-                SeriesKind::Column => s.invalidate_column(&mut self.st, &ctx, i, xa, ya, first),
+                SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
             }
             s.remove_old_paints(&mut self.st);
@@ -549,7 +555,8 @@ impl Chart {
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
-            s.soft_delete_or_dispose(&mut self.st, self.x_axes.first(), self.y_axes.first());
+            let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
+            s.soft_delete_or_dispose(&mut self.st, xa, ya);
         }
 
         self.st.canvas.invalidate();
