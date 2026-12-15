@@ -36,13 +36,13 @@ Windows, link `lvc.dll.lib` and ship `lvc.dll` beside the executable).
 
 Static: define `LVC_STATIC` before including `lvc.h` and add the system libraries the Rust standard library (and
 Skia) need. `cargo rustc --profile native -p livecharts-native [--features skia] --crate-type staticlib -- --print
-native-static-libs` prints them for a target; at the time of writing:
+native-static-libs` prints them for a target (CI prints them on every platform); at the time of writing:
 
 | platform | without the painter | with the painter |
 |---|---|---|
-| Linux | `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc` | the same + `-lstdc++ -lfontconfig -lfreetype` |
-| macOS | `-lSystem -lc -lm` | the same + `-lc++ -framework ApplicationServices` |
-| Windows | `kernel32.lib advapi32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib` (and the CRT) | the same + `user32.lib gdi32.lib opengl32.lib usp10.lib ole32.lib` |
+| Linux | `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc` | `-lstdc++ -lfontconfig -lfreetype` and the same |
+| macOS | `-lSystem -lc -lm` | `-lc++ -framework ApplicationServices -lclang_rt.osx` and the same |
+| Windows (MSVC) | `kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib` (and the CRT, `msvcrt`) | `skia.lib skia-bindings.lib usp10.lib ole32.lib user32.lib gdi32.lib fontsub.lib advapi32.lib` and the same: on Windows `lvc.lib` does not bundle Skia, link the two Skia libraries from skia-safe's build output (`target/native/build/skia-bindings-*/out/skia/`) |
 
 ## A minimal C program
 
