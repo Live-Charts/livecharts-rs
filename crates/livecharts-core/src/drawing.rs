@@ -1912,11 +1912,12 @@ impl Ctx<'_> {
 
     /// VectorGeometry.Draw with CubicBezierAreaGeometry's open / segment / close.
     fn draw_vector(&mut self, g: GeomId) {
-        let segments: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
-        if segments.is_empty() {
+        if self.sc.geoms[g].commands.is_empty() {
             return;
         }
-        let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 7 + 8);
+        // the list is lent while the segments draw (nothing reads it then), and given back before it changes
+        let segments = std::mem::take(&mut self.sc.geoms[g].commands);
+        let path = self.rec.begin_path();
         let mut is_valid = true;
         let mut to_remove: Vec<SegmentId> = Vec::new();
         let closing = self.sc.geoms[g].closing;
@@ -1927,26 +1928,28 @@ impl Ctx<'_> {
                 match closing {
                     Closing::NotClosed => {
                         let (xi, yi) = (s.xi(), s.yi());
-                        cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
+                        self.rec.path_commands(&[verb::MOVE, xi, yi]);
                     }
                     Closing::CloseToPivot => {
                         let xi = s.xi();
                         let pivot = self.sc.geoms[g].pivot();
-                        cmds.extend_from_slice(&[verb::MOVE, xi, pivot]);
+                        self.rec.path_commands(&[verb::MOVE, xi, pivot]);
                         let s = &mut self.sc.segments[sid];
                         let (xi, yi) = (s.xi(), s.yi());
-                        cmds.extend_from_slice(&[verb::LINE, xi, yi]);
+                        self.rec.path_commands(&[verb::LINE, xi, yi]);
                     }
                 }
             }
             let s = &mut self.sc.segments[sid];
             let (xi, yi, xm, ym, xj, yj) = (s.xi(), s.yi(), s.xm(), s.ym(), s.xj(), s.yj());
-            cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
+            self.rec.path_commands(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
             is_valid = is_valid && s.valid;
             if s.valid && s.remove_on_completed {
                 to_remove.push(sid);
             }
         }
+        let last = *segments.last().unwrap();
+        self.sc.geoms[g].commands = segments;
         if !to_remove.is_empty() {
             let list = &mut self.sc.geoms[g].commands;
             for s in to_remove {
@@ -1956,13 +1959,12 @@ impl Ctx<'_> {
                 is_valid = false;
             }
         }
-        let last = *segments.last().unwrap();
         if closing == Closing::CloseToPivot {
             let xj = self.sc.segments[last].xj();
             let pivot = self.sc.geoms[g].pivot();
-            cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
+            self.rec.path_commands(&[verb::LINE, xj, pivot, verb::CLOSE]);
         }
-        let id = self.rec.path(&cmds);
+        let id = self.rec.end_path(path);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
@@ -1972,12 +1974,14 @@ impl Ctx<'_> {
 
     /// CubicBezierBandGeometry.Draw: the high curve, a line to the low curve's end, the low curve backwards, closed.
     fn draw_band(&mut self, g: GeomId) {
-        let high: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
-        let low: Vec<SegmentId> = self.sc.geoms[g].low_commands.clone();
-        if high.is_empty() || low.is_empty() {
+        let gm = &self.sc.geoms[g];
+        if gm.commands.is_empty() || gm.low_commands.is_empty() {
             return;
         }
-        let mut cmds: Vec<f32> = Vec::with_capacity((high.len() + low.len()) * 7 + 8);
+        // the lists are lent while the segments draw (nothing reads them then), and given back before they change
+        let high = std::mem::take(&mut self.sc.geoms[g].commands);
+        let low = std::mem::take(&mut self.sc.geoms[g].low_commands);
+        let path = self.rec.begin_path();
         let mut is_valid = true;
         let mut to_remove: Vec<SegmentId> = Vec::new();
         let segs = &mut self.sc.segments;
@@ -1986,9 +1990,9 @@ impl Ctx<'_> {
             s.valid = true;
             let (xi, yi, xm, ym, xj, yj) = (s.xi(), s.yi(), s.xm(), s.ym(), s.xj(), s.yj());
             if i == 0 {
-                cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
+                self.rec.path_commands(&[verb::MOVE, xi, yi]);
             }
-            cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
+            self.rec.path_commands(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
             is_valid = is_valid && s.valid;
             if s.valid && s.remove_on_completed {
                 to_remove.push(sid);
@@ -1996,7 +2000,7 @@ impl Ctx<'_> {
         }
         let last_low = &mut segs[*low.last().unwrap()];
         let (lx, ly) = (last_low.xj(), last_low.yj());
-        cmds.extend_from_slice(&[verb::LINE, lx, ly]);
+        self.rec.path_commands(&[verb::LINE, lx, ly]);
         for k in (0..low.len()).rev() {
             segs[low[k]].valid = true;
             let (end_x, end_y) = match k {
@@ -2011,18 +2015,21 @@ impl Ctx<'_> {
             };
             let s = &mut segs[low[k]];
             let (xm, ym, xi, yi) = (s.xm(), s.ym(), s.xi(), s.yi());
-            cmds.extend_from_slice(&[verb::CUBIC, xm, ym, xi, yi, end_x, end_y]);
+            self.rec.path_commands(&[verb::CUBIC, xm, ym, xi, yi, end_x, end_y]);
             is_valid = is_valid && s.valid;
             if s.valid && s.remove_on_completed {
                 to_remove.push(low[k]);
             }
         }
-        cmds.push(verb::CLOSE);
+        self.rec.path_commands(&[verb::CLOSE]);
+        let gm = &mut self.sc.geoms[g];
+        gm.commands = high;
+        gm.low_commands = low;
         if !to_remove.is_empty() {
             self.remove_segments(g, &to_remove);
             is_valid = false;
         }
-        let id = self.rec.path(&cmds);
+        let id = self.rec.end_path(path);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
@@ -2033,11 +2040,12 @@ impl Ctx<'_> {
     /// VectorGeometry.Draw with StepLineAreaGeometry's open / segment / close: the first segment only opens the
     /// path (at its end point), the next ones draw a horizontal then a vertical line to their end.
     fn draw_step_vector(&mut self, g: GeomId) {
-        let segments: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
-        if segments.is_empty() {
+        if self.sc.geoms[g].commands.is_empty() {
             return;
         }
-        let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 6 + 8);
+        // the list is lent while the segments draw (nothing reads it then), and given back before it changes
+        let segments = std::mem::take(&mut self.sc.geoms[g].commands);
+        let path = self.rec.begin_path();
         let mut is_valid = true;
         let mut to_remove: Vec<SegmentId> = Vec::new();
         let closing = self.sc.geoms[g].closing;
@@ -2048,22 +2056,22 @@ impl Ctx<'_> {
                 match closing {
                     Closing::NotClosed => {
                         let (xj, yj) = (s.xj(), s.yj());
-                        cmds.extend_from_slice(&[verb::MOVE, xj, yj]);
+                        self.rec.path_commands(&[verb::MOVE, xj, yj]);
                     }
                     Closing::CloseToPivot => {
                         let xj = s.xj();
                         let pivot = self.sc.geoms[g].pivot();
-                        cmds.extend_from_slice(&[verb::MOVE, xj, pivot]);
+                        self.rec.path_commands(&[verb::MOVE, xj, pivot]);
                         let s = &mut self.sc.segments[sid];
                         let (xj, yj) = (s.xj(), s.yj());
-                        cmds.extend_from_slice(&[verb::LINE, xj, yj]);
+                        self.rec.path_commands(&[verb::LINE, xj, yj]);
                     }
                 }
             } else {
                 let (xj, yi) = (s.xj(), s.yi());
-                cmds.extend_from_slice(&[verb::LINE, xj, yi]);
+                self.rec.path_commands(&[verb::LINE, xj, yi]);
                 let (xj, yj) = (s.xj(), s.yj());
-                cmds.extend_from_slice(&[verb::LINE, xj, yj]);
+                self.rec.path_commands(&[verb::LINE, xj, yj]);
             }
             let s = &self.sc.segments[sid];
             is_valid = is_valid && s.valid;
@@ -2071,6 +2079,8 @@ impl Ctx<'_> {
                 to_remove.push(sid);
             }
         }
+        let last = *segments.last().unwrap();
+        self.sc.geoms[g].commands = segments;
         if !to_remove.is_empty() {
             let list = &mut self.sc.geoms[g].commands;
             for s in to_remove {
@@ -2080,13 +2090,12 @@ impl Ctx<'_> {
                 is_valid = false;
             }
         }
-        let last = *segments.last().unwrap();
         if closing == Closing::CloseToPivot {
             let xj = self.sc.segments[last].xj();
             let pivot = self.sc.geoms[g].pivot();
-            cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
+            self.rec.path_commands(&[verb::LINE, xj, pivot, verb::CLOSE]);
         }
-        let id = self.rec.path(&cmds);
+        let id = self.rec.end_path(path);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
