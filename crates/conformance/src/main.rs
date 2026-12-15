@@ -106,7 +106,7 @@ fn main() {
 
 fn host(refs: &Path) -> Rc<table::TableHost> {
     let t = Rc::new(table::TableHost::load(&refs.join("text.json")).unwrap_or_else(|e| fail(e)));
-    livecharts_core::host::set_host(Box::new(table::Shared(t.clone())));
+    livecharts_core::api::set_host(Box::new(table::Shared(t.clone()))).unwrap_or_else(|e| fail(e.message));
     t
 }
 
@@ -173,7 +173,7 @@ fn run(args: &Args) -> i32 {
     let mut formatting = Value::Null;
     if let Some(path) = args.get("--formats") {
         // the suites are done: now() reads the system clock again (the table host refuses it)
-        livecharts_core::host::set_host(Box::new(livecharts_core::host::FakeHost));
+        livecharts_core::api::set_host(Box::new(livecharts_core::host::FakeHost)).unwrap_or_else(|e| fail(e.message));
         let s = formats::check(Path::new(&path)).unwrap_or_else(|e| fail(e));
         println!("\nformatting table ({path}): {} of {} rows match", s.matched(), s.rows());
         for (kind, (rows, matched)) in &s.kinds {

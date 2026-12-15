@@ -3,7 +3,7 @@
 //! and painter drive it; web/lvc-rust-glue.js stands in for the Emscripten glue and runs the 50 ms update throttle.
 //! PLAN.md step 13 turns this into the wasm package with its JS API.
 
-use livecharts_core::{api, host, with, Error};
+use livecharts_core::{api, with, Error};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -112,11 +112,20 @@ fn ensure_host() {
         use std::cell::Cell;
         thread_local! { static INSTALLED: Cell<bool> = const { Cell::new(false) }; }
         if !INSTALLED.with(|i| i.replace(true)) {
-            host::set_host(Box::new(page::PageHost));
+            let _ = api::set_host(Box::new(page::PageHost));
         }
     }
+    // native builds (tests) keep the core's fake host
+}
+
+/// The page's real time in ms (performance.now), for the update throttler's statistics; 0 in native builds.
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        unsafe { page::lvc_js_now() }
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = host::default_family; // native builds (tests) keep the core's fake host
+    0.0
 }
 
 // ------------------------------------------------------------------------------------------------ memory
@@ -282,11 +291,11 @@ pub extern "C" fn lvc_measure(h: i32) -> i32 {
 /// update is pending, counted as a UI-thread call.
 #[no_mangle]
 pub extern "C" fn lvc_run_update(h: i32) -> i32 {
-    let start = host::now_ms();
+    let start = now_ms();
     if api::pending(h as usize).unwrap_or(false) {
         let _ = api::measure(h as usize);
     }
-    let spent = host::now_ms() - start;
+    let spent = now_ms() - start;
     let _ = with(|e| {
         if let Some(Some(c)) = e.charts.get_mut(h as usize) {
             c.measure_ms += spent;

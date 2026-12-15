@@ -3,10 +3,9 @@
 //! and SkiaSharpView's DrawingTextExtensions (tokens split after whitespace, one blob per token, the
 //! cap-height-centered baseline).
 
-use crate::host;
+use crate::host::{self, Host};
 use crate::motion::Padding;
 use crate::netset::FastMap;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// TypefaceData (the JS backend's resolved typeface).
@@ -25,12 +24,20 @@ pub struct Typeface {
 
 /// The text caches. Typefaces and shaped advances are `Rc`: interned, immutable once built, shared by every paint
 /// and label that uses them (no cycle, no scene ids).
-#[derive(Default)]
-struct Backend {
+/// The text backend of a chart (JsTextBackend): the host that answers the text questions, and the answers so
+/// far. Each chart's scene owns one, so a chart measures text without any global state; the host is the engine's,
+/// shared.
+pub struct Text {
+    /// The engine's host: an immutable trait object shared by the engine and every chart's scene (it only answers
+    /// questions), the one `Rc` here that is not a cached value.
+    host: Rc<dyn Host>,
     default: Option<Rc<Typeface>>,
-    /// The typefaces by resolved family and style (JsTextBackend._byStyle), the default's included.
+    /// The typefaces by resolved family and style (JsTextBackend._byStyle), the default's included. A typeface is
+    /// immutable and shared by the paints and blobs that use it (`Rc`).
     by_style: Vec<Rc<Typeface>>,
     metrics: FastMap<u32, [f32; 5]>,
+    /// The advances of each shaped token, shared by the blobs built from it (immutable, `Rc`). Bounded: the cache
+    /// starts over past 20,000 tokens (a chart whose labels change forever, the clock's, would grow without end).
     shapes: std::collections::HashMap<
         (u32, Vec<u16>),
         Rc<Vec<i32>>,
@@ -38,25 +45,26 @@ struct Backend {
     >,
 }
 
-thread_local! {
-    static BACKEND: RefCell<Backend> = RefCell::new(Backend::default());
+impl Default for Text {
+    /// A backend on the fake host (unit tests).
+    fn default() -> Self {
+        Text::new(Rc::new(host::FakeHost))
+    }
 }
 
-/// Forgets every cached answer (the host changed, or a fresh engine).
-pub fn reset() {
-    BACKEND.with(|b| *b.borrow_mut() = Backend::default());
-}
+impl Text {
+    pub fn new(host: Rc<dyn Host>) -> Text {
+        Text { host, default: None, by_style: Vec::new(), metrics: FastMap::default(), shapes: Default::default() }
+    }
 
-/// SKTypeface.Default (JsTextBackend.Default): the page's default family, weight 400, width 5, upright.
-pub fn default_typeface() -> Rc<Typeface> {
-    BACKEND.with(|b| {
-        let mut b = b.borrow_mut();
-        if let Some(t) = &b.default {
+    /// SKTypeface.Default (JsTextBackend.Default): the page's default family, weight 400, width 5, upright.
+    pub fn default_typeface(&mut self) -> Rc<Typeface> {
+        if let Some(t) = &self.default {
             return t.clone();
         }
-        let family = host::default_family();
+        let family = self.host.default_family();
         let t = Rc::new(Typeface {
-            id: b.by_style.len() as u32,
+            id: self.by_style.len() as u32,
             family16: family.encode_utf16().collect(),
             family,
             weight: 400,
@@ -65,24 +73,24 @@ pub fn default_typeface() -> Rc<Typeface> {
             origin: 0,
             request: None,
         });
-        b.by_style.push(t.clone());
-        b.default = Some(t.clone());
+        self.by_style.push(t.clone());
+        self.default = Some(t.clone());
         t
-    })
-}
+    }
 
-/// SKTypeface.FromFamilyName(family, weight, width, slant) (JsTextBackend.FromFamilyName): a family the host has,
-/// otherwise the default family with the requested style; a style already resolved is the same typeface (a missing
-/// family in the default style is SKTypeface.Default itself). SkiaPaint's FontFamily setter asks for the default
-/// typeface's style, after creating it.
-pub fn from_family_name(family: &str, weight: i32, width: i32, slant: i32) -> Rc<Typeface> {
-    let default = default_typeface();
-    let family16: Vec<u16> = family.encode_utf16().collect();
-    let resolved =
-        if family.is_empty() || !host::has_family(&family16) { default.family.clone() } else { family.to_string() };
-    BACKEND.with(|b| {
-        let mut b = b.borrow_mut();
-        if let Some(t) = b
+    /// SKTypeface.FromFamilyName(family, weight, width, slant) (JsTextBackend.FromFamilyName): a family the host
+    /// has, otherwise the default family with the requested style; a style already resolved is the same typeface (a
+    /// missing family in the default style is SKTypeface.Default itself). SkiaPaint's FontFamily setter asks for
+    /// the default typeface's style, after creating it.
+    pub fn from_family_name(&mut self, family: &str, weight: i32, width: i32, slant: i32) -> Rc<Typeface> {
+        let default = self.default_typeface();
+        let family16: Vec<u16> = family.encode_utf16().collect();
+        let resolved = if family.is_empty() || !self.host.has_family(&family16) {
+            default.family.clone()
+        } else {
+            family.to_string()
+        };
+        if let Some(t) = self
             .by_style
             .iter()
             .find(|t| t.family == resolved && t.weight == weight && t.width == width && t.slant == slant)
@@ -90,7 +98,7 @@ pub fn from_family_name(family: &str, weight: i32, width: i32, slant: i32) -> Rc
             return t.clone();
         }
         let t = Rc::new(Typeface {
-            id: b.by_style.len() as u32,
+            id: self.by_style.len() as u32,
             family16: resolved.encode_utf16().collect(),
             family: resolved,
             weight,
@@ -99,9 +107,36 @@ pub fn from_family_name(family: &str, weight: i32, width: i32, slant: i32) -> Rc
             origin: 1,
             request: Some(family.to_string()),
         });
-        b.by_style.push(t.clone());
+        self.by_style.push(t.clone());
         t
-    })
+    }
+
+    /// JsTextBackend.GetMetrics: At(v) = (float)((double)v * size / 2048).
+    pub fn metrics(&mut self, tf: &Typeface, size: f32) -> Metrics {
+        let m = match self.metrics.get(&tf.id) {
+            Some(m) => *m,
+            None => {
+                let m = self.host.font_metrics(&tf.family16, tf.weight, tf.slant);
+                self.metrics.insert(tf.id, m);
+                m
+            }
+        };
+        let at = |v: f32| (v as f64 * size as f64 / 2048.0) as f32;
+        Metrics { ascent: -at(m[0]), descent: at(m[1]), leading: at(m[2]), cap_height: at(m[3]) }
+    }
+
+    fn advances(&mut self, tf: &Typeface, text: &[u16]) -> Rc<Vec<i32>> {
+        let key = (tf.id, text.to_vec());
+        if let Some(a) = self.shapes.get(&key) {
+            return a.clone();
+        }
+        let a = Rc::new(self.host.shape(&tf.family16, tf.weight, tf.slant, text));
+        if self.shapes.len() > 20_000 {
+            self.shapes.clear();
+        }
+        self.shapes.insert(key, a.clone());
+        a
+    }
 }
 
 /// SKFontMetrics fields SkiaSharpView reads, for a font size.
@@ -111,36 +146,6 @@ pub struct Metrics {
     pub descent: f32,
     pub leading: f32,
     pub cap_height: f32,
-}
-
-/// JsTextBackend.GetMetrics: At(v) = (float)((double)v * size / 2048).
-pub fn metrics(tf: &Typeface, size: f32) -> Metrics {
-    let m = BACKEND.with(|b| {
-        if let Some(m) = b.borrow().metrics.get(&tf.id) {
-            return *m;
-        }
-        let m = host::font_metrics(&tf.family16, tf.weight, tf.slant);
-        b.borrow_mut().metrics.insert(tf.id, m);
-        m
-    });
-    let at = |v: f32| (v as f64 * size as f64 / 2048.0) as f32;
-    Metrics { ascent: -at(m[0]), descent: at(m[1]), leading: at(m[2]), cap_height: at(m[3]) }
-}
-
-fn advances(tf: &Typeface, text: &[u16]) -> Rc<Vec<i32>> {
-    BACKEND.with(|b| {
-        let key = (tf.id, text.to_vec());
-        if let Some(a) = b.borrow().shapes.get(&key) {
-            return a.clone();
-        }
-        let a = Rc::new(host::shape(&tf.family16, tf.weight, tf.slant, text));
-        let mut bm = b.borrow_mut();
-        if bm.shapes.len() > 20_000 {
-            bm.shapes.clear();
-        }
-        bm.shapes.insert(key, a.clone());
-        a
-    })
 }
 
 /// A shaped token (PositionedBlob): its glyphs, positions (x, y pairs) and width, at the blob's font size.
@@ -176,7 +181,7 @@ fn glyph(cp: u32) -> u16 {
 }
 
 /// SKShaper.Shape + the blob builder: positions x = running sum of advance * (size / 512), y = 0.
-fn shape_and_place(token: &[u16], tf: &Rc<Typeface>, size: f32) -> Blob {
+fn shape_and_place(text: &mut Text, token: &[u16], tf: &Rc<Typeface>, size: f32) -> Blob {
     if token == [10u16] {
         return Blob {
             text: vec![],
@@ -191,7 +196,7 @@ fn shape_and_place(token: &[u16], tf: &Rc<Typeface>, size: f32) -> Blob {
             py: 0.0,
         };
     }
-    let adv = advances(tf, token);
+    let adv = text.advances(tf, token);
     let cps: Vec<u32> =
         char::decode_utf16(token.iter().copied()).map(|r| r.map(|c| c as u32).unwrap_or(0xFFFD)).collect();
     let n = adv.len().min(cps.len());
@@ -249,17 +254,24 @@ fn tokenize(text: &str) -> Vec<Vec<u16>> {
 }
 
 /// LabelGeometry.AsBlobArray -> BlobArray.Create (tokens, shape, Measure).
-pub fn blob_array(text: &str, tf: &Rc<Typeface>, size: f32, padding: Padding, max_width: f32) -> BlobArray {
+pub fn blob_array(
+    backend: &mut Text,
+    text: &str,
+    tf: &Rc<Typeface>,
+    size: f32,
+    padding: Padding,
+    max_width: f32,
+) -> BlobArray {
     let horizontal = padding.l + padding.r;
     let max_width = max_width - horizontal;
-    let mut blobs: Vec<Blob> = tokenize(text).iter().map(|t| shape_and_place(t, tf, size)).collect();
+    let mut blobs: Vec<Blob> = tokenize(text).iter().map(|t| shape_and_place(backend, t, tf, size)).collect();
     // BlobArray.Measure
     let mut line_count = 0usize;
     let mut x = 0f32;
     let mut y = 0f32;
     let mut known_width = 0f32;
     let mut known_height = 0f32;
-    let m = metrics(tf, size);
+    let m = backend.metrics(tf, size);
     let line_height = m.descent - m.ascent + m.leading;
     let baseline = if m.cap_height > 0.0 { (line_height + m.cap_height) * 0.5 } else { -m.ascent };
     let mut widths = Vec::new();

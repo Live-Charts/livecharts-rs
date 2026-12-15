@@ -8,6 +8,9 @@ use std::cell::Cell;
 thread_local! {
     static DEBUG_ELAPSED: Cell<i64> = const { Cell::new(-1) };
     static REAL_START: Cell<f64> = const { Cell::new(f64::NAN) };
+    /// The host's clocks, read once at the start of an engine call ([`set_wall`]): (real time in ms, the local
+    /// date and time as DateTime ticks). None until an engine call sets them.
+    static WALL: Cell<Option<(f64, i64)>> = const { Cell::new(None) };
 }
 
 /// CoreMotionCanvas.ElapsedMilliseconds: DebugElapsedMilliseconds when set (>= 0), else the stopwatch.
@@ -19,9 +22,10 @@ pub fn now() -> i64 {
     real_ms()
 }
 
-/// Stopwatch.ElapsedMilliseconds since the engine started (whole milliseconds, truncated).
+/// Stopwatch.ElapsedMilliseconds since the engine started (whole milliseconds, truncated), at the time the engine
+/// call started.
 pub fn real_ms() -> i64 {
-    let t = crate::host::now_ms();
+    let Some((t, _)) = WALL.with(|w| w.get()) else { return 0 };
     let s = REAL_START.with(|c| {
         if c.get().is_nan() {
             c.set(t);
@@ -29,6 +33,18 @@ pub fn real_ms() -> i64 {
         c.get()
     });
     (t - s) as i64
+}
+
+/// The host's clocks at the start of an engine call: real time in ms and the local DateTime ticks. The engine
+/// reads its host once per call (only while the clock is not controlled), instead of once per property read.
+pub fn set_wall(ms: f64, ticks: i64) {
+    WALL.with(|w| w.set(Some((ms, ticks))));
+}
+
+/// DateTime.Now as the engine call saw it (the system clock when no engine call set it: formatting outside an
+/// engine).
+pub fn wall_ticks() -> i64 {
+    WALL.with(|w| w.get()).map(|w| w.1).unwrap_or_else(crate::host::system_ticks)
 }
 
 pub fn set_clock(ms: f64) {

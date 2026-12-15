@@ -135,8 +135,8 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
         // SkiaPaint.FontFamily: SKTypeface = null, or FromFamilyName(family, SKTypeface.Default.FontStyle)
         Some(Json::Null) => p.typeface = None,
         Some(Json::Str(family)) => {
-            let d = crate::text::default_typeface();
-            p.typeface = Some(crate::text::from_family_name(family, d.weight, d.width, d.slant));
+            let d = sc.text.default_typeface();
+            p.typeface = Some(sc.text.from_family_name(family, d.weight, d.width, d.slant));
         }
         Some(_) => return Err(format!("'{what}': 'fontFamily' must be a family name")),
     }
@@ -1255,14 +1255,14 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
     Ok(t)
 }
 
-fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
+fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::host::Host>) -> R<Chart> {
     if let Some(t) = v.get("chart").and_then(|t| t.as_str()) {
         if t != "cartesian" {
             return Err(format!("chart type '{t}' is not in the Rust slice (cartesian)"));
         }
     }
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
-    let mut c = Chart::new(id, animations);
+    let mut c = Chart::new(id, animations, host.clone());
     if let Some(d) = v.get("defaults") {
         c.defaults = obj(d)?.clone();
         if let Some((k, _)) = c.defaults.iter().find(|(k, _)| !DEFAULT_KEYS.contains(&k.as_str())) {
@@ -1406,7 +1406,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             }
         }
         let entry = resolve(entry, &resources);
-        charts.push(chart_from(&entry, i, animations)?);
+        charts.push(chart_from(&entry, i, animations, &e.host)?);
     }
     for mut c in charts {
         let h = e.charts.len();

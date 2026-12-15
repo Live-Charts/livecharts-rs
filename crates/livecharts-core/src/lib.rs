@@ -50,16 +50,42 @@ pub struct Document {
     pub ids: Vec<(String, usize, spec::Target)>, // spec id -> (chart handle, the object in the chart)
 }
 
-#[derive(Default)]
 pub struct Engine {
     pub documents: Vec<Option<Document>>,
     pub charts: Vec<Option<Chart>>,
     pub recorder: Recorder,
     /// Collect every chart's scene after every engine call (a test switch, [`api::set_gc_stress`]).
     pub gc_stress: bool,
+    /// The host: text measurement and the clocks. An immutable trait object the engine shares with each chart's
+    /// text backend (`Rc`: it only answers questions).
+    pub host: std::rc::Rc<dyn host::Host>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Engine {
+            documents: Vec::new(),
+            charts: Vec::new(),
+            recorder: Recorder::default(),
+            gc_stress: false,
+            host: std::rc::Rc::new(host::FakeHost),
+        }
+    }
 }
 
 impl Engine {
+    /// Installs the host. Charts loaded from now on measure their text with it; loaded charts keep theirs.
+    pub fn set_host(&mut self, host: Box<dyn host::Host>) {
+        self.host = std::rc::Rc::from(host);
+    }
+
+    /// The start of an engine call: the host's clocks are read once, when the animation clock is not controlled.
+    fn enter(&self) {
+        if !motion::clock_frozen() {
+            motion::set_wall(self.host.now_ms(), self.host.now_ticks());
+        }
+    }
+
     /// The end of an engine call on a chart: its scene collects what it no longer reaches (always under the
     /// stress switch, otherwise when it allocated enough since the last collection).
     fn collect(&mut self, h: usize) {
@@ -133,6 +159,7 @@ pub mod api {
     /// final state. A spec that uses something this engine has not ported fails here.
     pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
         with(|e| {
+            e.enter();
             let doc = spec::load(e, json, animations).map_err(Error::not_ported)?;
             e.collect_document(doc);
             Ok(doc)
@@ -162,6 +189,7 @@ pub mod api {
     /// The control's size changed (OnDrawnViewSizeChanged: an update is requested).
     pub fn resize(h: usize, width: f32, height: f32) -> Result<(), Error> {
         with(|e| {
+            e.enter();
             let c = chart(e, h)?;
             if c.width != width || c.height != height {
                 c.width = width;
@@ -176,6 +204,7 @@ pub mod api {
     /// Measures the chart now (what the update throttler runs after its delay). Clears the pending update.
     pub fn measure(h: usize) -> Result<(), Error> {
         with(|e| {
+            e.enter();
             let c = chart(e, h)?;
             c.pending = false;
             c.measure();
@@ -197,6 +226,7 @@ pub mod api {
     /// true; returns false (and does not call `f`) when the last frame is still valid.
     pub fn frame<R>(h: usize, f: impl FnOnce(&[f32]) -> R) -> Result<Option<R>, Error> {
         with(|e| {
+            e.enter();
             let Engine { charts, recorder, .. } = e;
             let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
             let r = if c.frame(recorder) { Some(f(&recorder.data)) } else { None };
@@ -208,6 +238,7 @@ pub mod api {
     /// Applies update operations (one JSON object, or an array applied in order).
     pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
         with(|e| {
+            e.enter();
             let r = spec::apply(e, doc as i32, json).map_err(Error::not_ported);
             e.collect_document(doc);
             r
@@ -221,6 +252,7 @@ pub mod api {
             return Err(Error::not_ported("pointer events (down, up, leave, wheel)"));
         }
         with(|e| {
+            e.enter();
             chart(e, h)?.move_pointer(x, y);
             e.collect(h);
             Ok(())
@@ -269,6 +301,11 @@ pub mod api {
         })?
     }
 
+    /// Installs the host (text measurement and the clocks) for the charts loaded from now on.
+    pub fn set_host(host: Box<dyn host::Host>) -> Result<(), Error> {
+        with(|e| e.set_host(host))
+    }
+
     /// LiveCharts' animation clock: `ms >= 0` freezes it there, a negative value (or NaN) = real time.
     pub fn set_clock(ms: f64) {
         motion::set_clock(if ms >= 0.0 && !ms.is_nan() { ms } else { -1.0 });
@@ -279,14 +316,13 @@ pub mod api {
         with(|e| chart(e, h).map(|c| (c.measure_ms, c.measure_count, c.measures)))?
     }
 
-    /// Drops every document and chart, and the text caches (a fresh engine; the conformance runner calls it
-    /// between specs).
+    /// Drops every document and chart, and with them their text caches (a fresh engine that keeps its host; the
+    /// conformance runner calls it between specs).
     pub fn reset() -> Result<(), Error> {
         with(|e| {
-            let gc_stress = e.gc_stress;
-            *e = Engine { gc_stress, ..Engine::default() };
+            let (gc_stress, host) = (e.gc_stress, e.host.clone());
+            *e = Engine { gc_stress, host, ..Engine::default() };
         })?;
-        text::reset();
         motion::set_clock(-1.0);
         Ok(())
     }

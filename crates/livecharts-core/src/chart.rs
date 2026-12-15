@@ -233,10 +233,11 @@ pub struct Chart {
 }
 
 impl Chart {
-    pub fn new(spec_id: String, animations: bool) -> Chart {
+    /// A chart whose text the `host` measures (the engine's host, shared by its charts).
+    pub fn new(spec_id: String, animations: bool, host: std::rc::Rc<dyn crate::host::Host>) -> Chart {
         let mut canvas = MotionCanvas::default();
         canvas.disable_animations = !animations;
-        let mut scene = Scene::default();
+        let mut scene = Scene { text: crate::text::Text::new(host), ..Scene::default() };
         let legend = crate::legend::Legend::new(&mut scene);
         let tooltip = crate::tooltip::Tooltip::new(&mut scene);
         let theme = crate::elements::ThemePaints {
@@ -426,8 +427,8 @@ impl Chart {
                 a.visible_data_bounds.min -= c;
                 a.visible_data_bounds.max += c;
             }
-            let ns = a.get_name_label_size(&self.st.scene);
-            let s = a.get_possible_size(&self.st.scene, dms);
+            let ns = a.get_name_label_size(&mut self.st.scene);
+            let s = a.get_possible_size(&mut self.st.scene, dms);
             a.size = s;
             // InLineNamePlacement is not ported (false)
             if a.position_start {
@@ -469,8 +470,8 @@ impl Chart {
                 a.visible_data_bounds.min -= c;
                 a.visible_data_bounds.max += c;
             }
-            let ns = a.get_name_label_size(&self.st.scene);
-            let s = a.get_possible_size(&self.st.scene, dms);
+            let ns = a.get_name_label_size(&mut self.st.scene);
+            let s = a.get_possible_size(&mut self.st.scene, dms);
             a.size = s;
             let w = s.0;
             if a.position_start {

@@ -281,6 +281,8 @@ pub struct Scene {
     pub style_paints: Vec<(String, PaintId)>,
     /// Collections run, for tests and the report.
     pub collections: u32,
+    /// The chart's text backend (the host's answers, cached).
+    pub text: crate::text::Text,
 }
 
 impl Scene {

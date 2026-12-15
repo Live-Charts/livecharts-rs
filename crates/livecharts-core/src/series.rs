@@ -1209,29 +1209,29 @@ impl Series {
             (b, v)
         };
         if !horizontal {
-            let (tick_primary, _) = y.get_tick(&st.scene, st.control_size, Some(&vpri));
-            let (tick_secondary, _) = x.get_tick(&st.scene, st.control_size, Some(&vsec));
+            let (tick_primary, _) = y.get_tick(&mut st.scene, st.control_size, Some(&vpri));
+            let (tick_secondary, _) = x.get_tick(&mut st.scene, st.control_size, Some(&vsec));
             let (s, vs) = make(&sec, &vsec, rso, x, tick_secondary * dp.0 as f64);
             let (mut pr, mut vp) = make(&pri, &vpri, rpo, y, tick_primary * dp.1 as f64);
             if self.range {
                 // CoreRangeColumnSeries.GetBounds: the lows join the values, the padding is the tick of both
                 pr.append_bounds(&ter);
                 vp.append_bounds(&vter);
-                let tp = y.get_tick(&st.scene, st.control_size, Some(&vp)).0 * dp.1 as f64;
+                let tp = y.get_tick(&mut st.scene, st.control_size, Some(&vp)).0 * dp.1 as f64;
                 pr.padding_max = tp;
                 pr.padding_min = tp;
             }
             return SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty };
         }
         // HorizontalBarSeries.GetBounds: the values go to X, the categories to Y
-        let (tick_primary, _) = y.get_tick(&st.scene, st.control_size, Some(&vsec));
-        let (tick_secondary, _) = x.get_tick(&st.scene, st.control_size, Some(&vpri));
+        let (tick_primary, _) = y.get_tick(&mut st.scene, st.control_size, Some(&vsec));
+        let (tick_secondary, _) = x.get_tick(&mut st.scene, st.control_size, Some(&vpri));
         let (mut s, mut vs) = make(&pri, &vpri, rpo, x, tick_secondary * dp.0 as f64);
         let (pr, vp) = make(&sec, &vsec, rso, y, tick_primary * dp.1 as f64);
         if self.range {
             s.append_bounds(&ter);
             vs.append_bounds(&vter);
-            let ts = x.get_tick(&st.scene, st.control_size, Some(&vs)).0 * dp.0 as f64;
+            let ts = x.get_tick(&mut st.scene, st.control_size, Some(&vs)).0 * dp.0 as f64;
             s.padding_max = ts;
             s.padding_min = ts;
         }
