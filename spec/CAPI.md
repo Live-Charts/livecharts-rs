@@ -254,8 +254,8 @@ on the host's thread after the call, capped at 4096 with drop-oldest):
 
 - `lvc_pointer(chart, kind, x, y, value)` runs the chart's own handler (0 move, 1 down, 2 up, 3 leave), the hover it
   requests, and the spec's pointer events with their behaviors (SPEC.md 5b, 5d), before it returns. The wheel (4) and
-  panning stay "not ported yet" (step 12) and, as before, are ignored. The JS glue now schedules the update throttle
-  after it, since a behavior can change the data.
+  panning were "not ported yet" until step 12 (below). The JS glue now schedules the update throttle after it, since
+  a behavior can change the data.
 - `lvc_events(document)` (new) drains the document's events: the text buffer (`lvc_text`) holds a JSON array of
   them, oldest first, and the call returns its length (-1 and the error for an unknown document).
 - `lvc_apply` returns the last operation's result: `{"ok": true, "result": [x, y]}` for a `pixelsToData` or
@@ -282,6 +282,23 @@ the spike's existing export instead:
   chart before they return, instead of after the glue's 50 ms timer.
 
 The C header test is unchanged: `lvc.h` did not change.
+
+## Zoom and pan in the Rust engine's wasm exports (step 12)
+
+`lvc.h` already had the wheel and the buttons; step 12 adds the pinch, and says what the input does:
+
+- `LVC_POINTER_PINCH` (5, new in `lvc.h`): a pinch step, as the MAUI and WinUI views forward it to LiveCharts: x, y
+  its center, `wheel_delta` its scale (> 1 zooms in, < 1 zooms out, around the middle of the visible range: LiveCharts
+  does not use the center). `lvc_chart_pointer`'s comment now also says what the secondary button (a zooming
+  section), a drag (a pan, then the bounce on UP), the zoom's fit and shared axes do.
+- `lvc_pointer(chart, kind, x, y, value)` takes the same kinds; `value` is the button of a down or an up (2 =
+  secondary), a wheel's deltaY or a pinch's scale.
+- The zoom's fit (`CartesianChartEngine`'s 300 ms debouncer, `FitAllOnZoom`) is the host's timer, as the update
+  throttle is: `lvc_zoom_fit(chart)` (new) runs it, and the charts whose limits it changed get an update pending. The
+  glue restarts a chart's 300 ms timer on every wheel or pinch call and schedules the updates after the fit. The
+  native library will run it on its own thread, like an update.
+
+The C header test now also compiles the header as C89 and uses the pointer kinds (`contracts.yml`).
 
 ## Thread model
 

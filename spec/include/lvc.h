@@ -371,6 +371,7 @@ LVC_API lvc_status lvc_chart_encode_png(lvc_chart* chart, const uint8_t** out_da
 #define LVC_POINTER_UP    2  /* uses button */
 #define LVC_POINTER_LEAVE 3  /* the pointer left the chart (hides tooltips); x, y ignored */
 #define LVC_POINTER_WHEEL 4  /* uses wheel_delta */
+#define LVC_POINTER_PINCH 5  /* uses wheel_delta as the gesture's scale */
 
 #define LVC_BUTTON_PRIMARY   0
 #define LVC_BUTTON_MIDDLE    1  /* handled as primary */
@@ -378,12 +379,20 @@ LVC_API lvc_status lvc_chart_encode_png(lvc_chart* chart, const uint8_t** out_da
 
 /* Pointer input at (x, y), logical pixels relative to the chart (finite; ignored for LEAVE). button: LVC_BUTTON_*
  * for DOWN and UP, ignored otherwise; the secondary button is passed to LiveCharts as such (as the desktop
- * controls do); the events do not carry the button. wheel_delta, WHEEL only: the sign of a browser's deltaY: < 0
- * (wheel away from the user) zooms in one step, > 0 zooms out one step, 0 does nothing; the magnitude is ignored
- * (one call = one step: a trackpad host accumulates its pixel deltas into steps). Zoom and pan follow the spec's
- * zoomMode. MOVE, DOWN and UP also raise events, in this order: pointerMove (then hoveredPointsChanged when the
- * hovered points change); dataPointerDown (when on a point), then pointerDown; pointerUp. MOVE, DOWN and UP before
- * the chart's first layout (lvc_chart_is_measured) are ignored: LVC_OK, no effect, no event. */
+ * controls do): on a cartesian chart whose zoomMode zooms it draws a zooming section, zoomed into on UP (the primary
+ * one with the invertPanningPointerTrigger flag); the events do not carry the button. A press that moves more than
+ * 5 px pans when the zoomMode pans; UP bounces the panned axes back into the data (unless noFit). wheel_delta,
+ * WHEEL: the sign of a browser's deltaY: < 0 (wheel away from the user) zooms in one step, > 0 zooms out one step,
+ * 0 does nothing; the magnitude is ignored (one call = one step: a trackpad host accumulates its pixel deltas into
+ * steps). wheel_delta, PINCH: the scale of a pinch step as touch platforms report it (> 1 fingers apart: zooms in
+ * around the middle of the visible range, as LiveCharts does; < 1 zooms out); x, y are its center. Zoom and pan
+ * follow the spec's zoomMode; 300 ms after the last WHEEL or PINCH on a chart the library fits the zoomed axes back
+ * into the data (unless noFit), on its own thread like an update. Axes shared between charts ("sharedAxes") zoom and
+ * pan together, and a chart's crosshairs and LEAVE reach the charts it shares axes with. A zoom or a pan that
+ * changes a watched axis limit raises propertyChanged. MOVE, DOWN and UP also raise events, in this order:
+ * pointerMove (then hoveredPointsChanged when the hovered points change); dataPointerDown (when on a point), then
+ * pointerDown; pointerUp. MOVE, DOWN and UP before the chart's first layout (lvc_chart_is_measured) are ignored:
+ * LVC_OK, no effect, no event. */
 LVC_API lvc_status lvc_chart_pointer(lvc_chart* chart, int32_t kind, float x, float y, int32_t button, float wheel_delta);
 
 /* ============================================================================================================== */
