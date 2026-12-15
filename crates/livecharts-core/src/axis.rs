@@ -1367,8 +1367,8 @@ pub fn measure_label(
         return (0.0, 0.0);
     }
     let tf = paint.typeface(backend);
-    let b = text::blob_array(backend, text_, &tf, size, padding, f32::MAX);
-    crate::drawing::rotated_size(b.width, b.height, rotation)
+    let (w, h) = text::blob_size(backend, text_, &tf, size, padding, f32::MAX);
+    crate::drawing::rotated_size(w, h, rotation)
 }
 
 pub fn text_paint(sc: &mut Scene, c: crate::motion::Color) -> PaintId {

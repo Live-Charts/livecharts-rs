@@ -41,6 +41,8 @@ pub struct Text {
     /// By typeface, then by token (so a lookup borrows the token, without a key to build).
     shapes: FastMap<u32, std::collections::HashMap<Vec<u16>, Rc<Vec<i32>>, BuildIdHasher>>,
     shape_count: usize,
+    /// The buffer [`blob_size`] builds its tokens in.
+    token: Vec<u16>,
 }
 
 type BuildIdHasher = std::hash::BuildHasherDefault<crate::netset::IdHasher>;
@@ -61,6 +63,7 @@ impl Text {
             metrics: FastMap::default(),
             shapes: Default::default(),
             shape_count: 0,
+            token: Vec::new(),
         }
     }
 
@@ -237,28 +240,83 @@ fn shape_and_place(text: &mut Text, token: &[u16], tf: &Rc<Typeface>, size: f32)
 /// DrawingTextExtensions.Tokenize (LTR text; the slice has no RTL or missing-glyph fallback).
 fn tokenize(text: &str) -> Vec<Vec<u16>> {
     let mut tokens = Vec::new();
-    let mut sb: Vec<u16> = Vec::new();
+    for_each_token(text, &mut Vec::new(), |t| tokens.push(t.to_vec()));
+    tokens
+}
+
+/// BlobArray's tokens (a word with its trailing white space, a new line alone, no carriage returns), in order;
+/// `sb` is the buffer a token is built in.
+fn for_each_token(text: &str, sb: &mut Vec<u16>, mut f: impl FnMut(&[u16])) {
+    sb.clear();
     for c in text.chars() {
         if c == '\r' {
             continue;
         }
         if c == '\n' {
             if !sb.is_empty() {
-                tokens.push(std::mem::take(&mut sb));
+                f(sb);
+                sb.clear();
             }
-            tokens.push(vec![10]);
+            f(&[10]);
             continue;
         }
         let mut buf = [0u16; 2];
         sb.extend_from_slice(c.encode_utf16(&mut buf));
         if c.is_whitespace() && !sb.is_empty() {
-            tokens.push(std::mem::take(&mut sb));
+            f(sb);
+            sb.clear();
         }
     }
     if !sb.is_empty() {
-        tokens.push(sb);
+        f(sb);
     }
-    tokens
+}
+
+/// A shaped token's width: shape_and_place's, without its glyphs and positions.
+fn token_width(text: &mut Text, token: &[u16], tf: &Typeface, size: f32) -> f32 {
+    let adv = text.advances(tf, token);
+    let n = adv.len().min(char::decode_utf16(token.iter().copied()).count());
+    let text_size_x = size / 512.0 * 1.0;
+    let mut x = 0.0f32;
+    for a in adv[..n].iter() {
+        x += *a as f32 * text_size_x;
+    }
+    x - 0.0
+}
+
+/// The size of [`blob_array`]'s BlobArray (its Measure), without the blobs (a label measured, not drawn).
+pub fn blob_size(
+    backend: &mut Text,
+    text: &str,
+    tf: &Typeface,
+    size: f32,
+    padding: Padding,
+    max_width: f32,
+) -> (f32, f32) {
+    let horizontal = padding.l + padding.r;
+    let max_width = max_width - horizontal;
+    let m = backend.metrics(tf, size);
+    let line_height = m.descent - m.ascent + m.leading;
+    let mut x = 0f32;
+    let mut y = 0f32;
+    let mut known_width = 0f32;
+    let mut known_height = 0f32;
+    let mut sb = std::mem::take(&mut backend.token);
+    for_each_token(text, &mut sb, |t| {
+        let (w, is_new_line) = if t == [10u16] { (-1.0, true) } else { (token_width(backend, t, tf, size), false) };
+        if x + w > max_width || is_new_line {
+            x = 0.0;
+            y += line_height;
+            known_height = y;
+        }
+        x += w;
+        if x > known_width {
+            known_width = x;
+        }
+    });
+    backend.token = sb;
+    known_height += line_height;
+    (known_width + padding.l + padding.r, known_height + padding.t + padding.b)
 }
 
 /// LabelGeometry.AsBlobArray -> BlobArray.Create (tokens, shape, Measure).
@@ -307,5 +365,30 @@ pub fn blob_array(
         line_widths: widths,
         width: known_width + padding.l + padding.r,
         height: known_height + padding.t + padding.b,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A label's measured size is its blob array's, bit for bit (words, white space, new lines, carriage returns,
+    /// a surrogate pair, wrapping).
+    #[test]
+    fn blob_size_is_the_blob_arrays() {
+        let mut t = Text::default();
+        let tf = t.default_typeface();
+        let texts = ["", "1,234.5", "a b  c", "one\ntwo\r\nthree", "\n\n", "x \u{1F600} y", "tail "];
+        for text in texts {
+            for (size, padding, max_width) in [
+                (12.0, Padding::all(0.0), f32::MAX),
+                (13.7, Padding { l: 1.5, t: 2.0, r: 3.25, b: 0.5 }, f32::MAX),
+                (11.0, Padding::all(2.0), 20.0),
+            ] {
+                let b = blob_array(&mut t, text, &tf, size, padding, max_width);
+                let (w, h) = blob_size(&mut t, text, &tf, size, padding, max_width);
+                assert_eq!((w.to_bits(), h.to_bits()), (b.width.to_bits(), b.height.to_bits()), "{text:?} {size}");
+            }
+        }
     }
 }
