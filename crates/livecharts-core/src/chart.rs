@@ -187,8 +187,8 @@ pub struct Chart {
     /// LegendTextSize: the theme's when negative.
     pub legend_text_size: f64,
     pub legend_background_paint: Option<Rc<Paint>>,
-    /// The theme's LegendTextPaint (one instance, created when the theme initializes).
-    theme_legend_text_paint: Option<Rc<Paint>>,
+    /// The theme's paints (one instance each, created when the theme initializes).
+    pub theme: crate::elements::ThemePaints,
     title_height: f32,
     legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
@@ -231,7 +231,10 @@ impl Chart {
             legend_text_paint: None,
             legend_text_size: -1.0,
             legend_background_paint: None,
-            theme_legend_text_paint: None,
+            theme: crate::elements::ThemePaints {
+                tooltip_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
+                legend_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
+            },
             title_height: 0.0,
             legend_size: (0.0, 0.0),
             defaults: Vec::new(),
@@ -570,9 +573,7 @@ impl Chart {
         }
         let text_paint = match &self.legend_text_paint {
             Some(p) => p.clone(),
-            None => {
-                self.theme_legend_text_paint.get_or_insert_with(|| Paint::solid(Color::rgb(30, 30, 30), 1.0)).clone()
-            }
+            None => self.theme.legend_text_paint.clone(),
         };
         let input = crate::legend::LegendInput {
             position: self.legend_position,
@@ -580,6 +581,7 @@ impl Chart {
             series: &self.series,
             text_paint,
             text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
+            theme: &self.theme,
         };
         self.legend_size = self.legend.measure(&input);
         match self.legend_position {

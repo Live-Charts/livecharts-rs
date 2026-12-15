@@ -40,6 +40,12 @@ impl Json {
             _ => None,
         }
     }
+    pub fn as_obj(&self) -> Option<&Vec<(String, Json)>> {
+        match self {
+            Json::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
     pub fn as_arr(&self) -> Option<&Vec<Json>> {
         match self {
             Json::Arr(a) => Some(a),

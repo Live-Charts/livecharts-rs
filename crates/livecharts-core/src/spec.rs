@@ -59,6 +59,11 @@ pub fn parse_color(s: &str) -> R<Color> {
 
 /// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
 /// "pathEffect", "fontFamily"} (the path effect a {"type": "dash", "array", "phase"}).
+/// A paint of a drawn element template (Spec.Convert).
+pub fn paint_value(v: &Json, style: u8) -> R<Option<Rc<crate::drawing::Paint>>> {
+    paint(v, style, "paint")
+}
+
 fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
     let mut gradient = None;
     let (color, thickness) = match v {
@@ -1165,6 +1170,23 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
             "legendPosition" | "legendTextPaint" | "legendTextSize" | "legendBackgroundPaint" => {
                 chart_prop(&mut c, k, x)?
+            }
+            "legend" => {
+                if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
+                    return Err("'legend' must be a \"legend\"".into());
+                }
+                let mut t = crate::legend::LegendTemplate { layout: None, item: None };
+                for (lk, lv) in obj(x)? {
+                    match lk.as_str() {
+                        "type" | "$comment" => {}
+                        "layout" => t.layout = Some(crate::elements::ElementTemplate::parse(lv, &[])?),
+                        "item" => {
+                            t.item = Some(crate::elements::ElementTemplate::parse(lv, &["series", "visible", "index"])?)
+                        }
+                        _ => return Err(format!("legend property '{lk}' is not in the Rust port yet")),
+                    }
+                }
+                c.legend.template = Some(t);
             }
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {

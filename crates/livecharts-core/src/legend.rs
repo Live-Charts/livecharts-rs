@@ -43,24 +43,79 @@ pub struct LegendInput<'a> {
     pub text_paint: Rc<Paint>,
     /// View.LegendTextSize, or the theme's when negative.
     pub text_size: f32,
+    pub theme: &'a crate::elements::ThemePaints,
+}
+
+/// The spec's legend ({"type": "legend", "layout", "item"}, oracle SpecLegend): with an item template, the layout
+/// holds one item per series shown at the legend.
+pub struct LegendTemplate {
+    pub layout: Option<crate::elements::ElementTemplate>,
+    pub item: Option<crate::elements::ElementTemplate>,
 }
 
 pub struct Legend {
     pub container: Rc<Geom>,
     initialized: bool,
     task: Option<Rc<Paint>>,
+    pub template: Option<LegendTemplate>,
 }
 
 impl Legend {
     pub fn new() -> Legend {
-        Legend { container: Geom::container(Kind::Rect), initialized: false, task: None }
+        Legend { container: Geom::container(Kind::Rect), initialized: false, task: None, template: None }
     }
 
     /// SKDefaultLegend.Measure: the content is built again on every measure.
     pub fn measure(&mut self, input: &LegendInput) -> (f32, f32) {
-        let layout = self.layout(input);
+        let layout = match self.template.as_ref() {
+            // a template that fails to evaluate leaves an empty layout (as a failing label formatter leaves "")
+            Some(LegendTemplate { layout, item: Some(item) }) => Legend::template_layout(layout.as_ref(), item, input)
+                .unwrap_or_else(|_| Geom::stack(Orientation::Vertical)),
+            _ => self.layout(input),
+        };
         self.container.set_content(Some(layout));
         self.container.measure()
+    }
+
+    /// SpecLegend.GetLayout: the template's layout (a vertical, centered stack by default) with an item per series.
+    fn template_layout(
+        layout: Option<&crate::elements::ElementTemplate>,
+        item: &crate::elements::ElementTemplate,
+        input: &LegendInput,
+    ) -> Result<Rc<Geom>, String> {
+        use crate::elements::Env;
+        let l = match layout {
+            Some(t) => t.build(&Env { names: None, series: None, point: None, theme: input.theme })?,
+            None => {
+                let s = Geom::stack(Orientation::Vertical);
+                s.with_stack(|s| {
+                    s.h_align = Align::Middle;
+                    s.v_align = Align::Middle;
+                });
+                s
+            }
+        };
+        if l.kind != Kind::Stack {
+            return Err("a legend layout must be a stackLayout".into());
+        }
+        for (i, series) in input.series.iter().filter(|s| s.is_visible_at_legend).enumerate() {
+            let names = |h: &str, m: Option<&str>| -> Result<crate::expr::Val, String> {
+                use crate::expr::Val;
+                if let Some(m) = m {
+                    return Err(format!("'{h}' has no member '{m}'"));
+                }
+                Ok(match h {
+                    "series" => series.name.as_deref().map(Val::str).unwrap_or(Val::Null),
+                    "visible" => Val::Bool(series.is_visible),
+                    "index" => Val::Num(i as f64),
+                    _ => return Err(format!("unknown name '{h}' in a legend item")),
+                })
+            };
+            let env = Env { names: Some(&names), series: Some(series), point: None, theme: input.theme };
+            let child = item.build(&env)?;
+            l.with_stack(|s| s.children.push(child));
+        }
+        Ok(l)
     }
 
     /// SKDefaultLegend.GetLayout.

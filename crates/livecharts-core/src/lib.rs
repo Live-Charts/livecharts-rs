@@ -21,6 +21,7 @@
 pub mod axis;
 pub mod chart;
 pub mod drawing;
+pub mod elements;
 pub mod expr;
 pub mod format;
 pub mod functions;
