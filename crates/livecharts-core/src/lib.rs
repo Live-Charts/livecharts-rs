@@ -23,6 +23,7 @@ pub mod chart;
 pub mod drawing;
 pub mod expr;
 pub mod format;
+pub mod functions;
 pub mod host;
 pub mod json;
 pub mod motion;
@@ -195,5 +196,46 @@ pub mod api {
         with(|e| *e = Engine::default());
         text::reset();
         motion::set_clock(-1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::api;
+    use crate::expr::Val;
+    use crate::functions;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A host function as an axis labeler ("@name", SPEC.md 4a tier 3): the load fails until the host registers it,
+    /// then the engine calls it per label with the label's value and draws the text it returns.
+    #[test]
+    fn host_function_labeler() {
+        let spec = r#"{"series": [{"type": "line", "values": [1, 2, 3]}],
+            "yAxes": [{"type": "axis", "labeler": "@hosted"}]}"#;
+        api::reset();
+        let err = api::load(spec, false).unwrap_err();
+        assert!(err.message.contains("the host function '@hosted' is not registered"), "{err}");
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        functions::register_function("hosted", move |a| {
+            log.borrow_mut().push(a.get("value")?.num()?);
+            Ok(Val::Str("hosted".into()))
+        })
+        .unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        api::measure(h).unwrap();
+        let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
+        functions::unregister_function("hosted");
+
+        // the label text in the frame: its length, then its UTF-16 code units (BUFFER.md)
+        let text: Vec<f32> = std::iter::once(6.0).chain("hosted".encode_utf16().map(|c| c as f32)).collect();
+        assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "no 'hosted' label drawn");
+        let seen = seen.borrow();
+        assert!(seen.len() > 1 && seen.iter().all(|v| v.is_finite()), "{seen:?}");
+        api::reset();
     }
 }

@@ -2,13 +2,15 @@
 //! axis labeler "{value * 100}" or a date formatter "{value:MMMM dd}" (SPEC.md 4a, the three tiers):
 //! - a template is literal text with `{expression}` or `{expression:format}` parts (`{{` and `}}` are literal
 //!   braces); the formats are the spec's subset (format.rs);
-//! - a template that starts with '=' is one expression (expr.rs) whose result is the text.
+//! - a template that starts with '=' is one expression (expr.rs) whose result is the text;
+//! - `"@name"` is a host function (functions.rs), bound when the spec loads.
 //!
 //! The checks C# would make only when a label is formatted are made when the spec loads: every name must be one the
 //! context gives (a labeler has `value`), and every format must be in the spec's subset.
 
 use crate::expr::{self, Expr, Val};
 use crate::format;
+use crate::functions::{self, Args, HostFunction};
 
 type R<T> = Result<T, String>;
 
@@ -22,6 +24,8 @@ enum Body {
     Parts(Vec<Part>),
     /// "=expression": the expression's value as text.
     Single(Expr),
+    /// "@name": a host function.
+    Host(String, HostFunction),
 }
 
 /// A compiled template.
@@ -53,7 +57,9 @@ impl Template {
 
     /// Templates.Build, with the names the context gives and the kind of `value` when it is known.
     pub fn parse_with(t: &str, names: &[&str], value: Option<Kind>) -> R<Template> {
-        let body = if let Some(body) = t.strip_prefix('=') {
+        let body = if let Some(name) = t.strip_prefix('@') {
+            Body::Host(name.to_string(), functions::lookup(name)?)
+        } else if let Some(body) = t.strip_prefix('=') {
             Body::Single(Expr::parse(body)?)
         } else {
             Body::Parts(parts(t)?)
@@ -72,6 +78,7 @@ impl Template {
             }
         };
         match &self.body {
+            Body::Host(..) => {}
             Body::Single(e) => e.visit_names(&mut visit),
             Body::Parts(parts) => {
                 for p in parts {
@@ -103,6 +110,9 @@ impl Template {
         match &self.body {
             // Convert.ToString(object, CurrentCulture): null is ""
             Body::Single(e) => Ok(e.eval(names)?.text().unwrap_or_default()),
+            Body::Host(name, f) => {
+                Ok(f(&Args::new(names)).map_err(|e| format!("@{name}: {e}"))?.text().unwrap_or_default())
+            }
             Body::Parts(parts) => {
                 let mut out = String::new();
                 for p in parts {
@@ -196,5 +206,34 @@ mod tests {
         assert!(Template::parse("{value:MMMM K}", Kind::Date).is_err());
         assert!(Template::parse("{index}", Kind::Num).is_err());
         assert!(Template::parse("{value:0.0", Kind::Num).is_err());
+    }
+
+    #[test]
+    fn host_functions() {
+        // unregistered: the load fails and names the function
+        let e = Template::parse("@unregisteredLabel", Kind::Num).unwrap_err();
+        assert!(e.contains("'@unregisteredLabel'"), "{e}");
+
+        functions::register_function("kilo", |a: &Args| {
+            let v = a.get("value")?.num()?;
+            Ok(Val::str(&format!("{} k", v / 1000.0)))
+        })
+        .unwrap();
+        functions::register_function("twice", |a: &Args| Ok(Val::Num(a.get("value")?.num()? * 2.0))).unwrap();
+        let k = Template::parse("@kilo", Kind::Num).unwrap();
+        assert_eq!(k.eval_value(Val::Num(1500.0)).unwrap(), "1.5 k");
+        // a number is formatted as an expression's result would be
+        let t = Template::parse("@twice", Kind::Num).unwrap();
+        assert_eq!(t.eval_value(Val::Num(0.25)).unwrap(), "0.5");
+        // a name the context does not have is the function's error
+        functions::register_function("bad", |a: &Args| a.get("index")).unwrap();
+        // names: letters, digits and '_', not starting with a digit
+        assert!(functions::register_function("2x", |_: &Args| Ok(Val::Null)).is_err());
+        assert!(Template::parse("@kilo k", Kind::Num).unwrap_err().contains("not a host function name"));
+        assert!(Template::parse("@bad", Kind::Num).unwrap().eval_value(Val::Num(1.0)).is_err());
+        // a loaded template keeps the function it bound
+        assert!(functions::unregister_function("kilo"));
+        assert_eq!(k.eval_value(Val::Num(1.0)).unwrap(), "0.001 k");
+        assert!(Template::parse("@kilo", Kind::Num).is_err());
     }
 }
