@@ -2,10 +2,10 @@
 //! series shown at the legend (its miniature and its name), drawn by a drawn task in the overlay zone.
 
 use crate::chart::ChartState;
-use crate::drawing::{Align, Geom, Kind, Orientation, Paint, ZONE_OVERLAY};
+use crate::drawing::{Align, Kind, Orientation, Paint, ZONE_OVERLAY};
 use crate::motion::Padding;
+use crate::scene::{GeomId, Marker, PaintId, Scene};
 use crate::series::Series;
-use std::rc::Rc;
 
 /// LegendPosition.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,7 +40,7 @@ pub struct LegendInput<'a> {
     pub control_size: (f32, f32),
     pub series: &'a [Series],
     /// View.LegendTextPaint ?? theme.LegendTextPaint.
-    pub text_paint: Rc<Paint>,
+    pub text_paint: PaintId,
     /// View.LegendTextSize, or the theme's when negative.
     pub text_size: f32,
     pub theme: &'a crate::elements::ThemePaints,
@@ -54,48 +54,57 @@ pub struct LegendTemplate {
 }
 
 pub struct Legend {
-    pub container: Rc<Geom>,
+    pub container: GeomId,
     initialized: bool,
-    task: Option<Rc<Paint>>,
+    task: Option<PaintId>,
     pub template: Option<LegendTemplate>,
 }
 
 impl Legend {
-    pub fn new() -> Legend {
-        Legend { container: Geom::container(Kind::Rect), initialized: false, task: None, template: None }
+    pub fn new(sc: &mut Scene) -> Legend {
+        Legend { container: sc.container(Kind::Rect), initialized: false, task: None, template: None }
+    }
+
+    pub fn trace(&self, m: &mut Marker) {
+        m.geom(self.container);
+        m.paint_opt(self.task);
     }
 
     /// SKDefaultLegend.Measure: the content is built again on every measure.
-    pub fn measure(&mut self, input: &LegendInput) -> (f32, f32) {
+    pub fn measure(&mut self, sc: &mut Scene, input: &LegendInput) -> (f32, f32) {
         let layout = match self.template.as_ref() {
             // a template that fails to evaluate leaves an empty layout (as a failing label formatter leaves "")
-            Some(LegendTemplate { layout, item: Some(item) }) => Legend::template_layout(layout.as_ref(), item, input)
-                .unwrap_or_else(|_| Geom::stack(Orientation::Vertical)),
-            _ => self.layout(input),
+            Some(LegendTemplate { layout, item: Some(item) }) => {
+                match Legend::template_layout(sc, layout.as_ref(), item, input) {
+                    Ok(l) => l,
+                    Err(_) => sc.stack(Orientation::Vertical),
+                }
+            }
+            _ => self.layout(sc, input),
         };
-        self.container.set_content(Some(layout));
-        self.container.measure()
+        sc.geoms[self.container].set_content(Some(layout));
+        sc.measure(self.container)
     }
 
     /// SpecLegend.GetLayout: the template's layout (a vertical, centered stack by default) with an item per series.
     fn template_layout(
+        sc: &mut Scene,
         layout: Option<&crate::elements::ElementTemplate>,
         item: &crate::elements::ElementTemplate,
         input: &LegendInput,
-    ) -> Result<Rc<Geom>, String> {
+    ) -> Result<GeomId, String> {
         use crate::elements::Env;
         let l = match layout {
-            Some(t) => t.build(&Env { names: None, series: None, point: None, theme: input.theme })?,
+            Some(t) => t.build(sc, &Env { names: None, series: None, point: None, theme: input.theme })?,
             None => {
-                let s = Geom::stack(Orientation::Vertical);
-                s.with_stack(|s| {
-                    s.h_align = Align::Middle;
-                    s.v_align = Align::Middle;
-                });
+                let s = sc.stack(Orientation::Vertical);
+                let st = sc.geoms[s].stack_mut();
+                st.h_align = Align::Middle;
+                st.v_align = Align::Middle;
                 s
             }
         };
-        if l.kind != Kind::Stack {
+        if sc.geoms[l].kind != Kind::Stack {
             return Err("a legend layout must be a stackLayout".into());
         }
         for (i, series) in input.series.iter().filter(|s| s.is_visible_at_legend).enumerate() {
@@ -112,75 +121,78 @@ impl Legend {
                 })
             };
             let env = Env { names: Some(&names), series: Some(series), point: None, theme: input.theme };
-            let child = item.build(&env)?;
-            l.with_stack(|s| s.children.push(child));
+            let child = item.build(sc, &env)?;
+            sc.geoms[l].stack_mut().children.push(child);
         }
         Ok(l)
     }
 
     /// SKDefaultLegend.GetLayout.
-    fn layout(&self, input: &LegendInput) -> Rc<Geom> {
+    fn layout(&self, sc: &mut Scene, input: &LegendInput) -> GeomId {
         let vertical = matches!(input.position, LegendPosition::Left | LegendPosition::Right);
-        let stack = Geom::stack(if vertical { Orientation::Vertical } else { Orientation::Horizontal });
-        stack.set_padding(Padding { l: 15.0, t: 4.0, r: 15.0, b: 4.0 });
-        stack.with_stack(|s| {
-            s.h_align = Align::Start;
-            s.v_align = Align::Middle;
-            if vertical {
-                s.max_width = f64::MAX;
-                s.max_height = input.control_size.1 as f64;
-            } else {
-                s.max_width = input.control_size.0 as f64;
-                s.max_height = f64::MAX;
-            }
-        });
+        let stack = sc.stack(if vertical { Orientation::Vertical } else { Orientation::Horizontal });
+        let g = &mut sc.geoms[stack];
+        g.set_padding(Padding { l: 15.0, t: 4.0, r: 15.0, b: 4.0 });
+        let s = g.stack_mut();
+        s.h_align = Align::Start;
+        s.v_align = Align::Middle;
+        if vertical {
+            s.max_width = f64::MAX;
+            s.max_height = input.control_size.1 as f64;
+        } else {
+            s.max_width = input.control_size.0 as f64;
+            s.max_height = f64::MAX;
+        }
         for series in input.series.iter().filter(|s| s.is_visible_at_legend) {
-            let miniature = series.miniature(None);
-            let label = Geom::new(Kind::Label);
-            label.with_label(|l| {
-                l.text = series.name.clone().unwrap_or_default();
-                l.max_width = MAX_LABELS_WIDTH as f32;
-                l.v_align = Align::Start;
-                l.h_align = Align::Start;
-            });
-            label.set_fill(Some(input.text_paint.clone()));
-            label.set_text_size(input.text_size);
-            label.set_padding(Padding { l: 8.0, t: 2.0, r: 8.0, b: 2.0 });
-            let item = Geom::stack(Orientation::Horizontal);
-            item.set_padding(Padding { l: 12.0, t: 6.0, r: 12.0, b: 6.0 });
-            item.with_stack(|s| {
-                s.v_align = Align::Middle;
-                s.h_align = Align::Middle;
-                s.children = vec![miniature, label];
-            });
-            stack.with_stack(|s| s.children.push(item));
+            let miniature = series.miniature(sc, None);
+            let label = sc.geom(Kind::Label);
+            let l = sc.geoms[label].label_mut();
+            l.text = series.name.clone().unwrap_or_default();
+            l.max_width = MAX_LABELS_WIDTH as f32;
+            l.v_align = Align::Start;
+            l.h_align = Align::Start;
+            sc.set_fill(label, Some(input.text_paint));
+            let lg = &mut sc.geoms[label];
+            lg.set_text_size(input.text_size);
+            lg.set_padding(Padding { l: 8.0, t: 2.0, r: 8.0, b: 2.0 });
+            let item = sc.stack(Orientation::Horizontal);
+            let ig = &mut sc.geoms[item];
+            ig.set_padding(Padding { l: 12.0, t: 6.0, r: 12.0, b: 6.0 });
+            let s = ig.stack_mut();
+            s.v_align = Align::Middle;
+            s.h_align = Align::Middle;
+            s.children = vec![miniature, label];
+            sc.geoms[stack].stack_mut().children.push(item);
         }
         stack
     }
 
     /// SKDefaultLegend.Draw: (re)initialized when the view has a background paint, added to the overlay, placed.
-    pub fn draw(&mut self, st: &mut ChartState, background: Option<&Rc<Paint>>, location: (f32, f32)) {
+    pub fn draw(&mut self, st: &mut ChartState, background: Option<PaintId>, location: (f32, f32)) {
+        let sc = &mut st.scene;
         if !self.initialized || background.is_some() {
             // Initialize: Geometry.Fill = View.LegendBackgroundPaint ?? theme.LegendBackgroundPaint (null)
-            self.container.shape().set_fill(background.cloned());
+            let shape = sc.geoms[self.container].shape();
+            sc.set_fill(shape, background);
             self.initialized = true;
         }
-        let empty = self.task.as_ref().map(|t| t.geometries.borrow().is_empty()).unwrap_or(true);
+        let empty = self.task.map(|t| sc.paints[t].geometries.is_empty()).unwrap_or(true);
         if empty {
-            let task = Paint::drawn_task(&self.container);
-            task.zindex.set(10099.0);
-            st.canvas.add_task(&task, ZONE_OVERLAY);
+            let task = sc.add_paint(Paint::drawn_task(self.container));
+            sc.paints[task].zindex = 10099.0;
+            st.canvas.add_task(task, ZONE_OVERLAY);
             self.task = Some(task);
         }
-        self.container.set_x(location.0);
-        self.container.set_y(location.1);
+        let c = &mut sc.geoms[self.container];
+        c.set_x(location.0);
+        c.set_y(location.1);
     }
 
     /// SKDefaultLegend.Hide: the drawn task leaves the canvas.
     pub fn hide(&mut self, st: &mut ChartState) {
         if let Some(t) = self.task.take() {
-            st.canvas.remove_task(&t);
-            t.release_canvas();
+            st.canvas.remove_task(t);
+            st.scene.paints[t].release_canvas();
         }
     }
 }

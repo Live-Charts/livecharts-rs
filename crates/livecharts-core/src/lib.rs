@@ -32,6 +32,7 @@ pub mod legend;
 pub mod motion;
 pub mod netset;
 pub mod recorder;
+pub mod scene;
 pub mod section;
 pub mod series;
 pub mod spec;
@@ -54,6 +55,27 @@ pub struct Engine {
     pub documents: Vec<Option<Document>>,
     pub charts: Vec<Option<Chart>>,
     pub recorder: Recorder,
+}
+
+impl Engine {
+    /// The end of an engine call on a chart: its scene collects what it no longer reaches, when it allocated
+    /// enough since the last collection.
+    fn collect(&mut self, h: usize) {
+        if let Some(Some(c)) = self.charts.get_mut(h) {
+            c.collect(false);
+        }
+    }
+
+    /// The end of an engine call on a document: every chart of it collects.
+    fn collect_document(&mut self, doc: usize) {
+        let charts = match self.documents.get(doc).and_then(|d| d.as_ref()) {
+            Some(d) => d.charts.clone(),
+            None => return,
+        };
+        for h in charts {
+            self.collect(h);
+        }
+    }
 }
 
 thread_local! {
@@ -107,7 +129,11 @@ pub mod api {
     /// Loads a spec (one chart or a layout); returns the document id. `animations: false` = every frame is the
     /// final state. A spec that uses something this engine has not ported fails here.
     pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
-        with(|e| spec::load(e, json, animations).map_err(Error::not_ported))?
+        with(|e| {
+            let doc = spec::load(e, json, animations).map_err(Error::not_ported)?;
+            e.collect_document(doc);
+            Ok(doc)
+        })?
     }
 
     /// The chart handles of a document, in spec order.
@@ -139,6 +165,7 @@ pub mod api {
                 c.height = height;
                 c.pending = true;
             }
+            e.collect(h);
             Ok(())
         })?
     }
@@ -149,7 +176,9 @@ pub mod api {
             let c = chart(e, h)?;
             c.pending = false;
             c.measure();
-            if c.crosshair_not_ported {
+            let crosshair = c.crosshair_not_ported;
+            e.collect(h);
+            if crosshair {
                 return Err(Error::not_ported("crosshairs (a measure with the pointer in the chart draws them)"));
             }
             Ok(())
@@ -167,13 +196,19 @@ pub mod api {
         with(|e| {
             let Engine { charts, recorder, .. } = e;
             let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
-            Ok(if c.frame(recorder) { Some(f(&recorder.data)) } else { None })
+            let r = if c.frame(recorder) { Some(f(&recorder.data)) } else { None };
+            e.collect(h);
+            Ok(r)
         })?
     }
 
     /// Applies update operations (one JSON object, or an array applied in order).
     pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
-        with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))?
+        with(|e| {
+            let r = spec::apply(e, doc as i32, json).map_err(Error::not_ported);
+            e.collect_document(doc);
+            r
+        })?
     }
 
     /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). A move runs the hover pipeline
@@ -184,6 +219,7 @@ pub mod api {
         }
         with(|e| {
             chart(e, h)?.move_pointer(x, y);
+            e.collect(h);
             Ok(())
         })?
     }
@@ -200,6 +236,26 @@ pub mod api {
                 e.charts[h] = None;
             }
             Ok(())
+        })?
+    }
+
+    /// Collects every chart's scene now (what a leak test runs before it reads the heap, as a .NET one runs
+    /// GC.Collect).
+    pub fn collect() -> Result<(), Error> {
+        with(|e| {
+            for c in e.charts.iter_mut().flatten() {
+                c.collect(true);
+            }
+        })
+    }
+
+    /// Scene statistics of a chart: (live geometries, live paints, live segments, collections run).
+    pub fn scene_stats(h: usize) -> Result<(usize, usize, usize, u32), Error> {
+        with(|e| {
+            chart(e, h).map(|c| {
+                let s = &c.st.scene;
+                (s.geoms.len(), s.paints.len(), s.segments.len(), s.collections)
+            })
         })?
     }
 

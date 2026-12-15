@@ -3,10 +3,10 @@
 //! GetTooltipLocation.
 
 use crate::chart::ChartState;
-use crate::drawing::{Align, Geom, Kind, Orientation, Paint, Placement, ZONE_OVERLAY};
+use crate::drawing::{Align, Kind, Orientation, Paint, Placement, ZONE_OVERLAY};
 use crate::hover::{HoverArea, PlacementContext, TooltipPosition};
 use crate::motion::{Anim, Easing, Padding, Pt};
-use std::rc::Rc;
+use crate::scene::{GeomId, Marker, PaintId, Scene};
 
 /// LiveCharts.IgnoreToolTipLabel.
 pub const IGNORE_TOOLTIP_LABEL: &str = "{IgnoreToolTipLabel}";
@@ -20,25 +20,25 @@ pub struct TooltipRow {
     /// The series' Name.
     pub name: Option<String>,
     /// GetMiniatureGeometry(point).
-    pub miniature: Rc<Geom>,
+    pub miniature: GeomId,
     pub hover_area: Option<HoverArea>,
 }
 
 /// What Show reads from the chart.
-pub struct TooltipInput<'a> {
+pub struct TooltipInput {
     pub rows: Vec<TooltipRow>,
-    pub text_paint: Rc<Paint>,
+    pub text_paint: PaintId,
     pub text_size: f32,
     /// View.TooltipBackgroundPaint (re-initializes on every Show when set).
-    pub view_background: Option<&'a Rc<Paint>>,
-    pub theme_background: &'a Rc<Paint>,
+    pub view_background: Option<PaintId>,
+    pub theme_background: PaintId,
     pub position: TooltipPosition,
 }
 
 pub struct Tooltip {
-    pub container: Rc<Geom>,
+    pub container: GeomId,
     initialized: bool,
-    task: Option<Rc<Paint>>,
+    task: Option<PaintId>,
     pub wedge: i32,
     pub easing: Easing,
     pub animations_speed: i64,
@@ -48,9 +48,9 @@ const PY: f32 = 4.0;
 const PX: f32 = 8.0;
 
 impl Tooltip {
-    pub fn new() -> Tooltip {
+    pub fn new(sc: &mut Scene) -> Tooltip {
         Tooltip {
-            container: Geom::container(Kind::PopUp),
+            container: sc.container(Kind::PopUp),
             initialized: false,
             task: None,
             wedge: 10,
@@ -59,18 +59,22 @@ impl Tooltip {
         }
     }
 
+    pub fn trace(&self, m: &mut Marker) {
+        m.geom(self.container);
+        m.paint_opt(self.task);
+    }
+
     /// SKDefaultTooltip.Initialize: the background, the wedge, and the container's transitions.
-    fn initialize(&mut self, background: &Rc<Paint>) {
-        let shape = self.container.shape();
-        shape.set_fill(Some(background.clone()));
-        let mut p = shape.popup.get();
-        p.wedge = self.wedge as f64;
-        p.wedge_thickness = 3.0;
-        shape.popup.set(p);
-        shape.set_fill(Some(background.clone()));
+    fn initialize(&mut self, sc: &mut Scene, background: PaintId) {
+        let shape = sc.geoms[self.container].shape();
+        sc.set_fill(shape, Some(background));
+        let popup = &mut sc.geoms[shape].popup;
+        popup.wedge = self.wedge as f64;
+        popup.wedge_thickness = 3.0;
+        sc.set_fill(shape, Some(background));
         let a = Anim { duration: self.animations_speed, easing: Some(self.easing) };
         // Animate(animation, Opacity, ScaleTransform, X, Y)
-        let g = &self.container;
+        let g = &mut sc.geoms[self.container];
         g.opacity.set_anim(Some(a));
         g.opacity.finish();
         g.scale.set_anim(Some(a));
@@ -83,59 +87,63 @@ impl Tooltip {
 
     /// SKDefaultTooltip.Show; `placement` is the chart's AutoToolTipsInfo.ToolTipPlacement.
     pub fn show(&mut self, input: &TooltipInput, st: &mut ChartState, placement: &mut Placement) {
+        let sc = &mut st.scene;
         if !self.initialized || input.view_background.is_some() {
-            self.initialize(input.view_background.unwrap_or(input.theme_background));
+            self.initialize(sc, input.view_background.unwrap_or(input.theme_background));
             self.initialized = true;
         }
-        let empty = self.task.as_ref().map(|t| t.geometries.borrow().is_empty()).unwrap_or(true);
+        let empty = self.task.map(|t| sc.paints[t].geometries.is_empty()).unwrap_or(true);
         if empty {
-            let task = Paint::drawn_task(&self.container);
-            task.zindex.set(10100.0);
-            st.canvas.add_task(&task, ZONE_OVERLAY);
+            let task = sc.add_paint(Paint::drawn_task(self.container));
+            sc.paints[task].zindex = 10100.0;
+            st.canvas.add_task(task, ZONE_OVERLAY);
             self.task = Some(task);
         }
-        self.container.set_opacity(1.0);
-        self.container.set_scale(Pt::new(1.0, 1.0));
+        let c = &mut sc.geoms[self.container];
+        c.set_opacity(1.0);
+        c.set_scale(Pt::new(1.0, 1.0));
 
-        let layout = self.layout(input);
+        let layout = self.layout(sc, input);
         let initial = *placement;
-        self.align_wedge(initial, &layout);
-        self.container.set_content(Some(layout.clone()));
-        let mut size = self.container.measure();
+        self.align_wedge(sc, initial, layout);
+        sc.geoms[self.container].set_content(Some(layout));
+        let mut size = sc.measure(self.container);
         let mut location = tooltip_location(input, size, st.control_size, placement);
         if initial != *placement {
-            self.align_wedge(*placement, &layout);
-            size = self.container.measure();
+            self.align_wedge(sc, *placement, layout);
+            size = sc.measure(self.container);
             location = tooltip_location(input, size, st.control_size, placement);
         }
-        self.container.set_x(location.0);
-        self.container.set_y(location.1);
+        let c = &mut sc.geoms[self.container];
+        c.set_x(location.0);
+        c.set_y(location.1);
         st.canvas.invalidate();
     }
 
     /// SKDefaultTooltip.Hide.
     pub fn hide(&mut self, st: &mut ChartState) {
-        self.container.set_opacity(0.0);
-        self.container.set_scale(Pt::new(0.85, 0.85));
+        let c = &mut st.scene.geoms[self.container];
+        c.set_opacity(0.0);
+        c.set_scale(Pt::new(0.85, 0.85));
         st.canvas.invalidate();
     }
 
     /// SKDefaultTooltip.GetLayout.
-    fn layout(&self, input: &TooltipInput) -> Rc<Geom> {
-        let stack = Geom::stack(Orientation::Vertical);
-        let table = Geom::table();
+    fn layout(&self, sc: &mut Scene, input: &TooltipInput) -> GeomId {
+        let stack = sc.stack(Orientation::Vertical);
+        let table = sc.table();
         let lw = crate::legend::MAX_LABELS_WIDTH as f32;
-        let label = |text: String, padding: Padding| {
-            let l = Geom::new(Kind::Label);
-            l.with_label(|s| {
-                s.text = text;
-                s.max_width = lw;
-                s.v_align = Align::Start;
-                s.h_align = Align::Start;
-            });
-            l.set_fill(Some(input.text_paint.clone()));
-            l.set_text_size(input.text_size);
-            l.set_padding(padding);
+        let label = |sc: &mut Scene, text: String, padding: Padding| {
+            let l = sc.geom(Kind::Label);
+            let s = sc.geoms[l].label_mut();
+            s.text = text;
+            s.max_width = lw;
+            s.v_align = Align::Start;
+            s.h_align = Align::Start;
+            sc.set_fill(l, Some(input.text_paint));
+            let g = &mut sc.geoms[l];
+            g.set_text_size(input.text_size);
+            g.set_padding(padding);
             l
         };
         let mut i = 0;
@@ -143,44 +151,37 @@ impl Tooltip {
             if i == 0 {
                 let title = row.secondary.clone().unwrap_or_default();
                 if title != IGNORE_TOOLTIP_LABEL {
-                    let l = label(title, Padding { l: 0.0, t: 0.0, r: 0.0, b: 8.0 });
-                    stack.with_stack(|s| s.children.push(l));
+                    let l = label(sc, title, Padding { l: 0.0, t: 0.0, r: 0.0, b: 8.0 });
+                    sc.geoms[stack].stack_mut().children.push(l);
                 }
             }
             if row.primary != IGNORE_TOOLTIP_LABEL {
-                table.with_table(|t| t.add_child(row.miniature.clone(), i, 0, None, None));
+                sc.geoms[table].table_mut().add_child(row.miniature, i, 0, None, None);
                 if row.name.as_deref() != Some(crate::series::IGNORE_SERIES_NAME) {
-                    let l = label(row.name.clone().unwrap_or_default(), Padding { l: 10.0, t: 0.0, r: 10.0, b: 0.0 });
-                    table.with_table(|t| t.add_child(l, i, 1, Some(Align::Start), None));
+                    let name = row.name.clone().unwrap_or_default();
+                    let l = label(sc, name, Padding { l: 10.0, t: 0.0, r: 10.0, b: 0.0 });
+                    sc.geoms[table].table_mut().add_child(l, i, 1, Some(Align::Start), None);
                 }
-                let l = label(row.primary.clone(), Padding { l: 8.0, t: 2.0, r: 8.0, b: 2.0 });
-                table.with_table(|t| t.add_child(l, i, 2, Some(Align::End), None));
+                let l = label(sc, row.primary.clone(), Padding { l: 8.0, t: 2.0, r: 8.0, b: 2.0 });
+                sc.geoms[table].table_mut().add_child(l, i, 2, Some(Align::End), None);
                 i += 1;
             }
         }
-        stack.with_stack(|s| s.children.push(table));
+        sc.geoms[stack].stack_mut().children.push(table);
         stack
     }
 
     /// AlignWedge: the shape's placement and the layout's padding on the wedge's side.
-    fn align_wedge(&self, placement: Placement, layout: &Rc<Geom>) {
-        let shape = self.container.shape();
-        let mut p = shape.popup.get();
-        p.placement = placement;
-        shape.popup.set(p);
+    fn align_wedge(&self, sc: &mut Scene, placement: Placement, layout: GeomId) {
+        let shape = sc.geoms[self.container].shape();
+        sc.geoms[shape].popup.placement = placement;
         let w = self.wedge as f32;
-        layout.set_padding(match placement {
+        sc.geoms[layout].set_padding(match placement {
             Placement::Top => Padding { l: PX, t: PY, r: PX, b: PY + w },
             Placement::Bottom => Padding { l: PX, t: PY + w, r: PX, b: PY },
             Placement::Left => Padding { l: PX, t: PY, r: PX + w, b: PY },
             Placement::Right => Padding { l: PX + w, t: PY, r: PX, b: PY },
         });
-    }
-}
-
-impl Default for Tooltip {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

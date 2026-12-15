@@ -4,12 +4,13 @@
 use crate::axis::{Axis, Orientation};
 use crate::drawing::Placement;
 use crate::drawing::{
-    Align, Geom, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
+    Align, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
 };
 use crate::hover::{FindingStrategy, TooltipPosition};
 use crate::legend::LegendPosition;
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
+use crate::scene::{GeomId, Marker, PaintId, Scene};
 use crate::series::{Point, Series, SeriesContext, SeriesKind};
 use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
 use std::rc::Rc;
@@ -78,6 +79,8 @@ impl Default for Bounds {
 
 /// What the measure of every element shares: the canvas, the chart animation and the layout.
 pub struct ChartState {
+    /// The chart's geometries, paints and segments (everything drawn).
+    pub scene: Scene,
     pub canvas: MotionCanvas,
     pub animation: Anim,
     pub control_size: (f32, f32),
@@ -89,86 +92,91 @@ pub struct ChartState {
 
 /// A DrawnLabelVisual title.
 pub struct Title {
-    pub label: Rc<Geom>,
+    pub label: GeomId,
     pub paint_user_set: bool,
     themed: bool,
-    task: Option<Rc<Paint>>,
+    task: Option<PaintId>,
 }
 
 impl Title {
-    pub fn new() -> Title {
-        let label = Geom::new(Kind::Label);
-        label.with_label(|l| {
-            l.h_align = Align::Start;
-            l.v_align = Align::Start;
-        });
+    pub fn new(sc: &mut Scene) -> Title {
+        let label = sc.geom(Kind::Label);
+        let l = sc.geoms[label].label_mut();
+        l.h_align = Align::Start;
+        l.v_align = Align::Start;
         Title { label, paint_user_set: false, themed: false, task: None }
     }
-    pub fn set_paint(&mut self, p: Option<Rc<Paint>>) {
-        if let Some(p) = &p {
-            p.style.set(crate::drawing::STYLE_TEXT);
+    pub fn set_paint(&mut self, sc: &mut Scene, p: Option<PaintId>) {
+        if let Some(p) = p {
+            sc.paints[p].style = crate::drawing::STYLE_TEXT;
         }
-        self.label.with_label(|l| l.paint = p);
+        sc.geoms[self.label].label_mut().paint = p;
     }
-    fn apply_theme(&mut self) {
+    fn apply_theme(&mut self, sc: &mut Scene) {
         if self.themed {
             return;
         }
         self.themed = true;
         if !self.paint_user_set {
-            self.set_paint(Some(crate::axis::text_paint(Color::rgb(30, 30, 30))));
+            let p = crate::axis::text_paint(sc, Color::rgb(30, 30, 30));
+            self.set_paint(sc, Some(p));
         }
     }
-    fn hit_box_size(&self) -> (f32, f32) {
-        self.label.measure()
+    fn hit_box_size(&self, sc: &mut Scene) -> (f32, f32) {
+        sc.measure(self.label)
+    }
+    fn trace(&self, m: &mut Marker) {
+        m.geom(self.label);
+        m.paint_opt(self.task);
     }
 }
 
 /// CoreDrawMarginFrame<RectangleGeometry>: a fill and a stroke rectangle over the draw margin.
 #[derive(Default)]
 pub struct DrawMarginFrame {
-    pub fill: Option<Rc<Paint>>,
-    pub stroke: Option<Rc<Paint>>,
-    fill_geometry: Option<Rc<Geom>>,
-    stroke_geometry: Option<Rc<Geom>>,
+    pub fill: Option<PaintId>,
+    pub stroke: Option<PaintId>,
+    fill_geometry: Option<GeomId>,
+    stroke_geometry: Option<GeomId>,
     initialized: bool,
 }
 
 impl DrawMarginFrame {
+    fn trace(&self, m: &mut Marker) {
+        m.paint_opt(self.fill);
+        m.paint_opt(self.stroke);
+        m.geom_opt(self.fill_geometry);
+        m.geom_opt(self.stroke_geometry);
+    }
+
     /// CoreDrawMarginFrame.Invalidate.
     fn invalidate(&mut self, st: &mut ChartState) {
         let (x, y) = st.draw_margin_location;
         let (w, h) = st.draw_margin_size;
-        if let Some(fill) = &self.fill {
-            if fill.zindex.get() == 0.0 {
-                fill.zindex.set(-3.0); // PaintConstants.DrawMarginFrameFillZIndex
+        let sc = &mut st.scene;
+        for (paint, geometry, zindex, zone) in [
+            (self.fill, &mut self.fill_geometry, -3.0, ZONE_DRAW_MARGIN), // PaintConstants.DrawMarginFrameFillZIndex
+            (self.stroke, &mut self.stroke_geometry, -0.9, ZONE_NO_CLIP), // PaintConstants.DrawMarginFrameStrokeZIndex
+        ] {
+            let Some(paint) = paint else { continue };
+            if sc.paints[paint].zindex == 0.0 {
+                sc.paints[paint].zindex = zindex;
             }
-            let g = self.fill_geometry.get_or_insert_with(|| Geom::new(Kind::Rect)).clone();
-            g.set_x(x);
-            g.set_y(y);
-            g.set_width(w);
-            g.set_height(h);
-            fill.add_geometry(&g);
-            st.canvas.add_task(fill, ZONE_DRAW_MARGIN);
-        }
-        if let Some(stroke) = &self.stroke {
-            if stroke.zindex.get() == 0.0 {
-                stroke.zindex.set(-0.9); // PaintConstants.DrawMarginFrameStrokeZIndex
-            }
-            let g = self.stroke_geometry.get_or_insert_with(|| Geom::new(Kind::Rect)).clone();
-            g.set_x(x);
-            g.set_y(y);
-            g.set_width(w);
-            g.set_height(h);
-            stroke.add_geometry(&g);
-            st.canvas.add_task(stroke, ZONE_NO_CLIP);
+            let g = *geometry.get_or_insert_with(|| sc.geom(Kind::Rect));
+            let gm = &mut sc.geoms[g];
+            gm.set_x(x);
+            gm.set_y(y);
+            gm.set_width(w);
+            gm.set_height(h);
+            sc.paints[paint].add_geometry(g);
+            st.canvas.add_task(paint, zone);
         }
         if !self.initialized {
-            if let Some(g) = &self.fill_geometry {
-                g.animate_all(st.animation);
+            if let Some(g) = self.fill_geometry {
+                sc.animate_all(g, st.animation);
             }
-            if let Some(g) = &self.stroke_geometry {
-                g.animate_all(st.animation);
+            if let Some(g) = self.stroke_geometry {
+                sc.animate_all(g, st.animation);
             }
             self.initialized = true;
         }
@@ -188,18 +196,18 @@ pub struct Chart {
     pub background: Option<Color>,
     pub legend: crate::legend::Legend,
     pub legend_position: LegendPosition,
-    pub legend_text_paint: Option<Rc<Paint>>,
+    pub legend_text_paint: Option<PaintId>,
     /// LegendTextSize: the theme's when negative.
     pub legend_text_size: f64,
-    pub legend_background_paint: Option<Rc<Paint>>,
+    pub legend_background_paint: Option<PaintId>,
     /// The theme's paints (one instance each, created when the theme initializes).
     pub theme: crate::elements::ThemePaints,
     pub tooltip: crate::tooltip::Tooltip,
     pub tooltip_position: TooltipPosition,
-    pub tooltip_text_paint: Option<Rc<Paint>>,
+    pub tooltip_text_paint: Option<PaintId>,
     /// TooltipTextSize: the theme's (16) when negative.
     pub tooltip_text_size: f64,
-    pub tooltip_background_paint: Option<Rc<Paint>>,
+    pub tooltip_background_paint: Option<PaintId>,
     pointer_position: (f32, f32),
     is_pointer_in: bool,
     is_tooltip_open: bool,
@@ -229,9 +237,31 @@ impl Chart {
     pub fn new(spec_id: String, animations: bool) -> Chart {
         let mut canvas = MotionCanvas::default();
         canvas.disable_animations = !animations;
+        let mut scene = Scene::default();
+        let legend = crate::legend::Legend::new(&mut scene);
+        let tooltip = crate::tooltip::Tooltip::new(&mut scene);
+        let theme = crate::elements::ThemePaints {
+            tooltip_text_paint: scene.add_paint(Paint::solid(Color::rgb(30, 30, 30), 1.0)),
+            legend_text_paint: scene.add_paint(Paint::solid(Color::rgb(30, 30, 30), 1.0)),
+            tooltip_background_paint: {
+                let mut p = Paint::solid(Color::rgba(235, 235, 235, 230), 1.0);
+                p.set_drop_shadow(
+                    Some(crate::drawing::Shadow {
+                        dx: 2.0,
+                        dy: 2.0,
+                        sigma_x: 6.0,
+                        sigma_y: 6.0,
+                        color: Color::rgba(0, 0, 0, 100),
+                    }),
+                    &mut scene.keys,
+                );
+                scene.add_paint(p)
+            },
+        };
         Chart {
             spec_id,
             st: ChartState {
+                scene,
                 canvas,
                 animation: Anim::new(0, Easing::QuadraticOut),
                 control_size: (900.0, 600.0),
@@ -247,27 +277,13 @@ impl Chart {
             title: None,
             draw_margin_frame: None,
             background: None,
-            legend: crate::legend::Legend::new(),
+            legend,
             legend_position: LegendPosition::Hidden,
             legend_text_paint: None,
             legend_text_size: -1.0,
             legend_background_paint: None,
-            theme: crate::elements::ThemePaints {
-                tooltip_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
-                legend_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
-                tooltip_background_paint: {
-                    let p = Paint::solid(Color::rgba(235, 235, 235, 230), 1.0);
-                    p.set_drop_shadow(Some(crate::drawing::Shadow {
-                        dx: 2.0,
-                        dy: 2.0,
-                        sigma_x: 6.0,
-                        sigma_y: 6.0,
-                        color: Color::rgba(0, 0, 0, 100),
-                    }));
-                    p
-                },
-            },
-            tooltip: crate::tooltip::Tooltip::new(),
+            theme,
+            tooltip,
             tooltip_position: TooltipPosition::Auto,
             tooltip_text_paint: None,
             tooltip_text_size: -1.0,
@@ -318,14 +334,14 @@ impl Chart {
         for a in self.x_axes.iter_mut() {
             a.on_measure_started(Orientation::X);
             if !a.themed {
-                a.apply_theme();
+                a.apply_theme(&mut self.st.scene);
                 a.themed = true;
             }
         }
         for a in self.y_axes.iter_mut() {
             a.on_measure_started(Orientation::Y);
             if !a.themed {
-                a.apply_theme();
+                a.apply_theme(&mut self.st.scene);
                 a.themed = true;
             }
         }
@@ -342,7 +358,7 @@ impl Chart {
                 ctx.stack_position(i, s);
             }
             if !s.themed {
-                s.apply_theme();
+                s.apply_theme(&mut self.st.scene);
                 s.themed = true;
             }
             if !s.is_visible {
@@ -385,8 +401,8 @@ impl Chart {
         let mut ls = 0f32;
         let mut rs = 0f32;
         if let Some(t) = self.title.as_mut() {
-            t.apply_theme();
-            let size = t.hit_box_size();
+            t.apply_theme(&mut self.st.scene);
+            let size = t.hit_box_size(&mut self.st.scene);
             m.t = size.1;
             ts = size.1;
             self.title_height = size.1;
@@ -411,8 +427,8 @@ impl Chart {
                 a.visible_data_bounds.min -= c;
                 a.visible_data_bounds.max += c;
             }
-            let ns = a.get_name_label_size();
-            let s = a.get_possible_size(dms);
+            let ns = a.get_name_label_size(&self.st.scene);
+            let s = a.get_possible_size(&self.st.scene, dms);
             a.size = s;
             // InLineNamePlacement is not ported (false)
             if a.position_start {
@@ -454,8 +470,8 @@ impl Chart {
                 a.visible_data_bounds.min -= c;
                 a.visible_data_bounds.max += c;
             }
-            let ns = a.get_name_label_size();
-            let s = a.get_possible_size(dms);
+            let ns = a.get_name_label_size(&self.st.scene);
+            let s = a.get_possible_size(&self.st.scene, dms);
             a.size = s;
             let w = s.0;
             if a.position_start {
@@ -488,25 +504,28 @@ impl Chart {
 
         // AddTitleToChart
         if let Some(t) = self.title.as_mut() {
-            t.apply_theme();
-            let size = t.hit_box_size();
-            let (h_align, v_align) = t.label.with_label(|l| (l.h_align, l.v_align));
+            let sc = &mut self.st.scene;
+            t.apply_theme(sc);
+            let size = t.hit_box_size(sc);
+            let l = sc.geoms[t.label].label_ref();
+            let (h_align, v_align) = (l.h_align, l.v_align);
             let f = |a: Align| match a {
                 Align::Start => 0.0,
                 Align::Middle => 0.5,
                 Align::End => 1.0,
             };
-            t.label.set_x(cw * 0.5 - size.0 * 0.5 + size.0 * f(h_align));
-            t.label.set_y(size.1 * f(v_align));
+            let label = &mut sc.geoms[t.label];
+            label.set_x(cw * 0.5 - size.0 * 0.5 + size.0 * f(h_align));
+            label.set_y(size.1 * f(v_align));
             // Visual.Invalidate: a new drawn task is animated with the chart animation and added to NoClip
-            let empty = t.task.as_ref().map(|p| p.geometries.borrow().is_empty()).unwrap_or(true);
+            let empty = t.task.map(|p| sc.paints[p].geometries.is_empty()).unwrap_or(true);
             if empty {
-                t.label.animate_all(self.st.animation);
-                let task = Paint::drawn_task(&t.label);
-                self.st.canvas.add_task(&task, ZONE_NO_CLIP);
+                sc.animate_all(t.label, self.st.animation);
+                let task = sc.add_paint(Paint::drawn_task(t.label));
+                self.st.canvas.add_task(task, ZONE_NO_CLIP);
                 t.task = Some(task);
             }
-            t.task.as_ref().unwrap().zindex.set(0.0);
+            sc.paints[t.task.unwrap()].zindex = 0.0;
         }
 
         let n_x = self.x_axes.len();
@@ -647,7 +666,7 @@ impl Chart {
             if active && p.hover_key.get() == (p.y.get(), p.x.get()) {
                 continue;
             }
-            self.series[*si].on_pointer_enter(p);
+            self.series[*si].on_pointer_enter(&mut self.st.scene, p);
             if !active {
                 self.active_points.push((*si, p.clone()));
             }
@@ -663,14 +682,14 @@ impl Chart {
         }
         if changed {
             let rows = self.tooltip_rows(&hovered);
-            let text_paint = self.tooltip_text_paint.clone().unwrap_or_else(|| self.theme.tooltip_text_paint.clone());
+            let text_paint = self.tooltip_text_paint.unwrap_or(self.theme.tooltip_text_paint);
             let text_size = if self.tooltip_text_size < 0.0 { 16.0 } else { self.tooltip_text_size as f32 };
             let input = crate::tooltip::TooltipInput {
                 rows,
                 text_paint,
                 text_size,
-                view_background: self.tooltip_background_paint.as_ref(),
-                theme_background: &self.theme.tooltip_background_paint,
+                view_background: self.tooltip_background_paint,
+                theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
             };
             self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
@@ -689,7 +708,7 @@ impl Chart {
                 continue;
             }
             if let Some(s) = self.series.get(si) {
-                s.on_pointer_left(&p);
+                s.on_pointer_left(&mut self.st.scene, &p);
             }
             removed += 1;
         }
@@ -729,7 +748,7 @@ impl Chart {
     }
 
     /// The tooltip's rows: each point's texts, series name and miniature.
-    fn tooltip_rows(&self, hovered: &[(usize, Rc<Point>)]) -> Vec<TooltipRow> {
+    fn tooltip_rows(&mut self, hovered: &[(usize, Rc<Point>)]) -> Vec<TooltipRow> {
         let mut rows = Vec::with_capacity(hovered.len());
         let mut titled = false;
         for (si, p) in hovered.iter() {
@@ -740,11 +759,12 @@ impl Chart {
             if primary != IGNORE_TOOLTIP_LABEL {
                 titled = true;
             }
+            let miniature = s.miniature(&mut self.st.scene, Some(p));
             rows.push(TooltipRow {
                 secondary,
                 primary,
                 name: s.name.clone(),
-                miniature: s.miniature(Some(p)),
+                miniature,
                 hover_area: p.hover_area.get(),
             });
         }
@@ -810,10 +830,7 @@ impl Chart {
             self.legend.hide(&mut self.st);
             return;
         }
-        let text_paint = match &self.legend_text_paint {
-            Some(p) => p.clone(),
-            None => self.theme.legend_text_paint.clone(),
-        };
+        let text_paint = self.legend_text_paint.unwrap_or(self.theme.legend_text_paint);
         let input = crate::legend::LegendInput {
             position: self.legend_position,
             control_size: self.st.control_size,
@@ -822,7 +839,7 @@ impl Chart {
             text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
             theme: &self.theme,
         };
-        self.legend_size = self.legend.measure(&input);
+        self.legend_size = self.legend.measure(&mut self.st.scene, &input);
         match self.legend_position {
             LegendPosition::Top => *ts += self.legend_size.1,
             LegendPosition::Left => *ls += self.legend_size.0,
@@ -831,7 +848,7 @@ impl Chart {
             LegendPosition::Hidden => {}
         }
         let location = self.legend_location();
-        self.legend.draw(&mut self.st, self.legend_background_paint.as_ref(), location);
+        self.legend.draw(&mut self.st, self.legend_background_paint, location);
     }
 
     /// Chart.GetLegendPosition.
@@ -852,9 +869,57 @@ impl Chart {
         if self.st.canvas.valid {
             return false;
         }
-        rec.reset(self.width.ceil() as i32, self.height.ceil() as i32);
+        rec.reset(self.width.ceil() as i32, self.height.ceil() as i32, self.st.scene.gradients > 0);
         let bg = self.background.unwrap_or(Color::rgb(255, 255, 255));
-        self.st.canvas.draw_frame(rec, bg);
+        self.st.canvas.draw_frame(&mut self.st.scene, rec, bg);
         true
+    }
+
+    /// Everything the chart holds in its scene (the collector's roots).
+    fn trace(&self, m: &mut Marker) {
+        self.st.canvas.trace(m);
+        for a in self.x_axes.iter().chain(self.y_axes.iter()) {
+            a.trace(m);
+        }
+        for s in self.series.iter().chain(self.removed_series.iter()) {
+            s.trace(m);
+        }
+        for s in self.sections.iter() {
+            s.trace(m);
+        }
+        if let Some(t) = &self.title {
+            t.trace(m);
+        }
+        if let Some(f) = &self.draw_margin_frame {
+            f.trace(m);
+        }
+        self.legend.trace(m);
+        self.tooltip.trace(m);
+        for p in [
+            self.legend_text_paint,
+            self.legend_background_paint,
+            self.tooltip_text_paint,
+            self.tooltip_background_paint,
+            Some(self.theme.tooltip_text_paint),
+            Some(self.theme.legend_text_paint),
+            Some(self.theme.tooltip_background_paint),
+        ] {
+            m.paint_opt(p);
+        }
+        // the hovered points: a point removed from its series keeps its visual until the pointer leaves it
+        for (_, p) in self.active_points.iter() {
+            p.trace(m);
+        }
+    }
+
+    /// Collects what the chart no longer reaches, when enough was allocated since the last collection (or always,
+    /// `force`). Runs at the end of an engine call, when nothing is held outside the chart.
+    pub fn collect(&mut self, force: bool) {
+        if force || self.st.scene.wants_collection() {
+            // the scene leaves the chart while the chart marks its roots
+            let mut sc = std::mem::take(&mut self.st.scene);
+            sc.collect(|m| self.trace(m));
+            self.st.scene = sc;
+        }
     }
 }

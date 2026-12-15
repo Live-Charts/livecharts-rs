@@ -363,86 +363,76 @@ impl Lerp for Padding {
 }
 
 /// MotionProperty<T>.
+#[derive(Clone, Copy)]
 pub struct Motion<T: Lerp> {
-    from: Cell<T>,
-    to: Cell<T>,
-    start: Cell<f32>,
-    end: Cell<f32>,
-    completed: Cell<bool>,
-    anim: Cell<Option<Anim>>,
+    from: T,
+    to: T,
+    start: f32,
+    end: f32,
+    completed: bool,
+    anim: Option<Anim>,
 }
 
 impl<T: Lerp> Motion<T> {
     pub fn new(v: T) -> Motion<T> {
-        Motion {
-            from: Cell::new(v),
-            to: Cell::new(v),
-            start: Cell::new(0.0),
-            end: Cell::new(0.0),
-            completed: Cell::new(true),
-            anim: Cell::new(None),
-        }
+        Motion { from: v, to: v, start: 0.0, end: 0.0, completed: true, anim: None }
     }
 
     /// GetMovement(animatable): `valid` is the owner's IsValid flag (set to false while the transition runs).
-    pub fn get(&self, valid: &Cell<bool>) -> T {
-        let anim = match self.anim.get() {
+    pub fn get(&mut self, valid: &mut bool) -> T {
+        let anim = match self.anim {
             Some(a) if a.easing.is_some() => a,
             _ => {
-                if !self.completed.get() {
-                    self.completed.set(true);
-                }
-                return self.to.get();
+                self.completed = true;
+                return self.to;
             }
         };
         let global_time = now();
-        let delta = self.end.get() - self.start.get();
-        let mut p = (global_time as f32 - self.start.get()) / delta;
+        let delta = self.end - self.start;
+        let mut p = (global_time as f32 - self.start) / delta;
         if delta <= 0.0 || p > 1.0 {
-            if !self.completed.get() {
-                self.completed.set(true);
-            }
-            return self.to.get();
+            self.completed = true;
+            return self.to;
         }
-        valid.set(false);
+        *valid = false;
         if p >= 1.0 {
             p = 1.0;
         }
-        T::lerp(self.from.get(), self.to.get(), anim.easing.unwrap().apply(p))
+        T::lerp(self.from, self.to, anim.easing.unwrap().apply(p))
     }
 
     /// SetMovement(value, animatable).
-    pub fn set(&self, value: T, valid: &Cell<bool>) {
+    pub fn set(&mut self, value: T, valid: &mut bool) {
         let from = self.get(valid);
-        self.from.set(from);
-        self.to.set(value);
+        self.from = from;
+        self.to = value;
         // SetTimeLine
-        if let Some(a) = self.anim.get() {
+        if let Some(a) = self.anim {
             let t = now();
-            self.completed.set(false);
-            self.start.set(t as f32);
-            self.end.set((t + a.duration) as f32);
+            self.completed = false;
+            self.start = t as f32;
+            self.end = (t + a.duration) as f32;
         }
-        valid.set(false);
+        *valid = false;
     }
 
-    pub fn finish(&self) {
-        self.end.set(0.0);
+    pub fn finish(&mut self) {
+        self.end = 0.0;
     }
 
-    pub fn set_anim(&self, a: Option<Anim>) {
-        self.anim.set(a);
+    pub fn set_anim(&mut self, a: Option<Anim>) {
+        self.anim = a;
     }
 
-    pub fn copy_from(&self, o: &Motion<T>) {
-        self.from.set(o.from.get());
-        self.to.set(o.to.get());
-        self.start.set(o.start.get());
-        self.end.set(o.end.get());
-        self.anim.set(o.anim.get());
+    pub fn copy_from(&mut self, o: &Motion<T>) {
+        self.from = o.from;
+        self.to = o.to;
+        self.start = o.start;
+        self.end = o.end;
+        self.anim = o.anim;
     }
 
     pub fn to_value(&self) -> T {
-        self.to.get()
+        self.to
     }
 }

@@ -76,7 +76,10 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind
-shows.
+shows. A chart's geometries, paints and segments live in its scene, which collects what the
+chart no longer reaches every so often (`crates/livecharts-core/src/scene.rs`): before a stream reads the heap, every
+scene collects (`api::collect`, as a .NET leak test runs `GC.Collect` first), so garbage not collected yet does not
+count as a leak.
 
 ```sh
 cargo run --profile bench-native -p conformance -- leak --references artifacts/references \

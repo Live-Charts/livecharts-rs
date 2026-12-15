@@ -1,9 +1,9 @@
 //! Visual states (LiveChartsCore/VisualStates): a series' named sets of property values (the theme's "Hover"),
 //! applied to a point's visual and restored when they are cleared.
 
-use crate::drawing::{Geom, Paint, Shadow};
+use crate::drawing::Shadow;
 use crate::motion::Pt;
-use std::rc::Rc;
+use crate::scene::{GeomId, Marker, PaintId, Scene};
 
 /// The drawn properties a state can set (DrawnGeometry's and BaseLabelGeometry's, by their C# name).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,7 +39,7 @@ impl Prop {
 pub enum Value {
     F32(f32),
     Pt(Pt),
-    Paint(Option<Rc<Paint>>),
+    Paint(Option<PaintId>),
     Shadow(Option<Shadow>),
 }
 
@@ -67,32 +67,60 @@ pub struct StatesTracker {
     originals: Vec<(Prop, Value)>,
 }
 
-fn get(g: &Geom, p: Prop) -> Value {
+impl Value {
+    fn trace(&self, m: &mut Marker) {
+        if let Value::Paint(p) = self {
+            m.paint_opt(*p);
+        }
+    }
+}
+
+impl State {
+    /// The paints the state's setters hold.
+    pub fn trace(&self, m: &mut Marker) {
+        self.setters.iter().for_each(|(_, v)| v.trace(m));
+    }
+}
+
+impl StatesTracker {
+    /// The original values it keeps (paints).
+    pub fn trace(&self, m: &mut Marker) {
+        self.originals.iter().for_each(|(_, v)| v.trace(m));
+    }
+}
+
+fn get(sc: &Scene, g: GeomId, p: Prop) -> Value {
+    let g = &sc.geoms[g];
     // the motion's target (ToValue): a property mid-animation restores to where it was heading
     match p {
         Prop::Opacity => Value::F32(g.opacity.to_value()),
         Prop::ScaleTransform => Value::Pt(g.scale.to_value()),
         Prop::TextSize => Value::F32(g.text_size.to_value()),
         Prop::DropShadow => Value::Shadow(g.drop_shadow_target()),
-        Prop::Fill => Value::Paint(g.fill.borrow().clone()),
-        Prop::Stroke => Value::Paint(g.stroke.borrow().clone()),
-        Prop::Paint => Value::Paint(g.with_label(|l| l.paint.clone())),
+        Prop::Fill => Value::Paint(g.fill),
+        Prop::Stroke => Value::Paint(g.stroke),
+        Prop::Paint => Value::Paint(g.label_ref().paint),
     }
 }
 
-fn set(g: &Geom, p: Prop, v: &Value) {
+fn set(sc: &mut Scene, g: GeomId, p: Prop, v: &Value) {
     match (p, v) {
-        (Prop::Opacity, Value::F32(x)) => g.set_opacity(*x),
-        (Prop::ScaleTransform, Value::Pt(x)) => g.set_scale(*x),
-        (Prop::TextSize, Value::F32(x)) => g.set_text_size(*x),
-        (Prop::DropShadow, Value::Shadow(x)) => g.set_drop_shadow(*x),
-        (Prop::Fill | Prop::Paint, Value::Paint(x)) => g.set_fill(x.clone()),
-        (Prop::Stroke, Value::Paint(x)) => g.set_stroke(x.clone()),
+        (Prop::Opacity, Value::F32(x)) => sc.geoms[g].set_opacity(*x),
+        (Prop::ScaleTransform, Value::Pt(x)) => sc.geoms[g].set_scale(*x),
+        (Prop::TextSize, Value::F32(x)) => sc.geoms[g].set_text_size(*x),
+        (Prop::DropShadow, Value::Shadow(x)) => sc.geoms[g].set_drop_shadow(*x),
+        (Prop::Fill | Prop::Paint, Value::Paint(x)) => sc.set_fill(g, *x),
+        (Prop::Stroke, Value::Paint(x)) => sc.set_stroke(g, *x),
         _ => {}
     }
 }
 
 impl VisualStates {
+    /// The paints the states' setters hold.
+    pub fn trace(&self, m: &mut Marker) {
+        self.states.iter().for_each(|s| s.trace(m));
+    }
+
     fn get(&self, name: &str) -> Option<&State> {
         self.states.iter().find(|s| s.name == name)
     }
@@ -111,26 +139,30 @@ impl VisualStates {
     }
 
     /// VisualStatesDictionary.SetState (a state that is not defined throws in C#: callers check `has`).
-    pub fn set_state(&self, name: &str, g: &Geom) {
+    pub fn set_state(&self, name: &str, sc: &mut Scene, g: GeomId) {
         let Some(state) = self.get(name) else { return };
-        let mut tracker = g.states.borrow_mut();
-        let t = tracker.get_or_insert_with(Default::default);
+        let mut t = sc.geoms[g].states.take().unwrap_or_default();
         for (p, v) in state.setters.iter() {
             if !t.originals.iter().any(|(q, _)| q == p) {
-                t.originals.push((*p, get(g, *p)));
+                t.originals.push((*p, get(sc, g, *p)));
             }
-            set(g, *p, v);
+            set(sc, g, *p, v);
         }
         if !t.active.iter().any(|a| a == name) {
             t.active.push(name.to_string());
         }
+        sc.geoms[g].states = Some(t);
     }
 
     /// VisualStatesDictionary.ClearState: each property goes back to the last other active state's value, or to
     /// its original value.
-    pub fn clear_state(&self, name: &str, g: &Geom) {
-        let mut tracker = g.states.borrow_mut();
-        let Some(t) = tracker.as_mut() else { return };
+    pub fn clear_state(&self, name: &str, sc: &mut Scene, g: GeomId) {
+        let Some(mut t) = sc.geoms[g].states.take() else { return };
+        self.clear_tracked(name, sc, g, &mut t);
+        sc.geoms[g].states = Some(t);
+    }
+
+    fn clear_tracked(&self, name: &str, sc: &mut Scene, g: GeomId, t: &mut StatesTracker) {
         if !t.active.iter().any(|a| a == name) {
             return;
         }
@@ -152,7 +184,7 @@ impl VisualStates {
                 }
             }
             if let Some(v) = value {
-                set(g, p, &v);
+                set(sc, g, p, &v);
             }
         }
         t.active.retain(|a| a != name);

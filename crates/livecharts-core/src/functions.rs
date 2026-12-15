@@ -34,7 +34,7 @@ impl<'a> Args<'a> {
 
 /// A registered function: the label's names in, a value out (text is used as it is; any other value as an
 /// expression's result would be, `object.ToString()`). An error fails the label as an exception in a C# formatter
-/// would.
+/// would. `Rc`: the host's closure, shared by the registry and the call in progress (it may unregister itself).
 pub type HostFunction = Rc<dyn Fn(&Args) -> Result<Val, String>>;
 
 thread_local! {

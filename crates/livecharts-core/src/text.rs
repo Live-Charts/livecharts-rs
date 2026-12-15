@@ -23,6 +23,8 @@ pub struct Typeface {
     pub request: Option<String>,
 }
 
+/// The text caches. Typefaces and shaped advances are `Rc`: interned, immutable once built, shared by every paint
+/// and label that uses them (no cycle, no scene ids).
 #[derive(Default)]
 struct Backend {
     default: Option<Rc<Typeface>>,

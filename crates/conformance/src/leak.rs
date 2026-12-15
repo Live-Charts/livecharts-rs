@@ -138,6 +138,8 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                 }
             }
             if (i + 1) % PERIOD == 0 && i + 1 >= PERIOD * WARM_UP {
+                // what the chart no longer reaches is garbage, not a leak: collect it before reading the heap
+                api::collect()?;
                 let live = alloc::live() as i64;
                 match baseline {
                     None => baseline = Some(live),
