@@ -55,7 +55,14 @@ pub enum Kind {
     /// cubic curves with their control points at the middle X. Its Color stays LvcColor.Empty (the paint's color):
     /// the link and node color mappers are functions, not in the spec.
     Ribbon,
+    /// LandAreaGeometry: a map's land contour (or the globe's disc), a path the map builds when it measures
+    /// ([`KindState::Land`]).
+    Land,
 }
+
+/// The recorder's per-frame path key of a land geometry (CommandBuffer.Path caches an SKPath per frame by its
+/// identity: a land drawn by its fill and its stroke is defined once).
+const LAND_PATH_KEY: u32 = 0x8000_0000;
 
 /// The indexes of BaseCandlestickGeometry's own motion properties in [`KindState::Values`].
 pub const OPEN: usize = 0;
@@ -279,6 +286,8 @@ pub enum KindState {
     Color(Box<Motion<Color>>),
     /// A sankey ribbon's SourceX, SourceY0, SourceY1, TargetX, TargetY0 and TargetY1 ([`SOURCE_X`]...).
     Ribbon(Box<[Motion<f32>; 6]>),
+    /// A land's path (LandAreaGeometry's base SKPath), in the recorder's verbs: MOVE, LINE, CLOSE, ADD_CIRCLE.
+    Land(Box<Vec<f32>>),
 }
 
 /// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
@@ -355,6 +364,7 @@ impl Geom {
                 }
                 Kind::ColoredRect => KindState::Color(Box::new(Motion::new(Background::EMPTY.color))),
                 Kind::Ribbon => KindState::Ribbon(Box::new(std::array::from_fn(|_| Motion::new(0.0)))),
+                Kind::Land => KindState::Land(Box::default()),
                 _ => KindState::None,
             },
         }
@@ -1900,7 +1910,7 @@ impl MotionCanvas {
 
     /// CoreMotionCanvas.DrawFrame with a SkiaSharpDrawingContext (background cleared first).
     pub fn draw_frame(&mut self, sc: &mut Scene, rec: &mut Recorder, background: Color) {
-        rec.clear(background); // OnBeginDraw: an opaque background is Clear(color)
+        rec.background(background); // OnBeginDraw
         let mut ctx = Ctx { rec, sc, active_paint: None, active_skia: None, active_opacity: 1.0 };
         let mut is_valid = true;
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -2133,6 +2143,17 @@ impl Ctx<'_> {
                 self.rec.path_commands(&[verb::MOVE, sx, sy0, verb::CUBIC, mx, sy0, mx, ty0, tx, ty0]);
                 self.rec.path_commands(&[verb::LINE, tx, ty1, verb::CUBIC, mx, ty1, mx, sy1, sx, sy1, verb::CLOSE]);
                 let id = self.rec.end_path(path);
+                let p = self.skia_state();
+                self.rec.draw_path(&p, id);
+            }
+            Kind::Land => {
+                // LandAreaGeometry.Draw: the cached base path (the viewport transform is the identity: no zoom or
+                // pan in this port)
+                let KindState::Land(path) = &self.sc.geoms[g].state else { unreachable!() };
+                if path.is_empty() {
+                    return;
+                }
+                let id = self.rec.static_path(LAND_PATH_KEY | g.key(), path);
                 let p = self.skia_state();
                 self.rec.draw_path(&p, id);
             }
