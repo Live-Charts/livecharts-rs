@@ -109,12 +109,14 @@ All run in CI (`.github/workflows/wasm.yml`):
 
 ## Size budgets
 
-Bytes, raw and brotli (quality 11), with some headroom over the sizes when the package was added:
+Bytes, raw and brotli (quality 11, window 24, Node's zlib), with some headroom over the sizes when the package was
+added (the same on macOS and in CI):
 
 | asset | raw | budget | brotli | budget |
 |---|---:|---:|---:|---:|
-| `livecharts.wasm` | 1,081,859 | 1,140,000 | 320,786 | 336,000 |
-| the JS (`src/*.js`: runtime, scheduler, view, text, painter) | 127,0xx | 135,000 | 33,9xx | 36,000 |
-| `world.geojson` (loaded only with a map) | 178,383 | 180,000 | 38,5xx | 40,000 |
+| `livecharts.wasm` | 1,081,859 | 1,140,000 | 320,525 | 336,000 |
+| the JS (`src/*.js`: runtime, scheduler, view, text, painter; not minified) | 127,002 | 135,000 | 33,901 | 36,000 |
+| `world.geojson` (loaded only with a map) | 178,383 | 180,000 | 38,517 | 40,000 |
 
-CI fails when an asset is over its budget. A budget is raised on purpose, with the reason in the pull request.
+A page without a map loads 354.4 KB brotli, one with a map 392.9 KB. CI fails when an asset is over its budget. A
+budget is raised on purpose, with the reason in the pull request.

@@ -1,7 +1,8 @@
 //! The livecharts-core engine as a wasm module (wasm32-unknown-unknown). The exports are the spike's browser
 //! engine ABI (`lvc_*`, strings as UTF-16 pointer + length), so the same page script, text functions (`lvc_js_*`)
 //! and painter drive it; web/lvc-rust-glue.js stands in for the Emscripten glue and runs the 50 ms update throttle.
-//! PLAN.md step 13 turns this into the wasm package with its JS API.
+//! The wasm package (packages/livecharts-web, PLAN.md step 13) is the JS API over these exports: its runtime calls
+//! them through the same panic guard, and its conformance test runs the corpus through them.
 
 use livecharts_core::{api, with, Error};
 use std::cell::RefCell;
