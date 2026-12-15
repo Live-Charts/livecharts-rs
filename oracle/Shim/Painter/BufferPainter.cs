@@ -14,6 +14,19 @@ public sealed class BufferPainter
     private readonly Dictionary<int, object?> _resources = [];
     private readonly SKPaint _paint = new();
 
+    /// <summary>
+    /// Resolves the typeface of a <c>Typeface</c> op (family, weight, width, slant) instead of the platform's font
+    /// manager; null = the recorded origin (default, by family name, by character). The oracle paints with the font
+    /// files its text measurements came from.
+    /// </summary>
+    public Func<string, SKFontStyle, SKTypeface?>? ResolveTypeface { get; set; }
+
+    /// <summary>
+    /// The frames' glyph ids are code points (a text backend without glyph tables, as the browser's), not glyph ids
+    /// of the typeface: each is mapped through the font's typeface before drawing.
+    /// </summary>
+    public bool GlyphsAreCodePoints { get; set; }
+
     /// <summary>Paints <paramref name="buffer"/> (one frame) on <paramref name="canvas"/>.</summary>
     public void Paint(SKCanvas canvas, ReadOnlySpan<float> buffer)
     {
@@ -144,7 +157,7 @@ public sealed class BufferPainter
                     r.Skip(3); // resolved weight, width, slant
                     r.Text();  // resolved family
                     var style = new SKFontStyle(weight, width, (SKFontStyleSlant)slant);
-                    _resources[id] = origin switch
+                    _resources[id] = ResolveTypeface?.Invoke(name, style) ?? origin switch
                     {
                         TypefaceOrigin.Default => SKTypeface.Default,
                         TypefaceOrigin.FamilyName => SKTypeface.FromFamilyName(name, style),
@@ -209,6 +222,8 @@ public sealed class BufferPainter
                     var positions = new SKPoint[n];
                     for (var i = 0; i < n; i++) positions[i] = new SKPoint(r.F(), r.F());
                     r.Text();
+                    if (GlyphsAreCodePoints && font.Typeface is { } face)
+                        for (var i = 0; i < n; i++) glyphs[i] = face.GetGlyph(glyphs[i]);
                     using var builder = new SKTextBlobBuilder();
                     var run = builder.AllocatePositionedRun(font, n);
                     run.SetGlyphs(glyphs);
