@@ -312,6 +312,7 @@ impl Chart {
         let mut ts = 0f32;
         let mut bs = 0f32;
         let mut ls = 0f32;
+        let mut rs = 0f32;
         if let Some(t) = self.title.as_mut() {
             t.apply_theme();
             let size = t.hit_box_size();
@@ -340,17 +341,33 @@ impl Chart {
             let ns = a.get_name_label_size();
             let s = a.get_possible_size(dms);
             a.size = s;
-            // Position Start, not inline
-            a.name_desired_size = crate::axis::Rect { x: 0.0, y: ch - bs - ns.1, w: cw, h: ns.1 };
-            a.labels_desired_size = crate::axis::Rect { x: 0.0, y: a.name_desired_size.y - s.1, w: cw, h: s.1 };
-            a.yo = m.b + s.1 * 0.5 + ns.1;
-            bs += s.1 + ns.1;
-            m.b = bs;
-            if s.0 * 0.5 > m.l {
-                m.l = s.0 * 0.5;
-            }
-            if s.0 * 0.5 > m.r {
-                m.r = s.0 * 0.5;
+            // InLineNamePlacement is not ported (false)
+            if a.position_start {
+                // X Bottom
+                a.name_desired_size = crate::axis::Rect { x: 0.0, y: ch - bs - ns.1, w: cw, h: ns.1 };
+                a.labels_desired_size = crate::axis::Rect { x: 0.0, y: a.name_desired_size.y - s.1, w: cw, h: s.1 };
+                a.yo = m.b + s.1 * 0.5 + ns.1;
+                bs += s.1 + ns.1;
+                m.b = bs;
+                if s.0 * 0.5 > m.l {
+                    m.l = s.0 * 0.5;
+                }
+                if s.0 * 0.5 > m.r {
+                    m.r = s.0 * 0.5;
+                }
+            } else {
+                // X Top
+                a.name_desired_size = crate::axis::Rect { x: 0.0, y: ts, w: cw, h: ns.1 };
+                a.labels_desired_size = crate::axis::Rect { x: 0.0, y: ts + ns.1, w: cw, h: s.1 };
+                a.yo = ts + s.1 * 0.5 + ns.1;
+                ts += s.1 + ns.1;
+                m.t = ts;
+                if ls + s.0 * 0.5 > m.l {
+                    m.l = ls + s.0 * 0.5;
+                }
+                if rs + s.0 * 0.5 > m.r {
+                    m.r = rs + s.0 * 0.5;
+                }
             }
         }
         for a in self.y_axes.iter_mut() {
@@ -368,11 +385,21 @@ impl Chart {
             let s = a.get_possible_size(dms);
             a.size = s;
             let w = s.0;
-            a.name_desired_size = crate::axis::Rect { x: ls, y: 0.0, w: ns.0, h: ch };
-            a.labels_desired_size = crate::axis::Rect { x: ls + ns.0, y: 0.0, w: s.0, h: ch };
-            a.xo = ls + w * 0.5 + ns.0;
-            ls += w + ns.0;
-            m.l = ls;
+            if a.position_start {
+                // Y Left
+                a.name_desired_size = crate::axis::Rect { x: ls, y: 0.0, w: ns.0, h: ch };
+                a.labels_desired_size = crate::axis::Rect { x: ls + ns.0, y: 0.0, w: s.0, h: ch };
+                a.xo = ls + w * 0.5 + ns.0;
+                ls += w + ns.0;
+                m.l = ls;
+            } else {
+                // Y Right
+                a.name_desired_size = crate::axis::Rect { x: cw - rs - ns.0, y: 0.0, w: ns.0, h: ch };
+                a.labels_desired_size = crate::axis::Rect { x: a.name_desired_size.x - s.0, y: 0.0, w: s.0, h: ch };
+                a.xo = rs + w * 0.5 + ns.0;
+                rs += w + ns.0;
+                m.r = rs;
+            }
             if s.1 * 0.5 > m.t {
                 m.t = s.1 * 0.5;
             }
@@ -454,6 +481,7 @@ impl Chart {
             if a.is_visible {
                 a.invalidate(&mut self.st);
             }
+            a.remove_old_paints(&mut self.st);
         }
 
         // RegisterClipZones

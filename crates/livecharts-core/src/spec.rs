@@ -1,21 +1,34 @@
 //! The JSON spec (spec/SPEC.md), the subset the port runs: a cartesian chart (or a layout of them) with line, step
 //! line, column, scatter and stacked (area, step area, column) series over numbers, ObservableValue,
-//! ObservablePoint, WeightedPoint or object models (with a mapping), "axis" axes, a "label" title, a draw margin
-//! frame and "defaults"; the update operations append / insert / remove / replace / clear / set / addSeries /
-//! removeSeries. Anything else is rejected with a message, so a spec never renders differently in silence.
+//! ObservablePoint, WeightedPoint, DateTimePoint, TimeSpanPoint or object models (with a mapping), "axis",
+//! "dateTimeAxis", "timeSpanAxis" and "logarithmicAxis" axes, a "label" title, a draw margin
+//! frame, "resources" and "defaults"; the update operations append / insert / remove / replace / clear / set (on
+//! series and axes) / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
+//! differently in silence.
 
-use crate::axis::Axis;
+use crate::axis::{Axis, Labeler};
 use crate::chart::{Chart, DrawMarginFrame, Title};
 use crate::drawing::DashEffect;
 use crate::expr::{Expr, Val};
+use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
 use crate::motion::{Color, Easing, Padding};
 use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
+use crate::template::{self, Template};
 use crate::{Document, Engine};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 type R<T> = Result<T, String>;
+
+/// What a spec id names in its chart.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Target {
+    Chart,
+    Series(usize),
+    XAxis(usize),
+    YAxis(usize),
+}
 
 fn num(v: &Json, what: &str) -> R<f64> {
     v.as_f64().ok_or_else(|| format!("'{what}' must be a number"))
@@ -103,6 +116,116 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
     Ok(Some(p))
 }
 
+/// Spec.Resolve: a "$name" string is the value of the spec's "resources" entry (anywhere in the tree, as the
+/// oracle resolves every value it converts).
+fn resolve(v: &Json, res: &[(String, Json)]) -> Json {
+    match v {
+        Json::Str(s) if s.len() > 1 && s.starts_with('$') => {
+            res.iter().find(|(k, _)| k == &s[1..]).map(|(_, r)| r.clone()).unwrap_or_else(|| v.clone())
+        }
+        Json::Arr(a) => Json::Arr(a.iter().map(|x| resolve(x, res)).collect()),
+        Json::Obj(o) => Json::Obj(
+            o.iter().map(|(k, x)| (k.clone(), if k == "resources" { x.clone() } else { resolve(x, res) })).collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
+/// TimeSpan from a spec value: a number is milliseconds (TimeSpan.FromMilliseconds), a string is
+/// TimeSpan.Parse (invariant): [-]d or [-][d.]hh:mm[:ss[.fffffff]].
+fn time_span(v: &Json, what: &str) -> R<i64> {
+    let bad = || format!("'{what}' must be a time span");
+    match v {
+        Json::Num(ms) => Ok((ms * TICKS_PER_MS as f64) as i64),
+        Json::Str(s) => {
+            let t = s.trim();
+            let (neg, t) = match t.strip_prefix('-') {
+                Some(r) => (true, r),
+                None => (false, t),
+            };
+            let int = |x: &str| x.parse::<i64>().map_err(|_| bad());
+            let ticks = if !t.contains(':') {
+                int(t)? * TICKS_PER_DAY
+            } else {
+                let parts: Vec<&str> = t.split(':').collect();
+                if parts.len() > 3 {
+                    return Err(bad());
+                }
+                let (days, hours) = match parts[0].split_once('.') {
+                    Some((d, h)) => (int(d)?, int(h)?),
+                    None => (0, int(parts[0])?),
+                };
+                let minutes = int(parts[1])?;
+                let (seconds, fraction) = match parts.get(2) {
+                    None => (0, 0),
+                    Some(sec) => match sec.split_once('.') {
+                        Some((sv, f)) => {
+                            if f.is_empty() || f.len() > 7 || !f.bytes().all(|c| c.is_ascii_digit()) {
+                                return Err(bad());
+                            }
+                            (int(sv)?, int(f)? * 10i64.pow(7 - f.len() as u32))
+                        }
+                        None => (int(sec)?, 0),
+                    },
+                };
+                if hours > 23 || minutes > 59 || seconds > 59 {
+                    return Err(bad());
+                }
+                days * TICKS_PER_DAY + ((hours * 60 + minutes) * 60 + seconds) * TICKS_PER_SECOND + fraction
+            };
+            Ok(if neg { -ticks } else { ticks })
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// DateTime.Parse(s, InvariantCulture, RoundtripKind), the ISO forms: yyyy-MM-dd[THH:mm[:ss[.fffffff]]][Z].
+fn date_time(v: &Json, what: &str) -> R<i64> {
+    let bad = || format!("'{what}': only ISO dates (yyyy-MM-dd[THH:mm[:ss[.f]]][Z]) are in the Rust port yet");
+    let s = v.as_str().ok_or_else(bad)?.trim();
+    let s = s.strip_suffix('Z').unwrap_or(s);
+    let (date, time) = match s.split_once('T') {
+        Some((d, t)) => (d, Some(t)),
+        None => (s, None),
+    };
+    let d: Vec<&str> = date.split('-').collect();
+    if d.len() != 3 || d[0].len() != 4 {
+        return Err(bad());
+    }
+    let n = |x: &str| x.parse::<i64>().map_err(|_| bad());
+    let (y, m, day) = (n(d[0])?, n(d[1])?, n(d[2])?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || day < 1 || day > month_days[m as usize - 1] {
+        return Err(bad());
+    }
+    // days from 0001-01-01
+    let yy = y - 1;
+    let mut days = yy * 365 + yy / 4 - yy / 100 + yy / 400;
+    days += month_days[..m as usize - 1].iter().sum::<i64>() + day - 1;
+    let mut ticks = days * TICKS_PER_DAY;
+    if let Some(t) = time {
+        let span = time_span(&Json::Str(t.to_string()), what).map_err(|_| bad())?;
+        if !(0..TICKS_PER_DAY).contains(&span) || !t.contains(':') {
+            return Err(bad());
+        }
+        ticks += span;
+    }
+    Ok(ticks)
+}
+
+/// A template value: a string or {"template": "..."}.
+fn template_of(v: &Json, kind: template::Kind, what: &str) -> R<Rc<Template>> {
+    let text = match v {
+        Json::Str(s) => s.as_str(),
+        Json::Obj(_) => {
+            v.get("template").and_then(|t| t.as_str()).ok_or_else(|| format!("'{what}' must be a template"))?
+        }
+        _ => return Err(format!("'{what}' must be a template")),
+    };
+    Ok(Rc::new(Template::parse(text, kind)?))
+}
+
 fn obj(v: &Json) -> R<&Vec<(String, Json)>> {
     match v {
         Json::Obj(o) => Ok(o),
@@ -129,78 +252,204 @@ fn padding(v: &Json) -> R<Padding> {
 
 const SKIP: [&str; 3] = ["$comment", "test", "type"];
 
+/// An axis: "axis", or the scaled axes as the XAML classes build them (Ext.Axes.cs): "dateTimeAxis" (interval,
+/// dateFormatter), "timeSpanAxis" (interval, timeFormatter), "logarithmicAxis" (logBase).
 fn axis_from(v: &Json) -> R<Axis> {
     let mut a = Axis::new();
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("axis");
+    match kind {
+        "axis" => {}
+        "dateTimeAxis" | "timeSpanAxis" => {
+            let date = kind == "dateTimeAxis";
+            let interval = match v.get("interval") {
+                Some(i) => time_span(i, "interval")?,
+                None if date => TICKS_PER_DAY,
+                None => TICKS_PER_MS,
+            };
+            let (key, default, tk) = if date {
+                ("dateFormatter", "{value:d}", template::Kind::Date)
+            } else {
+                ("timeFormatter", "{value:fff}ms", template::Kind::Span)
+            };
+            let formatter = match v.get(key) {
+                Some(f) => template_of(f, tk, key)?,
+                None => Rc::new(Template::parse(default, tk)?),
+            };
+            // DateTimeAxis / TimeSpanAxis: UnitWidth = MinStep = the interval's ticks
+            a.unit_width = interval as f64;
+            a.min_step = interval as f64;
+            a.labeler = if date { Labeler::DateTime(formatter) } else { Labeler::TimeSpan(formatter) };
+        }
+        "logarithmicAxis" => {
+            let base = match v.get("logBase") {
+                Some(b) => num(b, "logBase")?,
+                None => 10.0,
+            };
+            a.set_log_base(base);
+        }
+        _ => return Err(format!("axis type '{kind}' is not in the Rust port yet")),
+    }
+    let scaled_keys: &[&str] = match kind {
+        "dateTimeAxis" => &["interval", "dateFormatter"],
+        "timeSpanAxis" => &["interval", "timeFormatter"],
+        "logarithmicAxis" => &["logBase"],
+        _ => &[],
+    };
     for (k, x) in obj(v)? {
-        if SKIP.contains(&k.as_str()) || k == "id" {
-            if k == "id" {
-                a.spec_id = x.as_str().map(String::from);
-            }
+        if SKIP.contains(&k.as_str()) || scaled_keys.contains(&k.as_str()) {
             continue;
         }
-        let key: &'static str = match k.as_str() {
-            "labels" => {
-                let arr = x.as_arr().ok_or("'labels' must be an array")?;
-                a.labels = Some(arr.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect());
-                "labels"
-            }
-            "separatorsPaint" => {
-                a.separators_paint = paint(x, crate::drawing::STYLE_STROKE, k)?;
-                "separatorsPaint"
-            }
-            "ticksPaint" => {
-                a.ticks_paint = paint(x, crate::drawing::STYLE_STROKE, k)?;
-                "ticksPaint"
-            }
-            "labelsPaint" => {
-                a.labels_paint = paint(x, crate::drawing::STYLE_TEXT, k)?;
-                "labelsPaint"
-            }
-            "separatorsAtCenter" => {
-                a.separators_at_center = boolean(x, k)?;
-                "separatorsAtCenter"
-            }
-            "ticksAtCenter" => {
-                a.ticks_at_center = boolean(x, k)?;
-                "ticksAtCenter"
-            }
-            "showSeparatorLines" => {
-                a.show_separator_lines = boolean(x, k)?;
-                "showSeparatorLines"
-            }
-            "forceStepToMin" => {
-                a.force_step_to_min = boolean(x, k)?;
-                "forceStepToMin"
-            }
-            "minStep" => {
-                a.min_step = num(x, k)?;
-                "minStep"
-            }
-            "minLimit" => {
-                a.min_limit = if x.is_null() { None } else { Some(num(x, k)?) };
-                "minLimit"
-            }
-            "maxLimit" => {
-                a.max_limit = if x.is_null() { None } else { Some(num(x, k)?) };
-                "maxLimit"
-            }
-            "textSize" => {
-                a.text_size = num(x, k)?;
-                "textSize"
-            }
-            "unitWidth" => {
-                a.unit_width = num(x, k)?;
-                "unitWidth"
-            }
-            "padding" => {
-                a.padding = padding(x)?;
-                "padding"
-            }
-            _ => return Err(format!("axis property '{k}' is not in the Rust slice")),
-        };
-        a.user_set.push(key);
+        if k == "id" {
+            a.spec_id = x.as_str().map(String::from);
+            continue;
+        }
+        axis_prop(&mut a, k, x)?;
     }
     Ok(a)
+}
+
+/// An axis property (Axis.<name>); the paints are replaced through SetPaintProperty (the old one is removed from the
+/// canvas after the next measure).
+fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
+    use crate::drawing::{STYLE_STROKE, STYLE_TEXT};
+    let set_paint =
+        |a: &mut Axis, which: fn(&mut Axis) -> &mut Option<Rc<crate::drawing::Paint>>, style: u8| -> R<()> {
+            let p = paint(x, style, k)?;
+            let mut deleting = std::mem::take(&mut a.deleting);
+            Axis::replace_paint(which(a), p, &mut deleting);
+            a.deleting = deleting;
+            Ok(())
+        };
+    let key: &'static str = match k {
+        "labels" => {
+            a.labels = if x.is_null() {
+                None
+            } else {
+                let arr = x.as_arr().ok_or("'labels' must be an array")?;
+                Some(Rc::new(arr.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect()))
+            };
+            "labels"
+        }
+        "labeler" => {
+            a.labeler =
+                if x.is_null() { Labeler::Default } else { Labeler::Template(template_of(x, template::Kind::Num, k)?) };
+            "labeler"
+        }
+        "name" => {
+            a.name = x.as_str().map(String::from);
+            "name"
+        }
+        "nameTextSize" => {
+            a.name_text_size = num(x, k)?;
+            "nameTextSize"
+        }
+        "namePadding" => {
+            a.name_padding = padding(x)?;
+            "namePadding"
+        }
+        "position" => {
+            a.position_start = match x.as_str().map(|p| p.to_ascii_lowercase()).as_deref() {
+                Some("start") => true,
+                Some("end") => false,
+                _ => return Err("'position' must be start or end".into()),
+            };
+            "position"
+        }
+        "labelsRotation" => {
+            a.labels_rotation = num(x, k)?;
+            "labelsRotation"
+        }
+        "customSeparators" => {
+            a.custom_separators = if x.is_null() {
+                None
+            } else {
+                let arr = x.as_arr().ok_or("'customSeparators' must be an array")?;
+                Some(arr.iter().map(|n| num(n, k)).collect::<R<Vec<f64>>>()?)
+            };
+            "customSeparators"
+        }
+        "namePaint" => {
+            set_paint(a, |a| &mut a.name_paint, STYLE_TEXT)?;
+            "namePaint"
+        }
+        "labelsPaint" => {
+            set_paint(a, |a| &mut a.labels_paint, STYLE_TEXT)?;
+            "labelsPaint"
+        }
+        "separatorsPaint" => {
+            set_paint(a, |a| &mut a.separators_paint, STYLE_STROKE)?;
+            "separatorsPaint"
+        }
+        "subseparatorsPaint" => {
+            set_paint(a, |a| &mut a.subseparators_paint, STYLE_STROKE)?;
+            "subseparatorsPaint"
+        }
+        "ticksPaint" => {
+            set_paint(a, |a| &mut a.ticks_paint, STYLE_STROKE)?;
+            "ticksPaint"
+        }
+        "subticksPaint" => {
+            set_paint(a, |a| &mut a.subticks_paint, STYLE_STROKE)?;
+            "subticksPaint"
+        }
+        "zeroPaint" => {
+            set_paint(a, |a| &mut a.zero_paint, STYLE_STROKE)?;
+            "zeroPaint"
+        }
+        "subseparatorsCount" => {
+            a.subseparators_count = num(x, k)? as i32;
+            "subseparatorsCount"
+        }
+        "drawTicksPath" => {
+            a.draw_ticks_path = boolean(x, k)?;
+            "drawTicksPath"
+        }
+        "separatorsAtCenter" => {
+            a.separators_at_center = boolean(x, k)?;
+            "separatorsAtCenter"
+        }
+        "ticksAtCenter" => {
+            a.ticks_at_center = boolean(x, k)?;
+            "ticksAtCenter"
+        }
+        "showSeparatorLines" => {
+            a.show_separator_lines = boolean(x, k)?;
+            "showSeparatorLines"
+        }
+        "forceStepToMin" => {
+            a.force_step_to_min = boolean(x, k)?;
+            "forceStepToMin"
+        }
+        "minStep" => {
+            a.min_step = num(x, k)?;
+            "minStep"
+        }
+        "minLimit" => {
+            a.min_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+            "minLimit"
+        }
+        "maxLimit" => {
+            a.max_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+            "maxLimit"
+        }
+        "textSize" => {
+            a.text_size = num(x, k)?;
+            "textSize"
+        }
+        "unitWidth" => {
+            a.unit_width = num(x, k)?;
+            "unitWidth"
+        }
+        "padding" => {
+            a.padding = padding(x)?;
+            "padding"
+        }
+        _ => return Err(format!("axis property '{k}' is not in the Rust port yet")),
+    };
+    if !a.user_set.contains(&key) {
+        a.user_set.push(key);
+    }
+    Ok(())
 }
 
 /// Data.ModelType: the model a series' values are (a "modelType", or inferred from the values).
@@ -211,6 +460,8 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("observableValue") => Ok(ModelKind::ObservableValue),
             Some("point") => Ok(ModelKind::ObservablePoint),
             Some("weightedPoint") => Ok(ModelKind::WeightedPoint),
+            Some("dateTimePoint") => Ok(ModelKind::DateTimePoint),
+            Some("timeSpanPoint") => Ok(ModelKind::TimeSpanPoint),
             Some("object") => Ok(ModelKind::Object),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
@@ -232,8 +483,14 @@ fn model_of(v: &Json) -> R<ModelKind> {
             if has("weight") {
                 return Ok(ModelKind::WeightedPoint);
             }
-            if has("datetime") || has("timespan") || (has("high") && has("date")) {
-                return Err("date and time models are step 2 (axes: date-time)".into());
+            if has("datetime") {
+                return Ok(ModelKind::DateTimePoint);
+            }
+            if has("timespan") {
+                return Ok(ModelKind::TimeSpanPoint);
+            }
+            if has("high") && has("date") {
+                return Err("FinancialPoint (financial series) is not in the Rust port yet".into());
             }
             if keys.len() == 2 && has("low") && has("high") {
                 return Err("RangeValue (range series) is not in the Rust port yet".into());
@@ -325,6 +582,32 @@ fn item(x: &Json, model: ModelKind) -> R<Item> {
             Json::Obj(o) => entity(Model::Object(o.clone())),
             _ => Err("an object model item must be an object".into()),
         },
+        ModelKind::DateTimePoint | ModelKind::TimeSpanPoint => {
+            // DateTimePoint: Coordinate = (DateTime.Ticks, Value), TimeSpanPoint: (TimeSpan.Ticks, Value); empty
+            // when Value is null, as an ObservablePoint without y
+            let date = model == ModelKind::DateTimePoint;
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("a date-time or time-span point is an object with named fields".into()),
+            };
+            let key = if date { "dateTime" } else { "timeSpan" };
+            if let Some((k, _)) =
+                o.iter().find(|(k, _)| !k.eq_ignore_ascii_case(key) && !k.eq_ignore_ascii_case("value"))
+            {
+                return Err(format!("point property '{k}' is not in the Rust port yet"));
+            }
+            let ticks = match field(o, key) {
+                None | Some(Json::Null) => 0,
+                Some(v) => {
+                    if date {
+                        date_time(v, key)?
+                    } else {
+                        time_span(v, key)?
+                    }
+                }
+            };
+            entity(Model::Point(Some(ticks as f64), opt_num(field(o, "value"), "value")?))
+        }
     }
 }
 
@@ -642,7 +925,12 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
     }
     for (k, x) in obj(v)? {
         match k.as_str() {
-            "chart" | "$comment" | "test" | "id" | "row" | "column" | "rowSpan" | "columnSpan" | "defaults" => {}
+            "chart" | "$comment" | "test" | "id" | "row" | "column" | "rowSpan" | "columnSpan" | "defaults"
+            | "resources" => {}
+            // host layout (HostEngine: accepted and ignored)
+            "margin" => {}
+            // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
+            "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
             "title" => c.title = Some(title_from(x)?),
             "drawMarginFrame" => {
                 if !x.is_null() {
@@ -672,7 +960,7 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
         }
     }
     if c.x_axes.len() > 1 || c.y_axes.len() > 1 {
-        return Err("one x axis and one y axis in the Rust slice".into());
+        return Err("one x axis and one y axis in the Rust port yet (multiple axes are step 4, with the legend)".into());
     }
     Ok(c)
 }
@@ -685,15 +973,35 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
     };
     let mut doc = Document { charts: Vec::new(), ids: Vec::new() };
     let mut charts = Vec::new();
+    let mut resources: Vec<(String, Json)> = match root.get("resources") {
+        Some(r) => obj(r)?.clone(),
+        None => Vec::new(),
+    };
     for (i, entry) in entries.iter().enumerate() {
-        charts.push(chart_from(entry, i, animations)?);
+        if !std::ptr::eq(*entry, &root) {
+            if let Some(r) = entry.get("resources") {
+                resources.extend(obj(r)?.iter().cloned());
+            }
+        }
+        let entry = resolve(entry, &resources);
+        charts.push(chart_from(&entry, i, animations)?);
     }
     for mut c in charts {
         let h = e.charts.len();
-        doc.ids.push((c.spec_id.clone(), h, None));
+        doc.ids.push((c.spec_id.clone(), h, Target::Chart));
         for (si, s) in c.series.iter().enumerate() {
             if let Some(id) = &s.spec_id {
-                doc.ids.push((id.clone(), h, Some(si)));
+                doc.ids.push((id.clone(), h, Target::Series(si)));
+            }
+        }
+        for (ai, a) in c.x_axes.iter().enumerate() {
+            if let Some(id) = &a.spec_id {
+                doc.ids.push((id.clone(), h, Target::XAxis(ai)));
+            }
+        }
+        for (ai, a) in c.y_axes.iter().enumerate() {
+            if let Some(id) = &a.spec_id {
+                doc.ids.push((id.clone(), h, Target::YAxis(ai)));
             }
         }
         c.loaded = true;
@@ -708,10 +1016,10 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
 fn reindex(e: &mut Engine, d: usize, h: usize) {
     let c = e.charts[h].as_ref().unwrap();
     let doc = e.documents[d].as_mut().unwrap();
-    doc.ids.retain(|(_, ch, s)| !(*ch == h && s.is_some()));
+    doc.ids.retain(|(_, ch, t)| !(*ch == h && matches!(t, Target::Series(_))));
     for (si, s) in c.series.iter().enumerate() {
         if let Some(id) = &s.spec_id {
-            doc.ids.push((id.clone(), h, Some(si)));
+            doc.ids.push((id.clone(), h, Target::Series(si)));
         }
     }
 }
@@ -740,14 +1048,18 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
     }
     let name = op.get("op").and_then(|x| x.as_str()).ok_or("an operation needs \"op\"")?;
     let target = op.get("target").and_then(|x| x.as_str()).ok_or("the Rust slice needs a \"target\"")?;
-    let (h, si) = e.documents[d]
+    let (h, t) = e.documents[d]
         .as_ref()
         .unwrap()
         .ids
         .iter()
         .find(|(id, _, _)| id == target)
-        .map(|(_, h, s)| (*h, *s))
+        .map(|(_, h, t)| (*h, *t))
         .ok_or_else(|| format!("no object with id '{target}'"))?;
+    let si = match t {
+        Target::Series(i) => Some(i),
+        _ => None,
+    };
     let chart = e.charts[h].as_mut().ok_or("the chart was removed")?;
     let index = |len: usize| -> R<usize> {
         let i = match op.get("index") {
@@ -760,6 +1072,14 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         }
         Ok(i as usize)
     };
+    if let (Target::XAxis(ai) | Target::YAxis(ai), "set") = (t, name) {
+        let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+        let v = op.get("value").ok_or("'value' is required")?;
+        let a = if matches!(t, Target::XAxis(_)) { &mut chart.x_axes[ai] } else { &mut chart.y_axes[ai] };
+        axis_prop(a, path, v)?;
+        chart.pending = true; // a property changed -> Update
+        return Ok(());
+    }
     match (name, si) {
         ("append" | "insert" | "remove" | "replace" | "clear", Some(si)) => {
             let s = &mut chart.series[si];
@@ -849,7 +1169,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             chart.pending = true;
             Ok(())
         }
-        ("addSeries", None) => {
+        ("addSeries", None) if t == Target::Chart => {
             let s = series_from(op.get("value").ok_or("'value' is required")?, &chart.defaults)?;
             match op.get("index") {
                 Some(x) => {
@@ -865,7 +1185,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             reindex(e, d, h);
             Ok(())
         }
-        ("removeSeries", None) => {
+        ("removeSeries", None) if t == Target::Chart => {
             let which = op.get("series").ok_or("'series' is required")?;
             let i = match which {
                 Json::Num(n) => {
