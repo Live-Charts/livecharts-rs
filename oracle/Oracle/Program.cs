@@ -90,6 +90,7 @@ int References_()
         var dir = Path.GetDirectoryName(path)!;
         var (json, rootElement) = Conformance.Load(path);
         var schedule = Conformance.Schedule(rootElement);
+        var steps = Conformance.StepsSchedule(rootElement);
         var pointer = Conformance.SettledPointer(rootElement) is { } p ? new[] { p.X, p.Y } : null;
         var results = new List<SuiteResult>
         {
@@ -97,9 +98,10 @@ int References_()
             Run(name, "hover", () => Conformance.Settled("hover", json, rootElement, dir)),
             Run(name, "anim", () => Conformance.Animated(json, schedule, dir)),
         };
+        if (steps is not null) results.Add(Run(name, "steps", () => Conformance.Steps(json, steps, dir)));
         // a suite that failed keeps no frames: how far it got can depend on timing
         results = [.. results.Select(r => r.Error is null ? r : r with { Frames = [] })];
-        manifest.AddRange(References.Write(outDir, name, schedule, pointer, results));
+        manifest.AddRange(References.Write(outDir, name, schedule, steps, pointer, results));
         if (painter is not null)
             foreach (var f in results.Where(r => r.Suite != "anim").SelectMany(r => r.Frames).Where(f => f.Floats.Length > 0))
             {

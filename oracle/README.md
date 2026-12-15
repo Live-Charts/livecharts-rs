@@ -45,13 +45,14 @@ For the whole corpus:
 - `manifest.tsv`: one line per spec and suite: status, frame count, float count, and a hash of all of it (the
   schedule included). **This is the only generated file that is committed** (`references/manifest.tsv`).
 
-Three suites per spec, each a fresh document:
+Three suites per spec, and a fourth for the specs with `test.steps`, each a fresh document:
 
 | suite | what | frames |
 |---|---|---|
 | `settled` | animations off, the final state (with the spec's `test.pointer` if it has one) | `settled.c<chart>` |
-| `hover` | the same with the pointer at the center of every chart: tooltips, hover states, crosshairs | `hover.c<chart>` |
+| `hover` | the same with the pointer at the center of every chart: tooltips, hover states (the hover pipeline only: no crosshair, see `steps`) | `hover.c<chart>` |
 | `anim` | animations on, the controlled clock: the intro (0 to 1200 ms, every 50 ms), or the spec's `test.animation` block with its events | `anim.c<chart>.t<ms>` |
+| `steps` | the dynamic test's steps (`test.steps`, SPEC.md 5b) as a host forwards them: pointer input through the chart's own handlers and the spec's events (which run its `on` behaviors), the update operations, reattaching the charts; animations on, the controlled clock | `steps.c<chart>.t<ms>` |
 
 ## The conformance driver
 
@@ -73,6 +74,21 @@ is measured once, in spec order.
      events (move, down, up) on the first chart; every chart measures once; a move is a hover on every chart; after
      a click, the first chart is hovered again at the point;
   2. clock = `t`; one frame per chart. A globe that is still rotating measures again after its frame.
+
+- `steps`: clock 0, animations on. Load, resize, measure. The schedule (`steps` in the reference): step k runs at
+  1000 ms, each later step `wait` ms (500 by default) after the previous one, and a frame is recorded every 50 ms
+  until 1000 ms after the last step. At a step, with the clock frozen there:
+  1. its pointer input, on the first chart, one gesture at a time: a click is move, down, up; a move is a move; a
+     drag is move, down, a move with the button down, up. Each gesture runs the chart's own handler
+     (`InvokePointerMove` draws the crosshairs, `InvokePointerDown` raises `DataPointerDown`, a pressed move pans),
+     then the pipeline that handler requested from its throttler, synchronously (the hover pipeline, or panning:
+     both throttlers are pushed out to a day, as the update throttler is), then the spec's pointer event
+     (`Runtime.Pointer`, which runs the spec's `on` behaviors);
+  2. its update operations (an operation the oracle rejects is logged and skipped on both sides);
+  3. `"reattach": true`: every chart leaves the view and comes back (`Unload`, `Load`);
+  4. every chart measures once.
+
+  The sample side of a step (`ref`) belongs to the spike's side-by-side test and is not run.
 
 The animation suites' placeholders (`$ref…`, `$vm…`) are resolved once by the oracle, with a generator seeded by the
 spec's text (`RefResolver.cs`, from the spike). The resolved operations are in the reference, so the Rust runner

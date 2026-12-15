@@ -2,12 +2,14 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using LiveChartsCore;
 using LiveChartsCore.Drawing;
+using LiveChartsCore.Kernel;
 
 namespace Oracle;
 
 /// <summary>
-/// LiveChartsCore hooks reached by reflection (from the spike's parity Driver): a synchronous pointer move. A live
-/// control runs the hover pipeline from a throttled timer; the oracle runs it at a fixed point of the schedule.
+/// LiveChartsCore hooks reached by reflection (from the spike's parity Driver): a synchronous pointer move, and the
+/// pointer throttlers run synchronously. A live control runs the hover and panning pipelines from throttled timers;
+/// the oracle runs them at a fixed point of the schedule.
 /// The members are kept for trimming (the NativeAOT build of the oracle gives the same references).
 /// </summary>
 internal static class Internals
@@ -38,6 +40,45 @@ internal static class Internals
         s_isPointerIn.SetValue(chart, true);
         ((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
     }
+
+    private static readonly FieldInfo s_isPanning = typeof(Chart).GetField("_isPanning", Any)!;
+
+    /// <summary>The chart's own PanningThrottlerUnlocked (GeoMapChart overrides Chart's).</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "the members are kept by DynamicDependency on PushOutPointerThrottlers")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the members are kept by DynamicDependency on PushOutPointerThrottlers")]
+    private static MethodInfo PanningPipeline(Type type)
+    {
+        for (var t = type; t is not null; t = t.BaseType)
+            if (t.GetMethod("PanningThrottlerUnlocked", Any | BindingFlags.DeclaredOnly, Type.EmptyTypes) is { } m) return m;
+        throw new MissingMethodException(type.Name, "PanningThrottlerUnlocked");
+    }
+
+    /// <summary>
+    /// The pointer handlers (InvokePointerMove, InvokePointerDown) call the tooltip and panning throttlers, which run
+    /// their pipeline 50 (30) ms of real time later on a pool thread, at whatever the controlled clock is then. Pushed
+    /// out to a day, they never run: the driver runs each pipeline synchronously where the throttler would
+    /// (<see cref="RunHover"/>, <see cref="RunPanning"/>), as it measures where the update throttler would.
+    /// </summary>
+    [DynamicDependency("_tooltipThrottler", typeof(Chart))]
+    [DynamicDependency("_panningThrottler", typeof(Chart))]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the members are kept by DynamicDependency")]
+    public static void PushOutPointerThrottlers(Chart chart)
+    {
+        foreach (var name in new[] { "_tooltipThrottler", "_panningThrottler" })
+            ((ActionThrottler)typeof(Chart).GetField(name, Any)!.GetValue(chart)!).ThrottlerTimeSpan = TimeSpan.FromDays(1);
+    }
+
+    /// <summary>The hover pipeline, synchronously, at the chart's last pointer position (the tooltip throttler).</summary>
+    public static void RunHover(Chart chart) => ((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
+
+    /// <summary>The panning pipeline, synchronously (the panning throttler).</summary>
+    [DynamicDependency("PanningThrottlerUnlocked", typeof(Chart))]
+    [DynamicDependency("PanningThrottlerUnlocked", typeof(GeoMapChart))]
+    public static void RunPanning(Chart chart) => ((Task)PanningPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
+
+    /// <summary>The pointer is down and has moved past the pan threshold (Chart._isPanning).</summary>
+    [DynamicDependency("_isPanning", typeof(Chart))]
+    public static bool IsPanning(Chart chart) => (bool)s_isPanning.GetValue(chart)!;
 
     /// <summary>A globe's RotateTo is still in flight: a live control measures again after every validated frame.</summary>
     [DynamicDependency("_rotation", typeof(GeoMapChart))]

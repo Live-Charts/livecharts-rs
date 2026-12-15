@@ -12,14 +12,14 @@ namespace Oracle;
 /// </summary>
 public static class References
 {
-    public static readonly string[] Suites = ["settled", "hover", "anim"];
+    public static readonly string[] Suites = ["settled", "hover", "anim", "steps"];
 
     /// <summary>
     /// The .frames format: per frame, the key as a .NET BinaryWriter string (7-bit encoded UTF-8 byte length, then
     /// the bytes), an int32 float count (little endian), then the float32 values (little endian). A count of 0 means
     /// the engine had nothing to draw (the chart did not change since its previous frame).
     /// </summary>
-    public static List<string> Write(string outDir, string name, JsonObject schedule, float[]? pointer, List<SuiteResult> results)
+    public static List<string> Write(string outDir, string name, JsonObject schedule, JsonObject? steps, float[]? pointer, List<SuiteResult> results)
     {
         var framesPath = Path.Combine(outDir, name + ".frames");
         Directory.CreateDirectory(Path.GetDirectoryName(framesPath)!);
@@ -39,6 +39,7 @@ public static class References
             var frames = new JsonArray();
             using var suiteHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             if (r.Suite == "anim") suiteHash.AppendData(Encoding.UTF8.GetBytes(schedule.ToJsonString()));
+            if (r.Suite == "steps") suiteHash.AppendData(Encoding.UTF8.GetBytes(steps!.ToJsonString()));
             long floats = 0;
             foreach (var f in r.Frames)
             {
@@ -69,6 +70,8 @@ public static class References
             ["schedule"] = schedule,
             ["suites"] = suites,
         };
+        // only specs with "test.steps" have a steps suite (their .json gains its schedule)
+        if (steps is not null) doc["steps"] = steps;
         File.WriteAllText(Path.Combine(outDir, name + ".json"), doc.ToJsonString(new JsonSerializerOptions
         {
             WriteIndented = true,
