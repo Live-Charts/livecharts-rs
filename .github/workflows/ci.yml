@@ -1,0 +1,86 @@
+name: CI
+
+# The oracle: LiveCharts (C#, the pinned submodule) produces the conformance references, and the committed manifest
+# (references/manifest.tsv) must match them. The references are cached by the pin, the oracle's sources and the
+# corpus, and uploaded as an artifact for the jobs that compare the Rust engine with them.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      pin: ${{ steps.pin.outputs.pin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: LiveCharts pin
+        id: pin
+        run: echo "pin=$(git rev-parse HEAD:external/LiveCharts2)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the oracle and its references
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            artifacts/oracle-bin
+            artifacts/references
+          key: oracle-v1-${{ runner.os }}-${{ steps.pin.outputs.pin }}-${{ hashFiles('oracle/**', 'corpus/**') }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the oracle
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: dotnet publish oracle/Oracle/Oracle.csproj -c Release -o artifacts/oracle-bin
+
+      - name: Produce the references (and PNGs of the settled and hover frames)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: dotnet artifacts/oracle-bin/oracle.dll references --out artifacts/references --pin "${{ steps.pin.outputs.pin }}" --png
+
+      - name: The references are deterministic (a second run gives the same manifest)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          dotnet artifacts/oracle-bin/oracle.dll references --out artifacts/references-again --pin "${{ steps.pin.outputs.pin }}" > /dev/null
+          diff artifacts/references/manifest.tsv artifacts/references-again/manifest.tsv
+          rm -rf artifacts/references-again
+
+      - name: Upload the references
+        uses: actions/upload-artifact@v4
+        with:
+          name: references
+          path: |
+            artifacts/references
+            !artifacts/references/png
+          retention-days: 14
+
+      - name: Upload the PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-pngs
+          path: artifacts/references/png
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: The committed manifest matches the references
+        run: |
+          if ! diff -u references/manifest.tsv artifacts/references/manifest.tsv > manifest.diff; then
+            echo "::error::references/manifest.tsv does not match the references the oracle produced. If the change is intended (a LiveCharts bump, a corpus or oracle change), commit the generated manifest from the 'references' artifact."
+            head -100 manifest.diff
+            exit 1
+          fi
+          echo "manifest OK: $(grep -vc '^#' references/manifest.tsv) lines"
