@@ -68,10 +68,24 @@ spec can check them bit-exact.
 
 ### 2. Cartesian axes: options, scales, sections, separators, paints
 
-Axis positions and colors, multiple axes, custom separator intervals, the logarithmic scale, date-time and
-time-span axes, named labels, rotated labels, axis names, sub-separators and ticks, sections (`RectangularSection`),
-dashed strokes and linear gradients in the recorder (resources: shaders, path effects).
-Specs (16): `samples/StackedBars.Groups`, `samples/Axes.ColorsAndPosition`, `samples/Axes.CustomSeparatorsInterval`, `samples/Axes.DateTimeScaled`, `samples/Axes.TimeSpanScaled`, `samples/Axes.Logarithmic`, `samples/Axes.Multiple`, `samples/Axes.Style`, `samples/Axes.LabelsRotation`, `samples/Axes.NamedLabels`, `samples/General.Sections`, `samples/General.Sections2`, `samples/Design.StrokeDashArray`, `samples/Design.LinearGradients`, `animation/Axes.ColorsAndPosition`, `animation/Axes.LabelsRotation`.
+Axis positions and colors, custom separator intervals, the logarithmic scale, date-time and time-span axes, named
+labels, rotated labels, axis names, sub-separators and ticks, sections (`RectangularSection`), and dashed strokes in
+the recorder (resources: path effects).
+Specs (14): `samples/StackedBars.Groups`, `samples/Axes.ColorsAndPosition`, `samples/Axes.CustomSeparatorsInterval`, `samples/Axes.DateTimeScaled`, `samples/Axes.TimeSpanScaled`, `samples/Axes.Logarithmic`, `samples/Axes.Style`, `samples/Axes.LabelsRotation`, `samples/Axes.NamedLabels`, `samples/General.Sections`, `samples/General.Sections2`, `samples/Design.StrokeDashArray`, `animation/Axes.ColorsAndPosition`, `animation/Axes.LabelsRotation`.
+
+samples/Axes.LabelsRotation and samples/Axes.NamedLabels pass their animation suites in step 2. Their settled
+suites hover a point (`test.pointer`), so they pass with step 4.
+
+Moved out of step 2 to step 4, because both draw a legend in every frame (`legendPosition`): samples/Axes.Multiple
+and samples/Design.LinearGradients. Multiple axes (`scalesXAt`/`scalesYAt`, the "axis" defaults) and linear
+gradients (the shader resource) move with them, since no other step 2 spec can check them bit-exact.
+
+Passing early: the settled and animation suites of samples/Axes.Paging, animation/Axes.Paging,
+samples/Lines.Zoom, samples/StepLines.Zoom and samples/VisualTest.TwoChartsOneSeries (step 12), of
+samples/Events.AddPointOnClick (step 8), the animation suite of samples/General.Tooltips and the settled suite of
+animation/General.Tooltips (step 4) pass in step 2. They needed only axis updates, or chart keys that draw nothing
+until the pointer moves (`zoomMode`, the tooltip paints and position). The specs stay in their steps for their
+other suites.
 
 ### 3. Templates, expressions and the spec-defined formatting
 
@@ -88,8 +102,8 @@ Data labels on every series kind so far, the legend and tooltip layouts (drawn t
 geometries), the hover pipeline (`FindHoveredPointsBy`, tooltip throttling on the controlled clock), visual states
 (hover styling) and crosshairs. The oracle's *hover* frames (pointer at the chart's center) start passing here.
 The range series (`rangeLine`, `rangeColumn`, `rangeRow`) and the row series (`RowSeries`, `StackedRowSeries`)
-come with their specs here.
-Specs (18): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
+come with their specs here, and so do multiple axes and linear gradients (moved from step 2 with their specs).
+Specs (20): `samples/StackedBars.Basic`, `samples/Bars.Waterfall`, `samples/Bars.Gantt`, `samples/Lines.Range`, `samples/Axes.Multiple`, `samples/Design.LinearGradients`, `samples/Bars.RowsWithLabels`, `samples/Bars.Race`, `samples/General.Legends`, `samples/General.TemplatedLegends`, `samples/General.Tooltips`, `samples/General.TemplatedTooltips`, `samples/General.ConditionalDraw`, `samples/General.MapPoints`, `samples/General.FirstChart`, `samples/Axes.Crosshairs`, `dynamic/Bars.Race`, `animation/Bars.Race`, `animation/General.Legends`, `animation/General.Tooltips`.
 
 ### 5. Pies and gauges
 
