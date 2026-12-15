@@ -35,7 +35,12 @@ pub enum Kind {
     Circle,
     Star,
     RoundRect,
+    /// RectangleGeometry (the draw margin frame).
+    Rect,
+    /// CubicBezierAreaGeometry.
     Vector,
+    /// StepLineAreaGeometry.
+    StepVector,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -133,6 +138,10 @@ impl Geom {
         })
     }
 
+    pub fn is_vector(&self) -> bool {
+        matches!(self.kind, Kind::Vector | Kind::StepVector)
+    }
+
     // ---- motion accessors (getter/setter pairs of the generated properties)
     pub fn x(&self) -> f32 {
         self.x.get(&self.valid)
@@ -222,7 +231,7 @@ impl Geom {
 
     /// CompleteTransition(null) (a vector geometry completes its segments too).
     pub fn complete_transition_all(&self) {
-        if self.kind == Kind::Vector {
+        if self.is_vector() {
             for s in self.commands.borrow().iter() {
                 s.complete_transition_all();
             }
@@ -299,7 +308,7 @@ impl Geom {
                 (b.width, b.height) // GetRotatedSize(0) returns the size as it is
             }
             Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
-            Kind::Vector => (0.0, 0.0),
+            Kind::Vector | Kind::StepVector => (0.0, 0.0),
             _ => (self.width(), self.height()),
         }
     }
@@ -781,8 +790,15 @@ impl Ctx<'_> {
                 let p = self.skia_state();
                 self.rec.draw_round_rect(&p, x, y, x + w, y + h, br.x, br.y);
             }
+            Kind::Rect => {
+                // RectangleGeometry: new SKRect { Top = Y, Left = X, Size = (Width, Height) }
+                let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+                let p = self.skia_state();
+                self.rec.draw_rect(&p, x, y, x + w, y + h);
+            }
             Kind::Star => self.draw_svg(g),
             Kind::Vector => self.draw_vector(g),
+            Kind::StepVector => self.draw_step_vector(g),
             Kind::Label => self.draw_label(g),
         }
     }
@@ -837,6 +853,67 @@ impl Ctx<'_> {
             let (xi, yi, xm, ym, xj, yj) =
                 (s.get(&s.xi), s.get(&s.yi), s.get(&s.xm), s.get(&s.ym), s.get(&s.xj), s.get(&s.yj));
             cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
+            is_valid = is_valid && s.valid.get();
+            if s.valid.get() && s.remove_on_completed.get() {
+                to_remove.push(s.clone());
+            }
+        }
+        if !to_remove.is_empty() {
+            let mut list = g.commands.borrow_mut();
+            for s in to_remove {
+                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
+                    list.remove(i);
+                }
+                is_valid = false;
+            }
+        }
+        let last = segments.last().unwrap();
+        if closing == Closing::CloseToPivot {
+            let xj = last.get(&last.xj);
+            let pivot = g.pivot.get(&g.valid);
+            cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
+        }
+        let id = self.rec.path(&cmds);
+        let p = self.skia_state();
+        self.rec.draw_path(&p, id);
+        if !is_valid {
+            g.valid.set(false);
+        }
+    }
+
+    /// VectorGeometry.Draw with StepLineAreaGeometry's open / segment / close: the first segment only opens the
+    /// path (at its end point), the next ones draw a horizontal then a vertical line to their end.
+    fn draw_step_vector(&mut self, g: &Rc<Geom>) {
+        let segments: Vec<Rc<Segment>> = g.commands.borrow().clone();
+        if segments.is_empty() {
+            return;
+        }
+        let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 6 + 8);
+        let mut is_valid = true;
+        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
+        let closing = g.closing.get();
+        for (i, s) in segments.iter().enumerate() {
+            s.valid.set(true);
+            if i == 0 {
+                match closing {
+                    Closing::NotClosed => {
+                        let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                        cmds.extend_from_slice(&[verb::MOVE, xj, yj]);
+                    }
+                    Closing::CloseToPivot => {
+                        let xj = s.get(&s.xj);
+                        let pivot = g.pivot.get(&g.valid);
+                        cmds.extend_from_slice(&[verb::MOVE, xj, pivot]);
+                        let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                        cmds.extend_from_slice(&[verb::LINE, xj, yj]);
+                    }
+                }
+            } else {
+                let (xj, yi) = (s.get(&s.xj), s.get(&s.yi));
+                cmds.extend_from_slice(&[verb::LINE, xj, yi]);
+                let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                cmds.extend_from_slice(&[verb::LINE, xj, yj]);
+            }
             is_valid = is_valid && s.valid.get();
             if s.valid.get() && s.remove_on_completed.get() {
                 to_remove.push(s.clone());
