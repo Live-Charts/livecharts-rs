@@ -236,7 +236,7 @@ impl Ticks {
             labels_size: 12.0,
             user_set: Vec::new(),
             themed: false,
-            arc: sc.geom(Kind::Arc),
+            arc: sc.geom(Kind::OpenArc),
             ticks: Vec::new(),
             free: Vec::new(),
             updates: 0,
@@ -291,7 +291,7 @@ impl Ticks {
         let sweep = complete_angle - 0.1;
         let sc = &mut st.scene;
         let arc = &mut sc.geoms[self.arc];
-        arc.state = KindState::Arc([cx, cy, initial_rotation, sweep]);
+        arc.state = KindState::OpenArc(Box::new([cx, cy, initial_rotation, sweep]));
         arc.set_x(lx + (w - ticks_diameter) * 0.5);
         arc.set_y(ly + (h - ticks_diameter) * 0.5);
         arc.set_width(ticks_diameter);

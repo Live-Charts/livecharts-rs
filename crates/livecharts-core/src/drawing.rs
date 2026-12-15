@@ -69,8 +69,8 @@ pub enum Kind {
     /// its TransformOrigin (0, 0).
     Needle,
     /// ArcGeometry (an angular gauge's ticks arc): CenterX, CenterY, StartAngle and SweepAngle in
-    /// [`KindState::Arc`] (plain properties, not animated).
-    Arc,
+    /// [`KindState::OpenArc`] (plain properties, not animated).
+    OpenArc,
     /// LandAreaGeometry: a map's land contour (or the globe's disc), a path the map builds when it measures
     /// ([`KindState::Land`]).
     Land,
@@ -297,7 +297,7 @@ pub struct Geom {
 pub enum KindState {
     None,
     /// ArcGeometry's CenterX, CenterY, StartAngle and SweepAngle.
-    Arc([f32; 4]),
+    OpenArc(Box<[f32; 4]>),
     /// LabelGeometry's text, paint and blob cache.
     Label(Box<LabelState>),
     /// The layouts' state (Stack, Table, Container kinds), set when the layout is created.
@@ -394,7 +394,7 @@ impl Geom {
                     prev_paint: None,
                     program: None,
                 })),
-                Kind::Arc => KindState::Arc([0.0; 4]),
+                Kind::OpenArc => KindState::OpenArc(Box::new([0.0; 4])),
                 Kind::PopUp => KindState::PopUp(Box::new(PopUpState {
                     wedge: 15.0,
                     wedge_thickness: 2.0,
@@ -2265,12 +2265,13 @@ impl Ctx<'_> {
                 self.rec.draw_path(&p, id);
                 self.rec.draw_circle(&p, x, y, w);
             }
-            Kind::Arc => {
+            Kind::OpenArc => {
                 // ArcGeometry.Draw: MoveTo the start on the circle of radius Width / 2, ArcTo the bounds
                 let (x, y) = self.sc.xy(g);
                 let gm = &mut self.sc.geoms[g];
                 let (w, h) = (gm.width(), gm.height());
-                let KindState::Arc([cx, cy, start, sweep]) = gm.state else { unreachable!() };
+                let KindState::OpenArc(a) = &gm.state else { unreachable!() };
+                let [cx, cy, start, sweep] = **a;
                 let r = w * 0.5;
                 const TO_RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
                 let a = (start * TO_RADIANS) as f64;

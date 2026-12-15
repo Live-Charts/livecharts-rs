@@ -2148,7 +2148,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                         _ => return Err(format!("legend property '{lk}' is not in the Rust port yet")),
                     }
                 }
-                c.legend.template = Some(t);
+                c.legend.template = Some(Box::new(t));
             }
             k if chart_type == Some("map") && MAP_KEYS.contains(&k) => {}
             "series" if chart_type == Some("map") => {}
