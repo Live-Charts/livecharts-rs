@@ -102,8 +102,9 @@ the Rust engine, any later one) implements the first two the same way, and the c
    not starting with a digit. A function that fails leaves that label empty (LiveCharts' `TryGetLabelOrLogError`).
    A function runs inside an engine call, so it must not call back into the engine: such a call returns an error
    ("the engine is busy") and does nothing, never a crash.
-   The Rust engine: `livecharts_core::functions::register_function(name, |args| ...)`, where `args.get("value")`
-   reads a name and the function returns an expression value (`Val`). The C API: `lvc_register_function`, a
+   The Rust engine: `engine.functions.register(name, |args| ...)` on an `Engine` value (or
+   `livecharts_core::api::register_function` at the FFI edge), where `args.get("value")` reads a name and the
+   function returns an expression value (`Val`). The function gets only its arguments, never the engine. The C API: `lvc_register_function`, a
    proposal (spec/CAPI.md, "Host functions"). The C# oracle has no host functions: it rejects every `@name`.
 
 ### 4a.1 Numbers

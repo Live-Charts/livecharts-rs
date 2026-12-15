@@ -3,14 +3,19 @@
 //! and painter drive it; web/lvc-rust-glue.js stands in for the Emscripten glue and runs the 50 ms update throttle.
 //! PLAN.md step 13 turns this into the wasm package with its JS API.
 
-use livecharts_core::{api, host, with, Error};
+use livecharts_core::{api, with, Error};
 use std::cell::RefCell;
 
+/// The exports' out-buffers: what the last call returned, for the page to read by pointer. FFI-edge state, next to
+/// the edge's engine ([`livecharts_core::with`]); the engine itself holds none of it.
 #[derive(Default)]
 struct Exports {
     text: Vec<u16>,
-    pending: Vec<u16>,
+    pending: Vec<i32>,
     frame: Vec<f32>,
+    /// Whether the page's host is installed in the edge's engine.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    host: bool,
 }
 
 thread_local! {
@@ -109,14 +114,21 @@ mod page {
 fn ensure_host() {
     #[cfg(target_arch = "wasm32")]
     {
-        use std::cell::Cell;
-        thread_local! { static INSTALLED: Cell<bool> = const { Cell::new(false) }; }
-        if !INSTALLED.with(|i| i.replace(true)) {
-            host::set_host(Box::new(page::PageHost));
+        if !EXPORTS.with(|x| std::mem::replace(&mut x.borrow_mut().host, true)) {
+            let _ = api::set_host(Box::new(page::PageHost));
         }
     }
+    // native builds (tests) keep the core's fake host
+}
+
+/// The page's real time in ms (performance.now), for the update throttler's statistics; 0 in native builds.
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        unsafe { page::lvc_js_now() }
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = host::default_family; // native builds (tests) keep the core's fake host
+    0.0
 }
 
 // ------------------------------------------------------------------------------------------------ memory
@@ -282,13 +294,13 @@ pub extern "C" fn lvc_measure(h: i32) -> i32 {
 /// update is pending, counted as a UI-thread call.
 #[no_mangle]
 pub extern "C" fn lvc_run_update(h: i32) -> i32 {
-    let start = host::now_ms();
+    let start = now_ms();
     if api::pending(h as usize).unwrap_or(false) {
         let _ = api::measure(h as usize);
     }
-    let spent = host::now_ms() - start;
+    let spent = now_ms() - start;
     let _ = with(|e| {
-        if let Some(Some(c)) = e.charts.get_mut(h as usize) {
+        if let Some(c) = e.charts.get_mut(h as usize) {
             c.measure_ms += spent;
             c.measure_count += 1;
         }
@@ -296,19 +308,11 @@ pub extern "C" fn lvc_run_update(h: i32) -> i32 {
     0
 }
 
-/// Charts with an update pending, for the glue's throttle timers: their handles at lvc_pending_list(); returns
-/// the count.
+/// Charts with an update pending, for the glue's throttle timers: their handles at lvc_pending_list() (i32: handles
+/// are never reused, so they outgrow 16 bits in a long-lived page); returns the count.
 #[no_mangle]
 pub extern "C" fn lvc_pending() -> i32 {
-    let list: Vec<u16> = with(|e| {
-        e.charts
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.as_ref().map(|c| c.pending).unwrap_or(false))
-            .map(|(i, _)| i as u16)
-            .collect()
-    })
-    .unwrap_or_default();
+    let list: Vec<i32> = with(|e| e.pending_charts().into_iter().map(|h| h as i32).collect()).unwrap_or_default();
     EXPORTS.with(|x| {
         let mut x = x.borrow_mut();
         x.pending = list;
@@ -317,7 +321,7 @@ pub extern "C" fn lvc_pending() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn lvc_pending_list() -> *const u16 {
+pub extern "C" fn lvc_pending_list() -> *const i32 {
     EXPORTS.with(|x| x.borrow().pending.as_ptr())
 }
 

@@ -372,7 +372,7 @@ impl Axis {
         self.labeler.clone()
     }
 
-    pub fn possible_max_label_size(&mut self, sc: &Scene) -> (f32, f32) {
+    pub fn possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
         if let Some(s) = self.possible_max_labels_size {
             return s;
         }
@@ -381,8 +381,8 @@ impl Axis {
         s
     }
 
-    fn compute_possible_max_label_size(&mut self, sc: &Scene) -> (f32, f32) {
-        let Some(paint) = self.labels_paint.map(|p| &sc.paints[p]) else { return (0.0, 0.0) };
+    fn compute_possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
+        let Some(paint) = self.labels_paint else { return (0.0, 0.0) };
         let labeler = self.actual_labeler();
         let mut max = self.max_limit.unwrap_or(self.visible_data_bounds.max);
         let mut min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
@@ -404,14 +404,21 @@ impl Axis {
         let r = self.labels_rotation as f32;
         for i in self.enumerate_separators(min, max, s) {
             // labeler(i): unlike the other calls, not guarded (a labeler that throws fails the measure in C#)
-            let m = measure_label(&labeler.label(i), self.text_size as f32, self.padding, r, paint);
+            let m = measure_label(
+                &mut sc.text,
+                &labeler.label(i),
+                self.text_size as f32,
+                self.padding,
+                r,
+                &sc.paints[paint],
+            );
             size = (if size.0 > m.0 { size.0 } else { m.0 }, if size.1 > m.1 { size.1 } else { m.1 });
         }
         size
     }
 
     /// Extensions.GetTick(axis, controlSize, bounds).
-    pub fn get_tick(&mut self, sc: &Scene, control_size: (f32, f32), bounds: Option<&Bounds>) -> (f64, f64) {
+    pub fn get_tick(&mut self, sc: &mut Scene, control_size: (f32, f32), bounds: Option<&Bounds>) -> (f64, f64) {
         let (bmin, bmax) = match bounds {
             Some(b) => (b.min, b.max),
             None => (self.visible_data_bounds.min, self.visible_data_bounds.max),
@@ -470,16 +477,16 @@ impl Axis {
     }
 
     /// GetNameLabelSize: the name measured with its size, padding and rotation (-90 on a Y axis).
-    pub fn get_name_label_size(&self, sc: &Scene) -> (f32, f32) {
-        let Some(paint) = self.name_paint.map(|p| &sc.paints[p]) else { return (0.0, 0.0) };
+    pub fn get_name_label_size(&self, sc: &mut Scene) -> (f32, f32) {
+        let Some(paint) = self.name_paint else { return (0.0, 0.0) };
         let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) else { return (0.0, 0.0) };
         let r = if self.orientation == Orientation::X { 0.0 } else { -90.0 };
-        measure_label(name, self.name_text_size as f32, self.name_padding, r, paint)
+        measure_label(&mut sc.text, name, self.name_text_size as f32, self.name_padding, r, &sc.paints[paint])
     }
 
     /// GetPossibleSize.
-    pub fn get_possible_size(&mut self, sc: &Scene, draw_margin_size: (f32, f32)) -> (f32, f32) {
-        let Some(paint) = self.labels_paint.map(|p| &sc.paints[p]) else { return (0.0, 0.0) };
+    pub fn get_possible_size(&mut self, sc: &mut Scene, draw_margin_size: (f32, f32)) -> (f32, f32) {
+        let Some(paint) = self.labels_paint else { return (0.0, 0.0) };
         let ts = self.text_size as f32;
         let labeler = self.actual_labeler();
         let (mut s, _) = self.get_tick(sc, draw_margin_size, None);
@@ -497,7 +504,7 @@ impl Axis {
         let mut h = 0f32;
         let r = self.labels_rotation as f32;
         for i in self.enumerate_separators(start, max, s) {
-            let m = measure_label(&labeler.try_label(i), ts, self.padding, r, paint);
+            let m = measure_label(&mut sc.text, &labeler.try_label(i), ts, self.padding, r, &sc.paints[paint]);
             if m.0 > w {
                 w = m.0;
             }
@@ -615,7 +622,7 @@ impl Axis {
         if !self.separators_at_center && self.orientation == Orientation::Y {
             syco = uw * 0.5;
         }
-        let (mut s, _) = self.get_tick(&st.scene, dms, None);
+        let (mut s, _) = self.get_tick(&mut st.scene, dms, None);
         if s < self.min_step {
             s = self.min_step;
         }
@@ -1112,10 +1119,10 @@ impl Axis {
         let has_rotation = ctx.has_rotation;
         let mut actual = ctx.labels_rotation;
         // the label's size before the rotation (new TTextGeometry { TextSize, Padding, Text, Paint }.Measure())
-        let paints = &sc.paints;
-        let not_rotated_height = |text: &str| -> f64 {
+        let (paints, backend) = (&sc.paints, &mut sc.text);
+        let mut not_rotated_height = |text: &str| -> f64 {
             let paint = &paints[self.labels_paint.unwrap()];
-            measure_label(text, self.text_size as f32, self.padding, 0.0, paint).1 as f64
+            measure_label(backend, text, self.text_size as f32, self.padding, 0.0, paint).1 as f64
         };
         let label = &mut sc.geoms[id];
         label.label_mut().lines_alignment = Align::Start;
@@ -1332,12 +1339,19 @@ impl Labeler {
 
 /// new TTextGeometry { Text, TextSize, RotateTransform, Padding, Paint }.Measure(): the blob size, rotated; an
 /// empty text measures (0, 0).
-pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, paint: &Paint) -> (f32, f32) {
+pub fn measure_label(
+    backend: &mut text::Text,
+    text_: &str,
+    size: f32,
+    padding: Padding,
+    rotation: f32,
+    paint: &Paint,
+) -> (f32, f32) {
     if text_.is_empty() {
         return (0.0, 0.0);
     }
-    let tf = paint.typeface();
-    let b = text::blob_array(text_, &tf, size, padding, f32::MAX);
+    let tf = paint.typeface(backend);
+    let b = text::blob_array(backend, text_, &tf, size, padding, f32::MAX);
     crate::drawing::rotated_size(b.width, b.height, rotation)
 }
 

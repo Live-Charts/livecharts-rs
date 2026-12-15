@@ -283,6 +283,8 @@ pub struct Scene {
     pub collections: u32,
     /// Whether the chart's first population was taken as live (see [`Scene::wants_collection`]).
     populated: bool,
+    /// The chart's text backend (the host's answers, cached).
+    pub text: crate::text::Text,
 }
 
 impl Scene {

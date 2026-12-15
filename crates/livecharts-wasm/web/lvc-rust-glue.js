@@ -56,8 +56,8 @@
   const schedule = () => {
     const n = exp.lvc_pending();
     if (n <= 0) return;
-    const p = exp.lvc_pending_list() >> 1;
-    const list = Array.from(heap().u16.subarray(p, p + n));
+    const p = exp.lvc_pending_list() >> 2;
+    const list = Array.from(heap().i32.subarray(p, p + n));
     for (const h of list) {
       if (waiting.has(h)) continue;
       waiting.add(h);

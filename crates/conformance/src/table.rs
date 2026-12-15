@@ -107,7 +107,8 @@ impl Host for TableHost {
     }
 
     fn now_ticks(&self) -> i64 {
-        // the driver always controls the clock, so now() never reads the wall clock: a suite that does fails
+        // the engine reads the wall clock once per call, only while the clock is not controlled; the driver always
+        // controls it, so a read means a suite ran unfrozen, and it fails
         self.miss("now(): the wall clock".into());
         0
     }

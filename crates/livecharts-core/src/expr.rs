@@ -790,7 +790,7 @@ fn call(f: Func, args: &[Expr], names: &dyn Fn(&str, Option<&str>) -> R<Val>) ->
         Func::Now if crate::motion::clock_frozen() => {
             Val::Date(621_355_968_000_000_000 + crate::motion::now() * 10_000)
         }
-        Func::Now => Val::Date(crate::host::now_ticks()),
+        Func::Now => Val::Date(crate::motion::wall_ticks()),
         Func::Date => match arg(0)? {
             Val::Date(t) => Val::Date(t),
             v => {

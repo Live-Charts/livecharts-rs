@@ -672,8 +672,12 @@ impl Scene {
         if !changed || ls.text.is_empty() {
             return ls.blobs.clone().unwrap_or_else(|| Rc::new(BlobArray::default()));
         }
-        let tf = ls.paint.map(|p| self.paints[p].typeface()).unwrap_or_else(text::default_typeface);
-        let b = Rc::new(text::blob_array(&ls.text, &tf, text_size, padding, ls.max_width));
+        let backend = &mut self.text;
+        let tf = match ls.paint {
+            Some(p) => self.paints[p].typeface(backend),
+            None => backend.default_typeface(),
+        };
+        let b = Rc::new(text::blob_array(backend, &ls.text, &tf, text_size, padding, ls.max_width));
         ls.blobs = Some(b.clone());
         ls.key = Some(key);
         ls.prev_paint = ls.paint;
@@ -1203,8 +1207,8 @@ impl Paint {
     }
 
     /// SkiaPaint.GetSKTypeface(): the paint's typeface, or the fallback (the default typeface).
-    pub fn typeface(&self) -> Rc<text::Typeface> {
-        self.typeface.clone().unwrap_or_else(text::default_typeface)
+    pub fn typeface(&self, backend: &mut text::Text) -> Rc<text::Typeface> {
+        self.typeface.clone().unwrap_or_else(|| backend.default_typeface())
     }
 
     pub fn add_geometry(&mut self, g: GeomId) {

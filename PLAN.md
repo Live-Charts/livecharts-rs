@@ -181,7 +181,10 @@ Delivery: one stacked pull request per subsystem, each keeping every suite that 
 - **4b2, the drawing layer.** Geometries, paints and segments in arenas addressed by ids.
 - **4b3, series, points and visuals.**
 - **4b4, charts and axes, and the engine as a value.** The thread-local engine and its `RefCell` become an explicit
-  `Engine`, with a thin global only at the FFI edge.
+  `Engine`, with a thin global only at the FFI edge. Done: `Engine` owns the documents and charts (handle tables,
+  handles never reused), the host, the host functions and the recorder; each chart's scene owns its text backend;
+  the host's clocks are read once per engine call; `api` is one engine per thread behind `with`. The
+  expected-leaks list is empty. Left for 4b5: the motion clock and the custom easings (thread-locals in motion.rs).
 - **4b5, motion and the clock.** One clock read per frame; the bounded easing table.
 - **4b6, allocations and speed.** Buffer reuse; the step-4a regression.
 - **4b7, the panic boundary, then ARCHITECTURE.md.**
