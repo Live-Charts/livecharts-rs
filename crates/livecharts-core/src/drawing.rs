@@ -202,7 +202,7 @@ pub struct Geom {
     pub fill: RefCell<Option<Rc<Paint>>>,
     pub stroke: RefCell<Option<Rc<Paint>>>,
     /// The layouts' state (Stack, Table, Container kinds).
-    pub layout: RefCell<Option<LayoutState>>,
+    pub layout: RefCell<Option<Box<LayoutState>>>,
     /// PopUpGeometry's settings (PopUp kind).
     pub popup: Cell<PopUpState>,
     /// BaseLineGeometry.IsRelativeToLocation: X1 and Y1 are relative to X and Y.
@@ -272,28 +272,28 @@ impl Geom {
     /// A layout element: a StackLayout (vertical/horizontal, middle aligned, no max size).
     pub fn stack(orientation: Orientation) -> Rc<Geom> {
         let g = Geom::new(Kind::Stack);
-        *g.layout.borrow_mut() = Some(LayoutState::Stack(StackState {
+        *g.layout.borrow_mut() = Some(Box::new(LayoutState::Stack(StackState {
             children: Vec::new(),
             orientation,
             v_align: Align::Middle,
             h_align: Align::Middle,
             max_width: f64::MAX,
             max_height: f64::MAX,
-        }));
+        })));
         g
     }
 
     /// A TableLayout (middle aligned).
     pub fn table() -> Rc<Geom> {
         let g = Geom::new(Kind::Table);
-        *g.layout.borrow_mut() = Some(LayoutState::Table(TableState {
+        *g.layout.borrow_mut() = Some(Box::new(LayoutState::Table(TableState {
             rows: Vec::new(),
             h_align: Align::Middle,
             v_align: Align::Middle,
             max_row: 0,
             max_column: 0,
             sizes: Vec::new(),
-        }));
+        })));
         g
     }
 
@@ -301,7 +301,7 @@ impl Geom {
     pub fn container(shape: Kind) -> Rc<Geom> {
         let g = Geom::new(Kind::Container);
         *g.layout.borrow_mut() =
-            Some(LayoutState::Container(ContainerState { content: None, shape: Geom::new(shape) }));
+            Some(Box::new(LayoutState::Container(ContainerState { content: None, shape: Geom::new(shape) })));
         g
     }
 
@@ -311,14 +311,14 @@ impl Geom {
 
     /// The stack layout's state (panics for other kinds).
     pub fn with_stack<R>(&self, f: impl FnOnce(&mut StackState) -> R) -> R {
-        match self.layout.borrow_mut().as_mut() {
+        match self.layout.borrow_mut().as_deref_mut() {
             Some(LayoutState::Stack(s)) => f(s),
             _ => panic!("not a stack layout"),
         }
     }
 
     pub fn with_table<R>(&self, f: impl FnOnce(&mut TableState) -> R) -> R {
-        match self.layout.borrow_mut().as_mut() {
+        match self.layout.borrow_mut().as_deref_mut() {
             Some(LayoutState::Table(s)) => f(s),
             _ => panic!("not a table layout"),
         }
@@ -326,14 +326,14 @@ impl Geom {
 
     /// The container's shape.
     pub fn shape(&self) -> Rc<Geom> {
-        match self.layout.borrow().as_ref() {
+        match self.layout.borrow().as_deref() {
             Some(LayoutState::Container(c)) => c.shape.clone(),
             _ => panic!("not a container"),
         }
     }
 
     pub fn set_content(&self, content: Option<Rc<Geom>>) {
-        match self.layout.borrow_mut().as_mut() {
+        match self.layout.borrow_mut().as_deref_mut() {
             Some(LayoutState::Container(c)) => c.content = content,
             _ => panic!("not a container"),
         }
@@ -600,7 +600,7 @@ impl Geom {
             Kind::Stack => self.measure_stack(),
             Kind::Table => self.measure_table(),
             Kind::Container => {
-                let content = match self.layout.borrow().as_ref() {
+                let content = match self.layout.borrow().as_deref() {
                     Some(LayoutState::Container(c)) => c.content.clone(),
                     _ => None,
                 };
@@ -613,7 +613,7 @@ impl Geom {
     /// CoreStackLayout.Measure: places the children (X along the line, Y aligned in the line, or the transpose).
     fn measure_stack(&self) -> (f32, f32) {
         let padding = self.padding.get(&self.valid);
-        let (children, orientation, v_align, h_align, max_width, max_height) = match self.layout.borrow().as_ref() {
+        let (children, orientation, v_align, h_align, max_width, max_height) = match self.layout.borrow().as_deref() {
             Some(LayoutState::Stack(s)) => {
                 (s.children.clone(), s.orientation, s.v_align, s.h_align, s.max_width, s.max_height)
             }
@@ -711,7 +711,7 @@ impl Geom {
     fn measure_table(&self) -> (f32, f32) {
         let padding = self.padding.get(&self.valid);
         let mut layout = self.layout.borrow_mut();
-        let t = match layout.as_mut() {
+        let t = match layout.as_deref_mut() {
             Some(LayoutState::Table(t)) => t,
             _ => unreachable!(),
         };
@@ -1548,7 +1548,7 @@ impl Ctx<'_> {
 
     /// BaseContainer.Draw: the shape at the content's size, then the content.
     fn draw_container(&mut self, g: &Rc<Geom>) {
-        let (content, shape) = match g.layout.borrow().as_ref() {
+        let (content, shape) = match g.layout.borrow().as_deref() {
             Some(LayoutState::Container(c)) => (c.content.clone().expect("Content not found"), c.shape.clone()),
             _ => unreachable!(),
         };
