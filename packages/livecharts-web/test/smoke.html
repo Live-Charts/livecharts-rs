@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>livecharts-web smoke test</title>
+<style>
+  body { margin: 0; background: #fff; }
+  canvas { display: block; width: 600px; height: 400px; margin: 8px; }
+</style>
+</head>
+<body>
+<script type="module">
+  // The smoke test's page (test/smoke.mjs drives it): each case mounts one corpus spec on its own canvas through
+  // the package, with the browser's fonts and its devicePixelRatio.
+  import { createEngine, mount } from '../src/index.js';
+
+  const engine = await createEngine();
+  const views = new Map();
+  engine.on('error', e => console.error('engine error: ' + e.message));
+
+  /** The corpus spec without its test-only blocks. */
+  async function spec(name) {
+    const root = await (await fetch(`/corpus/${name}.json`)).json();
+    delete root.test;
+    return root;
+  }
+
+  window.smoke = {
+    async show(name) {
+      const canvas = document.createElement('canvas');
+      canvas.id = name.replace(/[^a-z0-9]/gi, '_');
+      document.body.appendChild(canvas);
+      const doc = await engine.load(await spec(name));
+      views.set(canvas.id, mount(doc.charts[0], canvas));
+      return canvas.id;
+    },
+    /** The canvas' backing size, and how much of it is painted: non-white pixels and distinct colors. */
+    inspect(id) {
+      const c = document.getElementById(id);
+      // read through a copy: reading the chart's own canvas back would slow its painting down
+      const copy = new OffscreenCanvas(c.width, c.height);
+      const cx = copy.getContext('2d', { willReadFrequently: true });
+      cx.drawImage(c, 0, 0);
+      const data = cx.getImageData(0, 0, c.width, c.height).data;
+      let painted = 0;
+      const colors = new Set();
+      let hash = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const v = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3];
+        if (data[i + 3] !== 0 && !(data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255)) painted++;
+        if (colors.size < 4096) colors.add(v);
+        hash = (Math.imul(hash, 31) + v) | 0;
+      }
+      return { width: c.width, height: c.height, cssWidth: c.clientWidth, painted: painted / (data.length / 4), colors: colors.size, hash };
+    },
+    dpr: () => window.devicePixelRatio,
+  };
+  window.smokeReady = true;
+</script>
+</body>
+</html>

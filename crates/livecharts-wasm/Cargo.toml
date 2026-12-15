@@ -17,3 +17,6 @@ livecharts-core = { path = "../livecharts-core" }
 [features]
 # test-only: the lvc_test_panic export, which panics inside an engine call (the glue's trap test, CI's rust job)
 panic-test = []
+# test-only: the conformance driver's exports (lvc_test_reset, lvc_test_hover, lvc_test_pointer_event,
+# lvc_test_tight_bounds), so the corpus runs through the wasm build and the JS package (.github/workflows/wasm.yml)
+conformance = []
