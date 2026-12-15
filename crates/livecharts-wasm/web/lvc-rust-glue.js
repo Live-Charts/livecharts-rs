@@ -5,6 +5,11 @@
 //
 // The update throttler lives here (LiveCharts' ActionThrottler, 50 ms of real time): after a load, a resize or an
 // apply, each chart the engine marks pending gets one timer; when it fires the engine measures (lvc_run_update).
+//
+// A panic in the engine traps the instance (wasm cannot unwind; spec/CAPI.md). Every export is called through
+// `guard`: a WebAssembly.RuntimeError becomes the export's error status, with the message the engine's panic hook
+// recorded (lvc_panic_text) as lvc_text, and the instance is dead: every later call returns the same error
+// without entering it. Reload the page to start a new engine.
 (() => {
   const M = globalThis.Module;
   let exp = null;
@@ -51,19 +56,60 @@
     },
   };
 
+  // a trapped instance: its message, and what each export returns from then on (-1, its usual error status, for
+  // the rest; lvc_text and lvc_text_length read the message, which guard writes to the panic buffer)
+  let dead = null;
+  let panicText = 0;
+  let panicCapacity = 0;
+  let textLength = 0;
+  const setText = s => {
+    const h = heap().u16;
+    textLength = Math.min(s.length, panicCapacity);
+    for (let i = 0; i < textLength; i++) h[(panicText >> 1) + i] = s.charCodeAt(i);
+    return textLength;
+  };
+  const deadResult = {
+    lvc_text: () => panicText,
+    lvc_text_length: () => textLength,
+    lvc_apply: () => setText(JSON.stringify({ ok: false, error: dead })),
+    lvc_alloc: () => 0,
+    lvc_free: () => undefined,
+    lvc_buffer: () => 0,
+    lvc_pending: () => 0,
+    lvc_pending_list: () => 0,
+    lvc_panic_text: () => panicText,
+    lvc_panic_length: () => textLength,
+    lvc_panic_capacity: () => panicCapacity,
+  };
+  const guard = (name, fn) => (...args) => {
+    if (dead === null) {
+      try {
+        return fn(...args);
+      } catch (e) {
+        if (!(e instanceof WebAssembly.RuntimeError)) throw e;
+        const n = exp.lvc_panic_length(); // reads a static: safe on a trapped instance
+        dead = (n >= 0 ? str(panicText, n) : 'the engine trapped: ' + e.message) +
+          ' (the engine stopped; reload the page)';
+        setText(dead);
+        M.printErr?.('lvc-rust-glue: ' + dead);
+      }
+    }
+    return (deadResult[name] ?? (() => { setText(dead); return -1; }))();
+  };
+
   // ActionThrottler: one timer per chart while one is waiting
   const waiting = new Set();
   const schedule = () => {
-    const n = exp.lvc_pending();
+    const n = M._lvc_pending();
     if (n <= 0) return;
-    const p = exp.lvc_pending_list() >> 2;
+    const p = M._lvc_pending_list() >> 2;
     const list = Array.from(heap().i32.subarray(p, p + n));
     for (const h of list) {
       if (waiting.has(h)) continue;
       waiting.add(h);
       setTimeout(() => {
         waiting.delete(h);
-        exp.lvc_run_update(h);
+        M._lvc_run_update(h);
       }, 50);
     }
   };
@@ -82,8 +128,11 @@
   instantiate().then(({ instance }) => {
     exp = instance.exports;
     mem = exp.memory;
-    for (const [name, fn] of Object.entries(exp)) {
-      if (typeof fn !== 'function' || !name.startsWith('lvc_')) continue;
+    panicText = exp.lvc_panic_text();
+    panicCapacity = exp.lvc_panic_capacity();
+    for (const [name, raw] of Object.entries(exp)) {
+      if (typeof raw !== 'function' || !name.startsWith('lvc_')) continue;
+      const fn = guard(name, raw);
       M['_' + name] = throttled.has(name)
         ? (...args) => { const r = fn(...args); schedule(); return r; }
         : fn;
