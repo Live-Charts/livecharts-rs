@@ -404,6 +404,9 @@ pub struct Series {
     pub user_set: Vec<&'static str>,
     pub zindex: f64,
     pub is_visible: bool,
+    pub is_visible_at_legend: bool,
+    pub miniature_shape_size: f64,
+    pub miniature_stroke_thickness: f64,
     // paints
     pub stroke: Option<Rc<Paint>>,
     pub fill: Option<Rc<Paint>>,
@@ -434,6 +437,9 @@ pub struct Series {
     fill_paths: Vec<Rc<Geom>>,
     stroke_paths: Vec<Rc<Geom>>,
 }
+
+/// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
+pub const IGNORE_SERIES_NAME: &str = "{{Series Name not set}}";
 
 pub const PALETTE: [Color; 9] = [
     Color::rgb(33, 150, 243),
@@ -515,6 +521,9 @@ impl Series {
             user_set: Vec::new(),
             zindex: 0.0,
             is_visible: true,
+            is_visible_at_legend: true,
+            miniature_shape_size: 12.0,
+            miniature_stroke_thickness: 2.0,
             stroke: None,
             fill: None,
             geometry_fill: None,
@@ -569,6 +578,10 @@ impl Series {
     /// bar), scatter.
     pub fn apply_theme(&mut self) {
         let palette = PALETTE[(self.series_id as usize) % PALETTE.len()];
+        // HasRuleForAnySeries
+        if self.can_set("name") {
+            self.name = Some(IGNORE_SERIES_NAME.to_string());
+        }
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => {
                 if self.can_set("stroke") {
@@ -632,6 +645,54 @@ impl Series {
                 }
             }
         }
+    }
+
+    /// GetMiniatureGeometry: the series' shape in a legend or a tooltip (the point's visual paints first).
+    pub fn miniature(&self, point: Option<&Point>) -> Rc<Geom> {
+        let v = point.and_then(|p| p.visual.borrow().clone());
+        let size = self.miniature_shape_size as f32;
+        let thickness = self.miniature_stroke_thickness as f32;
+        let v_fill = v.as_ref().and_then(|v| v.fill.borrow().clone());
+        let v_stroke = v.as_ref().and_then(|v| v.stroke.borrow().clone());
+        let v_rotate = v.as_ref().map(|v| v.rotate()).unwrap_or(0.0);
+        let (kind, fill, stroke) = match self.kind {
+            SeriesKind::Line | SeriesKind::StepLine => {
+                let no_geometry_paint = self.geometry_stroke.is_none() && self.geometry_fill.is_none();
+                let uses_line = (self.geometry_size < 1.0 || no_geometry_paint) && self.stroke.is_some();
+                if uses_line {
+                    let g = Geom::new(Kind::Line);
+                    g.relative.set(true);
+                    g.set_stroke(self.stroke.clone());
+                    g.set_stroke_thickness(thickness);
+                    g.set_x(0.0);
+                    g.set_y(0.0);
+                    g.set_x1(size);
+                    g.set_y1(0.0);
+                    return g;
+                }
+                (
+                    if self.star { Kind::Star } else { Kind::Circle },
+                    v_fill.or_else(|| self.geometry_fill.clone()).or_else(|| self.fill.clone()),
+                    v_stroke.or_else(|| self.geometry_stroke.clone()).or_else(|| self.stroke.clone()),
+                )
+            }
+            SeriesKind::Column => {
+                (Kind::RoundRect, v_fill.or_else(|| self.fill.clone()), v_stroke.or_else(|| self.stroke.clone()))
+            }
+            SeriesKind::Scatter => {
+                (Kind::Circle, v_fill.or_else(|| self.fill.clone()), v_stroke.or_else(|| self.stroke.clone()))
+            }
+        };
+        let g = Geom::new(kind);
+        g.set_fill(fill);
+        g.set_stroke(stroke);
+        g.set_stroke_thickness(thickness);
+        g.set_width(size);
+        g.set_height(size);
+        if self.kind != SeriesKind::Column {
+            g.set_rotate(v_rotate);
+        }
+        g
     }
 
     pub fn is_column(&self) -> bool {

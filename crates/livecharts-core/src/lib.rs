@@ -26,6 +26,7 @@ pub mod format;
 pub mod functions;
 pub mod host;
 pub mod json;
+pub mod legend;
 pub mod motion;
 pub mod netset;
 pub mod recorder;

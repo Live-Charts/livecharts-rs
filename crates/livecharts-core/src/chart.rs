@@ -5,6 +5,7 @@ use crate::axis::{Axis, Orientation};
 use crate::drawing::{
     Align, Geom, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
 };
+use crate::legend::LegendPosition;
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
 use crate::series::{Series, SeriesContext, SeriesKind};
@@ -180,6 +181,16 @@ pub struct Chart {
     pub title: Option<Title>,
     pub draw_margin_frame: Option<DrawMarginFrame>,
     pub background: Option<Color>,
+    pub legend: crate::legend::Legend,
+    pub legend_position: LegendPosition,
+    pub legend_text_paint: Option<Rc<Paint>>,
+    /// LegendTextSize: the theme's when negative.
+    pub legend_text_size: f64,
+    pub legend_background_paint: Option<Rc<Paint>>,
+    /// The theme's LegendTextPaint (one instance, created when the theme initializes).
+    theme_legend_text_paint: Option<Rc<Paint>>,
+    title_height: f32,
+    legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
     pub defaults: Vec<(String, crate::json::Json)>,
     pub width: f32,
@@ -215,6 +226,14 @@ impl Chart {
             title: None,
             draw_margin_frame: None,
             background: None,
+            legend: crate::legend::Legend::new(),
+            legend_position: LegendPosition::Hidden,
+            legend_text_paint: None,
+            legend_text_size: -1.0,
+            legend_background_paint: None,
+            theme_legend_text_paint: None,
+            title_height: 0.0,
+            legend_size: (0.0, 0.0),
             defaults: Vec::new(),
             width: 900.0,
             height: 600.0,
@@ -320,11 +339,13 @@ impl Chart {
             let size = t.hit_box_size();
             m.t = size.1;
             ts = size.1;
+            self.title_height = size.1;
         }
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
         m.t = ts;
         m.b = bs;
         m.l = ls;
-        m.r = 0.0;
+        m.r = rs;
         self.set_draw_margin(m);
 
         let (cw, ch) = self.st.control_size;
@@ -532,6 +553,50 @@ impl Chart {
         }
 
         self.st.canvas.invalidate();
+    }
+
+    /// Chart.DrawLegend: the legend's size goes to the side it is at.
+    fn draw_legend(&mut self, ts: &mut f32, bs: &mut f32, ls: &mut f32, rs: &mut f32) {
+        if self.legend_position == LegendPosition::Hidden {
+            self.legend.hide(&mut self.st);
+            return;
+        }
+        let text_paint = match &self.legend_text_paint {
+            Some(p) => p.clone(),
+            None => {
+                self.theme_legend_text_paint.get_or_insert_with(|| Paint::solid(Color::rgb(30, 30, 30), 1.0)).clone()
+            }
+        };
+        let input = crate::legend::LegendInput {
+            position: self.legend_position,
+            control_size: self.st.control_size,
+            series: &self.series,
+            text_paint,
+            text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
+        };
+        self.legend_size = self.legend.measure(&input);
+        match self.legend_position {
+            LegendPosition::Top => *ts += self.legend_size.1,
+            LegendPosition::Left => *ls += self.legend_size.0,
+            LegendPosition::Right => *rs += self.legend_size.0,
+            LegendPosition::Bottom => *bs += self.legend_size.1,
+            LegendPosition::Hidden => {}
+        }
+        let location = self.legend_location();
+        self.legend.draw(&mut self.st, self.legend_background_paint.as_ref(), location);
+    }
+
+    /// Chart.GetLegendPosition.
+    fn legend_location(&self) -> (f32, f32) {
+        let (w, h) = self.st.control_size;
+        let (lw, lh) = self.legend_size;
+        match self.legend_position {
+            LegendPosition::Top => (w * 0.5 - lw * 0.5, self.title_height),
+            LegendPosition::Bottom => (w * 0.5 - lw * 0.5, h - lh),
+            LegendPosition::Left => (0.0, h * 0.5 - lh * 0.5),
+            LegendPosition::Right => (w - lw, h * 0.5 - lh * 0.5),
+            LegendPosition::Hidden => (0.0, 0.0),
+        }
     }
 
     /// SourceGenDrawnView.RenderFrame: a frame when the canvas is not valid.

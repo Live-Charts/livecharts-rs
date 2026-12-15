@@ -12,6 +12,7 @@ use crate::drawing::DashEffect;
 use crate::expr::{Expr, Val};
 use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
+use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
 use crate::section::Section;
 use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
@@ -810,7 +811,11 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
             }
             "name" => {
                 s.name = x.as_str().map(String::from);
-                continue;
+                "name"
+            }
+            "isVisibleAtLegend" => {
+                s.is_visible_at_legend = boolean(x, k)?;
+                "isVisibleAtLegend"
             }
             // hover only (step 4): no effect on what is drawn
             "isHoverable" | "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => continue,
@@ -978,6 +983,9 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             "margin" => {}
             // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
             "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
+            "legendPosition" | "legendTextPaint" | "legendTextSize" | "legendBackgroundPaint" => {
+                chart_prop(&mut c, k, x)?
+            }
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {
                     c.sections.push(section_from(sec)?);
@@ -1015,6 +1023,23 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
         return Err("one x axis and one y axis in the Rust port yet (multiple axes are step 4, with the legend)".into());
     }
     Ok(c)
+}
+
+/// The chart properties a "set" operation can change too.
+fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
+    match k {
+        "legendPosition" => {
+            c.legend_position = x
+                .as_str()
+                .and_then(LegendPosition::parse)
+                .ok_or("'legendPosition' must be hidden, top, left, right or bottom")?
+        }
+        "legendTextPaint" => c.legend_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+        "legendTextSize" => c.legend_text_size = num(x, k)?,
+        "legendBackgroundPaint" => c.legend_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        _ => return Err(format!("'set {k}' on a chart is not in the Rust port yet")),
+    }
+    Ok(())
 }
 
 pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
@@ -1207,6 +1232,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 "maxBarWidth" => s.max_bar_width = tmp.max_bar_width,
                 "zIndex" => s.zindex = tmp.zindex,
                 "name" => s.name = tmp.name,
+                "isVisibleAtLegend" => s.is_visible_at_legend = tmp.is_visible_at_legend,
                 "stroke" => replace(&mut s.stroke, tmp.stroke, &mut s.deleting),
                 "fill" => replace(&mut s.fill, tmp.fill, &mut s.deleting),
                 "geometryFill" => replace(&mut s.geometry_fill, tmp.geometry_fill, &mut s.deleting),
@@ -1219,6 +1245,13 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 }
             }
             chart.pending = true;
+            Ok(())
+        }
+        ("set", None) if t == Target::Chart => {
+            let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+            let v = op.get("value").ok_or("'value' is required")?;
+            chart_prop(chart, path, v)?;
+            chart.pending = true; // a property changed -> Update
             Ok(())
         }
         ("addSeries", None) if t == Target::Chart => {
