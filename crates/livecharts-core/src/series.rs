@@ -959,7 +959,7 @@ impl Series {
             "stackedColumn" => (SeriesKind::Column, true, false, false),
             "stackedRow" => (SeriesKind::Column, true, true, false),
             // CorePieSeries: SeriesProperties.Stacked
-            "pie" | "gauge" | "gaugeBackground" => (SeriesKind::Pie, true, false, false),
+            "pie" | "gauge" | "gaugeBackground" | "angularGauge" => (SeriesKind::Pie, true, false, false),
             "polarLine" => (SeriesKind::PolarLine, false, false, false),
             "candlesticks" | "ohlc" => (SeriesKind::Financial, false, false, false),
             "box" => (SeriesKind::BoxPlot, false, false, false),

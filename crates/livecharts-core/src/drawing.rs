@@ -65,6 +65,12 @@ pub enum Kind {
     /// cubic curves with their control points at the middle X. Its Color stays LvcColor.Empty (the paint's color):
     /// the link and node color mappers are functions, not in the spec.
     Ribbon,
+    /// NeedleGeometry (an angular gauge's needle): its Radius is the height motion (Measure is (Width, Radius)),
+    /// its TransformOrigin (0, 0).
+    Needle,
+    /// ArcGeometry (an angular gauge's ticks arc): CenterX, CenterY, StartAngle and SweepAngle in
+    /// [`KindState::Arc`] (plain properties, not animated).
+    Arc,
     /// LandAreaGeometry: a map's land contour (or the globe's disc), a path the map builds when it measures
     /// ([`KindState::Land`]).
     Land,
@@ -290,6 +296,8 @@ pub struct Geom {
 /// The state only one kind of geometry has, boxed, so a geometry carries one pointer (and a tag) for all of them.
 pub enum KindState {
     None,
+    /// ArcGeometry's CenterX, CenterY, StartAngle and SweepAngle.
+    Arc([f32; 4]),
     /// LabelGeometry's text, paint and blob cache.
     Label(Box<LabelState>),
     /// The layouts' state (Stack, Table, Container kinds), set when the layout is created.
@@ -354,8 +362,9 @@ impl Geom {
             y1: Motion::new(0.0),
             pivot: Motion::new(0.0),
             text_size: Motion::new(11.0),
-            // DrawnGeometry / BaseVectorGeometry: (0.5, 0.5); BaseLabelGeometry: not set, (0, 0)
-            origin: Motion::new(if label { Pt::new(0.0, 0.0) } else { Pt::new(0.5, 0.5) }),
+            // DrawnGeometry / BaseVectorGeometry: (0.5, 0.5); BaseLabelGeometry: not set, (0, 0); NeedleGeometry's
+            // constructor: (0, 0)
+            origin: Motion::new(if label || kind == Kind::Needle { Pt::new(0.0, 0.0) } else { Pt::new(0.5, 0.5) }),
             translate: Motion::new(Pt::new(0.0, 0.0)),
             scale: Motion::new(Pt::new(1.0, 1.0)),
             skew: Motion::new(Pt::new(1.0, 1.0)),
@@ -385,6 +394,7 @@ impl Geom {
                     prev_paint: None,
                     program: None,
                 })),
+                Kind::Arc => KindState::Arc([0.0; 4]),
                 Kind::PopUp => KindState::PopUp(Box::new(PopUpState {
                     wedge: 15.0,
                     wedge_thickness: 2.0,
@@ -2243,6 +2253,44 @@ impl Ctx<'_> {
                 }
             }
             Kind::Drawn => self.draw_drawn(g),
+            Kind::Needle => {
+                // NeedleGeometry.Draw: a triangle from (X, Y + Radius) to the base's ends, and the hub
+                let (x, y) = self.sc.xy(g);
+                let gm = &mut self.sc.geoms[g];
+                let w = gm.width() / 2.0;
+                let radius = gm.height();
+                let c = [verb::MOVE, x, y + radius, verb::LINE, x - w, y, verb::LINE, x + w, y, verb::CLOSE];
+                let p = self.skia_state();
+                let id = self.rec.path(&c);
+                self.rec.draw_path(&p, id);
+                self.rec.draw_circle(&p, x, y, w);
+            }
+            Kind::Arc => {
+                // ArcGeometry.Draw: MoveTo the start on the circle of radius Width / 2, ArcTo the bounds
+                let (x, y) = self.sc.xy(g);
+                let gm = &mut self.sc.geoms[g];
+                let (w, h) = (gm.width(), gm.height());
+                let KindState::Arc([cx, cy, start, sweep]) = gm.state else { unreachable!() };
+                let r = w * 0.5;
+                const TO_RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
+                let a = (start * TO_RADIANS) as f64;
+                let c = [
+                    verb::MOVE,
+                    (cx as f64 + a.cos() * r as f64) as f32,
+                    (cy as f64 + a.sin() * r as f64) as f32,
+                    verb::ARC_TO_OVAL,
+                    x,
+                    y,
+                    x + w,
+                    y + h,
+                    start,
+                    sweep,
+                    0.0,
+                ];
+                let p = self.skia_state();
+                let id = self.rec.path(&c);
+                self.rec.draw_path(&p, id);
+            }
             Kind::Vector => self.draw_vector(g),
             Kind::StepVector => self.draw_step_vector(g),
             Kind::Band => self.draw_band(g),

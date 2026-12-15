@@ -1200,7 +1200,7 @@ fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 24] = [
+const DEFAULT_KEYS: [&str; 27] = [
     "series",
     "line",
     "stepLine",
@@ -1219,6 +1219,9 @@ const DEFAULT_KEYS: [&str; 24] = [
     "pie",
     "gauge",
     "gaugeBackground",
+    "angularGauge",
+    "needle",
+    "angularTicks",
     "candlesticks",
     "ohlc",
     "box",
@@ -1233,7 +1236,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
             "series type '{type_name}' is not in the Rust port yet (line, stepLine, column, scatter, stackedArea, \
-             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground, polarLine, candlesticks, ohlc, box, heat)"
+             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground, angularGauge, polarLine, candlesticks, ohlc, box, heat)"
         )
     })?;
     let gauge = s.pie_props().is_some_and(|p| p.gauge);
@@ -1245,7 +1248,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
             }
         }
         s.model = ModelKind::ObservableValue;
-        if type_name == "gauge" {
+        if type_name == "gauge" || type_name == "angularGauge" {
             let value = match v.get("gaugeValue") {
                 Some(x) => num(x, "gaugeValue")?,
                 None => 0.0,
@@ -2265,7 +2268,8 @@ fn assign_gauge_slots(c: &mut Chart) {
     let n = rings.len();
     for (slot, &si) in rings.iter().enumerate() {
         let s = &mut c.series[si];
-        let Some(ring) = s.pie().ring else { continue };
+        // an angular section keeps its one value (GaugeTypes.AssignSlots slots s_rings only)
+        let Some(ring) = s.pie().ring.filter(|_| !s.pie().angular) else { continue };
         s.values = (0..n).map(|j| if j == slot { Item::Entity(ring) } else { Item::Null }).collect();
     }
     for s in c.series.iter_mut() {
@@ -2388,14 +2392,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             crate::chart::ChartKind::Cartesian(v) => (&v.x_axes[..], &v.y_axes[..]),
             _ => (&[][..], &[][..]),
         };
-        for (vi, vis) in c.visuals.iter().enumerate() {
-            if let Some(id) = &vis.id {
-                doc.ids.push((id.clone(), h, Target::Visual(vi)));
-            }
-            for (id, g) in vis.element_ids.iter() {
-                doc.ids.push((id.clone(), h, Target::Element(*g)));
-            }
-        }
+        register_visuals(&mut doc, h, &c.visuals);
         for (ai, a) in axes.0.iter().enumerate() {
             if let Some(id) = &a.spec_id {
                 doc.ids.push((id.clone(), h, Target::XAxis(ai)));
@@ -2413,6 +2410,18 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         doc.charts.push(h);
     }
     Ok(e.documents.insert(doc))
+}
+
+/// The ids of a chart's visual elements and of the drawn elements in them.
+fn register_visuals(doc: &mut Document, h: usize, visuals: &[crate::visual::Visual]) {
+    for (vi, vis) in visuals.iter().enumerate() {
+        if let Some(id) = &vis.id {
+            doc.ids.push((id.clone(), h, Target::Visual(vi)));
+        }
+        for (id, g) in vis.element_ids.iter() {
+            doc.ids.push((id.clone(), h, Target::Element(*g)));
+        }
+    }
 }
 
 fn reindex(e: &mut Engine, d: usize, h: usize) {
@@ -2457,6 +2466,22 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             Some(r) => Ok(r),
             None => Err(format!("operation '{name}' on '{target}' (a map) is not in the Rust port yet")),
         };
+    }
+    if let (Target::Visual(vi), "set") = (t, name) {
+        // a visual's property (ChartElement.SetProperty: PropertyChanged -> the chart updates)
+        let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
+        let v = op.get("value").ok_or("'value' is required")?;
+        let chart = e.charts.get_mut(h).ok_or("the chart was removed")?;
+        let sc = &mut chart.st.scene;
+        match &mut chart.visuals[vi].kind {
+            crate::visual::VisualKind::Needle(n) => needle_prop(sc, n, path, v)?,
+            crate::visual::VisualKind::Ticks(t) => ticks_prop(sc, t, path, v)?,
+            crate::visual::VisualKind::Spec(_) => {
+                return Err(format!("'set {path}' on a visual is not in the Rust port yet"))
+            }
+        }
+        chart.pending = true;
+        return Ok(Json::Null);
     }
     if let (Target::Element(g), "set") = (t, name) {
         // Runtime.Set on a drawn element: a DrawnGeometry's variable (ISpecVariables), then the canvas redraws
@@ -3038,16 +3063,17 @@ fn tooltip_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<
 fn visual_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<crate::visual::Visual> {
     use crate::visual::{Placement, Visual, VisualKind};
     let ty = v.get("type").and_then(|t| t.as_str()).ok_or("a visual element needs a \"type\"")?;
+    if ty == "needle" || ty == "angularTicks" {
+        return gauge_visual_from(c, ty, v);
+    }
     if ty != "visual" {
         return Err(format!("the visual element '{ty}' is not in the Rust port yet"));
     }
-    let template = crate::elements::ElementTemplate::parse(
-        v.get("element").ok_or("a visual needs an \"element\"")?,
-        &[],
-        fx,
-    )?;
+    let template =
+        crate::elements::ElementTemplate::parse(v.get("element").ok_or("a visual needs an \"element\"")?, &[], fx)?;
     let sc = &mut c.st.scene;
-    let env = crate::elements::Env { names: None, series: None, point: None, theme: &c.theme, now: sc.time.now_ticks() };
+    let env =
+        crate::elements::Env { names: None, series: None, point: None, theme: &c.theme, now: sc.time.now_ticks() };
     let mut ids = Vec::new();
     let element = template.build_with_ids(sc, &env, &mut ids)?;
     let mut p = Placement::default();
@@ -3079,6 +3105,95 @@ fn visual_from(c: &mut Chart, v: &Json, fx: &crate::functions::Functions) -> R<c
     vis.element_ids = ids;
     vis.id = id;
     Ok(vis)
+}
+
+/// Ext.Gauges' "needle" (NeedleVisual) and "angularTicks" (AngularTicksVisual): their "defaults", then their own
+/// properties.
+fn gauge_visual_from(c: &mut Chart, ty: &str, v: &Json) -> R<crate::visual::Visual> {
+    use crate::visual::{Needle, Ticks, VisualKind};
+    if !c.is_pie() {
+        return Err(format!("the {ty} visual can only be added to a pie chart"));
+    }
+    let sc = &mut c.st.scene;
+    let mut vis = if ty == "needle" { Needle::visual(sc) } else { Ticks::visual(sc) };
+    let defaults = c.defaults.iter().find(|(k, _)| k == ty).map(|(_, d)| d.clone());
+    for src in defaults.iter().chain(std::iter::once(v)) {
+        for (k, x) in obj(src)? {
+            let key = k.as_str();
+            match (&mut vis.kind, key) {
+                (_, "type" | "$comment") => continue,
+                (_, "id") => vis.id = Some(x.as_str().ok_or("'id' must be a string")?.to_string()),
+                (_, "zIndex") => vis.zindex = num(x, k)? as i32,
+                (VisualKind::Needle(n), _) => needle_prop(sc, n, key, x)?,
+                (VisualKind::Ticks(t), _) => ticks_prop(sc, t, key, x)?,
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(vis)
+}
+
+/// A NeedleVisual property (a user set: the theme leaves it).
+fn needle_prop(sc: &mut Scene, n: &mut crate::visual::Needle, k: &str, x: &Json) -> R<()> {
+    let key = match k {
+        "value" => {
+            n.value = num(x, k)?;
+            "value"
+        }
+        "width" => {
+            n.width = num(x, k)?;
+            "width"
+        }
+        "translate" => {
+            let a = x.as_arr().filter(|a| a.len() == 2).ok_or("'translate' must be [x, y]")?;
+            n.translate = crate::motion::Pt::new(num(&a[0], k)? as f32, num(&a[1], k)? as f32);
+            "translate"
+        }
+        "fill" => {
+            n.fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?;
+            "fill"
+        }
+        _ => return Err(format!("needle property '{k}' is not in the Rust port yet")),
+    };
+    if !n.user_set.contains(&key) {
+        n.user_set.push(key);
+    }
+    Ok(())
+}
+
+/// An AngularTicksVisual property (a user set: the theme leaves it).
+fn ticks_prop(sc: &mut Scene, t: &mut crate::visual::Ticks, k: &str, x: &Json) -> R<()> {
+    let key = match k {
+        "labelsSize" => {
+            t.labels_size = num(x, k)?;
+            "labelsSize"
+        }
+        "labelsOuterOffset" => {
+            t.labels_outer_offset = num(x, k)?;
+            "labelsOuterOffset"
+        }
+        "outerOffset" => {
+            t.outer_offset = num(x, k)?;
+            "outerOffset"
+        }
+        "ticksLength" => {
+            t.ticks_length = num(x, k)?;
+            "ticksLength"
+        }
+        "stroke" => {
+            t.stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?;
+            "stroke"
+        }
+        "labelsPaint" => {
+            t.labels_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
+            "labelsPaint"
+        }
+        _ => return Err(format!("angularTicks property '{k}' is not in the Rust port yet")),
+    };
+    if !t.user_set.contains(&key) {
+        t.user_set.push(key);
+    }
+    Ok(())
 }
 
 /// An operation on a map chart or one of its series (Runtime.ApplyOne on a GeoMap): "set" of a series' property
