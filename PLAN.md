@@ -447,6 +447,22 @@ Each host is its own pull request. Each one is checked by running the conformanc
 - **The wasm package** (`crates/livecharts-wasm`): the JS API (`load`, `apply`, events, `setClock`, the update
   throttle), the Canvas 2D painter for buffer v2, the browser text backend (`measureText`), size budgets in CI
   (raw and brotli).
+  Done: `packages/livecharts-web` (npm-ready, not published). The JS API (`createEngine`, `load` with the world map
+  fetched lazily as a separate asset, `apply`, events drained after every call into subscribers or polled,
+  `setClock`, `pointer` with the wheel and the pinch, `resize`, `mount` on a canvas at `devicePixelRatio`), a
+  scheduler on animation frames (the 50 ms update throttle, the draw loop, the zoom's 300 ms fit), the panic flow
+  (a trap marks the instance dead, the `error` event, `restart()` re-instantiates from the compiled module and
+  registers the maps again), TypeScript definitions, the spike's Canvas 2D painter and browser text backend, a demo
+  page. The wasm exports gained `lvc_detach`, `lvc_attach` and `lvc_zoom_fit_pending`, and, behind the `conformance`
+  feature, the driver's own (`lvc_test_reset`, `lvc_test_hover`, `lvc_test_pointer_event`, `lvc_test_tight_bounds`).
+  A new workflow (`.github/workflows/wasm.yml`) runs the whole corpus through the wasm build and the package in Node
+  with the oracle's text table: 446 of 446 suites, 7,559 frames, bit for bit. The tight-bounds table through the
+  wasm build: 1,604 of 1,623 rows; 19 random arc paths differ by 1 to 54 ulp, because the wasm build's f32 sin, cos,
+  tan and atan2 are Rust's libm, not glibc (listed in `test/tightbounds-wasm.tsv`; no corpus path among them). It
+  also runs unit tests of the API, a Chromium smoke test (cartesian, pie, polar, the world map, a hover, a wheel
+  zoom; screenshots uploaded) and size budgets: the wasm 336,000 bytes brotli (320,525 today), the JS 36,000
+  (33,901), the world map 40,000 (38,517). Left: deterministic sin, cos, tan and atan2 shared by the oracle's shim
+  and the engine, so the tight-bounds table is the same on every platform.
 - **The native library** implementing `lvc.h` (`spec/CAPI.md`), with a Skia painter. A C header test runs the
   corpus through it.
 - **The Win2D/WinUI host**: a painter for buffer v2 on Win2D. It reuses the native library.

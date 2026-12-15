@@ -1,0 +1,5 @@
+{
+ "wasm": { "raw": 1140000, "brotli": 336000 },
+ "js": { "raw": 135000, "brotli": 36000 },
+ "worldMap": { "raw": 180000, "brotli": 40000 }
+}

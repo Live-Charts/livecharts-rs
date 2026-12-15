@@ -1,0 +1,45 @@
+{
+  "name": "livecharts-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Experiment: the livecharts-rs engine (a Rust port of the LiveCharts core) in the browser, with a Canvas 2D painter. Not published.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Live-Charts/livecharts-rs.git",
+    "directory": "packages/livecharts-web"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./livecharts.wasm": "./dist/livecharts.wasm",
+    "./world.geojson": "./dist/world.geojson",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dist",
+    "index.d.ts",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node test/unit.mjs",
+    "test:conformance": "node test/conformance.mjs",
+    "test:smoke": "node test/smoke.mjs",
+    "size": "node test/size.mjs",
+    "demo": "node scripts/serve.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

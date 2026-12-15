@@ -1,0 +1,173 @@
+name: wasm package
+
+# The wasm package (packages/livecharts-web, PLAN.md step 13):
+# - conformance: the whole corpus through the wasm build and the package's JS, in Node, with the oracle's recorded
+#   text table as the text host; every frame of every suite must equal the oracle's reference bit for bit; plus the
+#   tight-bounds table through the wasm build (the rows that differ must be the ones test/tightbounds-wasm.tsv lists);
+# - package: the unit tests (the JS API, the throttle, the zoom's fit, the lazy world map, a panic and a restart),
+#   the size budgets (test/size-budgets.json) and a headless-browser smoke test (Chromium; the screenshots are an
+#   artifact).
+# The references come from the oracle job's cache (ci.yml, the same key); on a miss this workflow produces them.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache key of the references (ci.yml's oracle job)
+        id: key
+        run: |
+          pin=$(git rev-parse HEAD:external/LiveCharts2)
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "key=oracle-v1-${{ runner.os }}-$pin-${{ hashFiles('oracle/**', 'corpus/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the references
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            artifacts/oracle-bin
+            artifacts/references
+          key: ${{ steps.key.outputs.key }}
+
+      - name: The LiveCharts submodule (only to produce the references)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 external/LiveCharts2
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Produce the references (a cache miss)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          dotnet publish oracle/Oracle/Oracle.csproj -c Release -o artifacts/oracle-bin
+          dotnet artifacts/oracle-bin/oracle.dll references --out artifacts/references --pin "${{ steps.key.outputs.pin }}"
+          diff references/manifest.tsv artifacts/references/manifest.tsv
+
+      - name: The world map (the pinned LiveCharts' built-in GeoJSON)
+        run: |
+          mkdir -p external/LiveCharts2/src/LiveChartsCore/Geo
+          curl -fsSL --retry 3 -o external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson \
+            "https://raw.githubusercontent.com/Live-Charts/LiveCharts2/${{ steps.key.outputs.pin }}/src/LiveChartsCore/Geo/world.geojson"
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: The wasm engine with the conformance driver's exports
+        run: cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm --features conformance --target-dir target/conformance
+
+      - name: Conformance through the wasm build and the package (bit for bit)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/wasm
+          node packages/livecharts-web/test/conformance.mjs \
+            --wasm target/conformance/wasm32-unknown-unknown/release/livecharts_wasm.wasm \
+            --references artifacts/references --corpus corpus --tight-bounds conformance/tightbounds.tsv \
+            --out artifacts/wasm/conformance.json | tee artifacts/wasm/conformance.txt
+          {
+            echo "## Conformance through the wasm build"
+            echo
+            echo '```'
+            grep -E "^(142|[0-9]+) specs|^tight-bounds|^FAIL|^  " artifacts/wasm/conformance.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-conformance
+          path: artifacts/wasm
+          retention-days: 14
+          if-no-files-found: ignore
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The world map (the pinned LiveCharts' built-in GeoJSON, the package's asset)
+        run: |
+          pin=$(git rev-parse HEAD:external/LiveCharts2)
+          mkdir -p external/LiveCharts2/src/LiveChartsCore/Geo
+          curl -fsSL --retry 3 -o external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson \
+            "https://raw.githubusercontent.com/Live-Charts/LiveCharts2/$pin/src/LiveChartsCore/Geo/world.geojson"
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/livecharts-web/package-lock.json
+
+      - name: The wasm engine (the package's) and the test build (conformance and panic-test exports)
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm
+          cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm --features conformance,panic-test --target-dir target/wasm-test
+
+      - name: The package (dist/)
+        working-directory: packages/livecharts-web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Unit tests (the JS API, the throttle, the zoom's fit, the lazy world map, a panic and a restart)
+        run: node packages/livecharts-web/test/unit.mjs target/wasm-test/wasm32-unknown-unknown/release/livecharts_wasm.wasm
+
+      - name: Size budgets
+        working-directory: packages/livecharts-web
+        run: |
+          set -o pipefail
+          mkdir -p test-results
+          node test/size.mjs --out test-results/sizes.json | tee test-results/sizes.txt
+          { echo "## Sizes and budgets"; echo; echo '```'; cat test-results/sizes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Chromium (Playwright)
+        working-directory: packages/livecharts-web
+        run: npx playwright install --with-deps chromium
+
+      - name: Headless-browser smoke test
+        working-directory: packages/livecharts-web
+        run: |
+          set -o pipefail
+          node test/smoke.mjs | tee test-results/smoke.txt
+          { echo "## Smoke test (Chromium)"; echo; echo '```'; cat test-results/smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the screenshots and sizes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-package
+          path: packages/livecharts-web/test-results
+          retention-days: 14
+          if-no-files-found: ignore

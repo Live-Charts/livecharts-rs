@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>livecharts-web demo</title>
+<style>
+  :root { color-scheme: light; font: 14px/1.4 system-ui, sans-serif; }
+  body { margin: 0 auto; padding: 16px; max-width: 1100px; background: #fff; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; color: #555; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  figure { margin: 0; border: 1px solid #e5e5e5; border-radius: 6px; padding: 8px; }
+  figcaption { font-weight: 600; margin-bottom: 4px; }
+  canvas { display: block; width: 100%; height: 300px; }
+  button { margin-top: 6px; }
+  #log { font: 12px/1.3 ui-monospace, monospace; height: 120px; overflow: auto; background: #f6f6f6; padding: 6px;
+    white-space: pre; margin-top: 16px; }
+</style>
+</head>
+<body>
+<h1>livecharts-web</h1>
+<p>An experiment: the livecharts-rs engine (wasm) painting on Canvas 2D. Hover the charts, zoom the line chart with the
+  wheel or a pinch, drag to pan. Serve the repository (<code>node packages/livecharts-web/scripts/serve.mjs</code>)
+  after <code>npm run build</code> in the package.</p>
+<div class="grid">
+  <figure><figcaption>Live line (zoom: x)</figcaption><canvas id="line"></canvas>
+    <button id="add">Add a point</button> <button id="pause">Pause</button></figure>
+  <figure><figcaption>Columns</figcaption><canvas id="columns"></canvas></figure>
+  <figure><figcaption>Pie</figcaption><canvas id="pie"></canvas></figure>
+  <figure><figcaption>World map (its asset is fetched when this chart loads)</figcaption><canvas id="map"></canvas></figure>
+</div>
+<div id="log"></div>
+<script type="module">
+  import { createEngine, mount } from '../src/index.js';
+
+  const log = document.getElementById('log');
+  const write = s => {
+    log.textContent += s + '\n';
+    log.scrollTop = log.scrollHeight;
+  };
+  const engine = await createEngine();
+  engine.on('error', e => write('the engine stopped: ' + e.message));
+
+  const values = Array.from({ length: 30 }, (_, i) => Math.round(50 + 30 * Math.sin(i / 4) + 10 * Math.random()));
+  const line = await engine.load({
+    zoomMode: 'x',
+    series: [{ type: 'line', id: 'live', values, geometrySize: 8 }],
+  });
+  mount(line.charts[0], document.getElementById('line'));
+  line.on('dataPointerDown', e => write('dataPointerDown ' + JSON.stringify(e).slice(0, 160)));
+
+  const columns = await engine.load({
+    series: [
+      { type: 'column', name: 'Mary', values: [2, 5, 4, 3] },
+      { type: 'column', name: 'Ana', values: [3, 1, 6, 2] },
+    ],
+    legendPosition: 'bottom',
+  });
+  mount(columns.charts[0], document.getElementById('columns'));
+
+  const pie = await engine.load({
+    chart: 'pie',
+    series: [
+      { type: 'pie', name: 'Maria', values: [8] },
+      { type: 'pie', name: 'Susan', values: [6] },
+      { type: 'pie', name: 'Charles', values: [5] },
+      { type: 'pie', name: 'Fiona', values: [3] },
+    ],
+    legendPosition: 'right',
+  });
+  mount(pie.charts[0], document.getElementById('pie'));
+
+  const map = await engine.load({
+    chart: 'map',
+    series: [{ type: 'heatLand', lands: [
+      { name: 'bra', value: 13 }, { name: 'mex', value: 10 }, { name: 'usa', value: 15 }, { name: 'can', value: 8 },
+      { name: 'ind', value: 12 }, { name: 'deu', value: 13 }, { name: 'chn', value: 14 }, { name: 'rus', value: 11 },
+    ] }],
+  });
+  mount(map.charts[0], document.getElementById('map'));
+  map.on('hoveredPointsChanged', e => write('map hover ' + JSON.stringify(e).slice(0, 120)));
+
+  // live data through the update API
+  let next = values.length;
+  const add = () => {
+    const r = line.apply({ op: 'append', target: 'live', values: [Math.round(50 + 30 * Math.sin(next++ / 4) + 10 * Math.random())] });
+    if (!r.ok) write('apply: ' + r.error);
+  };
+  document.getElementById('add').onclick = add;
+  let timer = setInterval(add, 1000);
+  document.getElementById('pause').onclick = e => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+      e.target.textContent = 'Resume';
+    } else {
+      timer = setInterval(add, 1000);
+      e.target.textContent = 'Pause';
+    }
+  };
+</script>
+</body>
+</html>
