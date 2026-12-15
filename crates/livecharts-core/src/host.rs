@@ -4,7 +4,7 @@
 //! conformance runner with the oracle's text table (references/text.json), native hosts with their font system.
 //!
 //! The engine owns its host ([`crate::Engine::set_host`]); each chart's text backend ([`crate::text::Text`]) shares
-//! it. The clock is read once per engine call ([`crate::motion::set_wall`]).
+//! it. The clock is read once per engine call ([`crate::motion::Clock::read`]).
 
 /// The host's side of text and time.
 pub trait Host {

@@ -138,13 +138,18 @@ pub fn check(path: &std::path::Path) -> Result<Summary, String> {
                     }
                 };
                 if kind == "expr" {
-                    match Expr::parse(&what).and_then(|e| e.eval(&names)) {
+                    match Expr::parse(&what)
+                        .and_then(|e| e.eval(&names, livecharts_core::motion::Time::system().now_ticks()))
+                    {
                         Ok(v) => encode(&v),
                         Err(_) => "error".into(),
                     }
                 } else {
                     let heads: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-                    text(Template::parse_with(&what, &heads, None, &Default::default()).and_then(|t| t.eval(&names)))
+                    text(
+                        Template::parse_with(&what, &heads, None, &Default::default())
+                            .and_then(|t| t.eval(&names, livecharts_core::motion::Time::system().now_ticks())),
+                    )
                 }
             }
             _ => return Err(format!("unknown row kind '{kind}'")),

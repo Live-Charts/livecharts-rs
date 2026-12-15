@@ -657,18 +657,19 @@ impl Expr {
         }
     }
 
-    /// Evaluates with `names(head, member)` resolving a name (and its member path, if any). An error is what the
-    /// C# delegate would throw.
-    pub fn eval(&self, names: &dyn Fn(&str, Option<&str>) -> R<Val>) -> R<Val> {
+    /// Evaluates with `names(head, member)` resolving a name (and its member path, if any) and `now` as `now()`'s
+    /// DateTime ticks (the engine call's [`crate::motion::Time::now_ticks`]). An error is what the C# delegate would
+    /// throw.
+    pub fn eval(&self, names: &dyn Fn(&str, Option<&str>) -> R<Val>, now: i64) -> R<Val> {
         Ok(match self {
             Expr::Lit(v) => v.clone(),
             Expr::Name(h, m) => names(h, m.as_deref())?,
-            Expr::Neg(e) => Val::Num(-e.eval(names)?.num()?),
-            Expr::Not(e) => Val::Bool(!e.eval(names)?.truthy()?),
-            Expr::Bin(Op::And, a, b) => Val::Bool(a.eval(names)?.truthy()? && b.eval(names)?.truthy()?),
-            Expr::Bin(Op::Or, a, b) => Val::Bool(a.eval(names)?.truthy()? || b.eval(names)?.truthy()?),
+            Expr::Neg(e) => Val::Num(-e.eval(names, now)?.num()?),
+            Expr::Not(e) => Val::Bool(!e.eval(names, now)?.truthy()?),
+            Expr::Bin(Op::And, a, b) => Val::Bool(a.eval(names, now)?.truthy()? && b.eval(names, now)?.truthy()?),
+            Expr::Bin(Op::Or, a, b) => Val::Bool(a.eval(names, now)?.truthy()? || b.eval(names, now)?.truthy()?),
             Expr::Bin(op, a, b) => {
-                let (x, y) = (a.eval(names)?, b.eval(names)?);
+                let (x, y) = (a.eval(names, now)?, b.eval(names, now)?);
                 match op {
                     Op::Add => {
                         if matches!(x, Val::Str(_)) || matches!(y, Val::Str(_)) {
@@ -687,13 +688,13 @@ impl Expr {
                 }
             }
             Expr::Cond(c, a, b) => {
-                if c.eval(names)?.truthy()? {
-                    a.eval(names)?
+                if c.eval(names, now)?.truthy()? {
+                    a.eval(names, now)?
                 } else {
-                    b.eval(names)?
+                    b.eval(names, now)?
                 }
             }
-            Expr::Call(f, args) => call(*f, args, names)?,
+            Expr::Call(f, args) => call(*f, args, names, now)?,
         })
     }
 
@@ -703,8 +704,8 @@ impl Expr {
     }
 }
 
-fn call(f: Func, args: &[Expr], names: &dyn Fn(&str, Option<&str>) -> R<Val>) -> R<Val> {
-    let arg = |i: usize| args[i].eval(names);
+fn call(f: Func, args: &[Expr], names: &dyn Fn(&str, Option<&str>) -> R<Val>, now: i64) -> R<Val> {
+    let arg = |i: usize| args[i].eval(names, now);
     let num = |i: usize| -> R<f64> { arg(i)?.num() };
     Ok(match f {
         Func::Abs => Val::Num(num(0)?.abs()),
@@ -786,11 +787,8 @@ fn call(f: Func, args: &[Expr], names: &dyn Fn(&str, Option<&str>) -> R<Val>) ->
         },
         Func::IsNull => Val::Bool(arg(0)? == Val::Null),
         // under a controlled clock (lvc_set_clock): the Unix epoch plus the clock's milliseconds; else the host's
-        // local wall clock
-        Func::Now if crate::motion::clock_frozen() => {
-            Val::Date(621_355_968_000_000_000 + crate::motion::now() * 10_000)
-        }
-        Func::Now => Val::Date(crate::motion::wall_ticks()),
+        // local wall clock (both read once per engine call: Time::now_ticks)
+        Func::Now => Val::Date(now),
         Func::Date => match arg(0)? {
             Val::Date(t) => Val::Date(t),
             v => {
@@ -816,7 +814,7 @@ mod tests {
                 _ => Err(format!("unknown name '{h}'")),
             }
         };
-        Expr::parse(text)?.eval(&names)
+        Expr::parse(text)?.eval(&names, crate::motion::Time::system().now_ticks())
     }
 
     #[test]

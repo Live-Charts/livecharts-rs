@@ -743,7 +743,9 @@ impl Chart {
             if !s.is_visible || !s.is_hoverable {
                 continue;
             }
-            for p in s.find_points_in_position(&mut self.st.scene.points, pointer, strategy) {
+            for p in
+                s.find_points_in_position(&mut self.st.scene.points, pointer, strategy, self.st.scene.time.now_ticks())
+            {
                 out.push((i, p));
             }
         }
@@ -770,10 +772,10 @@ impl Chart {
         rows
     }
 
-    fn axis_label(axis: &Axis, v: f64) -> String {
+    fn axis_label(axis: &Axis, v: f64, now: i64) -> String {
         match &axis.labels {
-            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(v),
-            None => axis.labeler.try_label(v),
+            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(v, now),
+            None => axis.labeler.try_label(v, now),
         }
     }
 
@@ -784,8 +786,9 @@ impl Chart {
     /// GetPrimaryToolTipText: the YToolTipLabelFormatter, or the Y axis' labeler (a range: "{low} → {high}"; a
     /// range row reads its X axis).
     fn primary_tooltip_text(&self, s: &Series, p: &Point) -> String {
+        let now = self.st.scene.time.now_ticks();
         if let Some(t) = &s.y_tooltip_formatter {
-            return t.eval(&|h, m| s.point_name(p, h, m)).unwrap_or_default();
+            return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
         if s.range {
             let axis = if s.horizontal && s.is_column() {
@@ -793,32 +796,33 @@ impl Chart {
             } else {
                 Self::axis_at(&self.y_axes, s.scales_y_at)
             };
-            let low = Self::axis_label(axis, p.w);
-            let high = Self::axis_label(axis, p.y);
+            let low = Self::axis_label(axis, p.w, now);
+            let high = Self::axis_label(axis, p.y, now);
             return format!("{low} → {high}");
         }
-        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y)
+        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y, now)
     }
 
     /// GetSecondaryToolTipText: the XToolTipLabelFormatter, or the X axis' named labels or labeler (nothing for the
     /// default labeler; a range row reads its Y axis' named labels).
     fn secondary_tooltip_text(&self, s: &Series, p: &Point) -> String {
+        let now = self.st.scene.time.now_ticks();
         if let Some(t) = &s.x_tooltip_formatter {
-            return t.eval(&|h, m| s.point_name(p, h, m)).unwrap_or_default();
+            return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
         if s.range && s.horizontal && s.is_column() {
             let axis = Self::axis_at(&self.y_axes, s.scales_y_at);
             return match &axis.labels {
-                Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x),
+                Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
                 None => IGNORE_TOOLTIP_LABEL.to_string(),
             };
         }
         let axis = Self::axis_at(&self.x_axes, s.scales_x_at);
         match &axis.labels {
-            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x),
+            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x, now),
             None => match axis.labeler {
                 crate::axis::Labeler::Default => IGNORE_TOOLTIP_LABEL.to_string(),
-                _ => axis.labeler.try_label(p.x),
+                _ => axis.labeler.try_label(p.x, now),
             },
         }
     }

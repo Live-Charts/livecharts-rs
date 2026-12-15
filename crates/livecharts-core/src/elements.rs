@@ -53,6 +53,8 @@ pub struct Env<'a> {
     pub series: Option<&'a Series>,
     pub point: Option<crate::series::PointId>,
     pub theme: &'a ThemePaints,
+    /// `now()`'s DateTime ticks ([`crate::motion::Time::now_ticks`]).
+    pub now: i64,
 }
 
 const STACK_PROPS: [&str; 8] =
@@ -191,7 +193,7 @@ fn number_of(v: &Value, env: &Env) -> R<f64> {
         Value::Static(j) => number(j),
         Value::Expr(e) => {
             let names = env.names.ok_or("no names here")?;
-            e.eval(names)?.num()
+            e.eval(names, env.now)?.num()
         }
         _ => Err("a number is expected".into()),
     }
@@ -229,7 +231,7 @@ fn set_property(sc: &mut Scene, id: GeomId, k: &str, v: &Value, env: &Env) -> R<
         }
         "text" => {
             let text = match v {
-                Value::Text(t) => t.eval(env.names.ok_or("no names here")?)?,
+                Value::Text(t) => t.eval(env.names.ok_or("no names here")?, env.now)?,
                 Value::Static(Json::Str(s)) => s.clone(),
                 _ => return Err("'text' must be a string".into()),
             };

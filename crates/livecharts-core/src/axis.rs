@@ -99,6 +99,8 @@ pub struct Axis {
     possible_max_labels_size: Option<(f32, f32)>,
     animatable_min: Option<Motion<f64>>,
     animatable_max: Option<Motion<f64>>,
+    /// The animated limits' transition.
+    limits_transitions: crate::motion::Transitions,
     /// The next separator's id (AxisVisualSeprator identity, for the measured list).
     next_separator_id: u32,
     separators: NetMap<String, Separator>,
@@ -258,6 +260,7 @@ impl Axis {
             possible_max_labels_size: Some((0.0, 0.0)),
             animatable_min: None,
             animatable_max: None,
+            limits_transitions: Default::default(),
             next_separator_id: 0,
             separators: NetMap::new(),
             name_geometry: None,
@@ -406,7 +409,7 @@ impl Axis {
             // labeler(i): unlike the other calls, not guarded (a labeler that throws fails the measure in C#)
             let m = measure_label(
                 &mut sc.text,
-                &labeler.label(i),
+                &labeler.label(i, sc.time.now_ticks()),
                 self.text_size as f32,
                 self.padding,
                 r,
@@ -504,7 +507,14 @@ impl Axis {
         let mut h = 0f32;
         let r = self.labels_rotation as f32;
         for i in self.enumerate_separators(start, max, s) {
-            let m = measure_label(&mut sc.text, &labeler.try_label(i), ts, self.padding, r, &sc.paints[paint]);
+            let m = measure_label(
+                &mut sc.text,
+                &labeler.try_label(i, sc.time.now_ticks()),
+                ts,
+                self.padding,
+                r,
+                &sc.paints[paint],
+            );
             if m.0 > w {
                 w = m.0;
             }
@@ -556,8 +566,10 @@ impl Axis {
     /// The limits are read from copies: a read only marks the motion completed, which nothing reads for an axis.
     pub fn actual_scaler(&self, st: &ChartState) -> Scaler {
         let mut valid = true; // the empty animatable's flag (nothing reads it)
-        let min = self.animatable_min.map(|mut m| m.get(&mut valid)).unwrap_or(0.0);
-        let max = self.animatable_max.map(|mut m| m.get(&mut valid)).unwrap_or(0.0);
+        let now = st.scene.time.elapsed;
+        let tr = &self.limits_transitions;
+        let min = self.animatable_min.map(|mut m| m.get(now, tr, &mut valid)).unwrap_or(0.0);
+        let max = self.animatable_max.map(|mut m| m.get(now, tr, &mut valid)).unwrap_or(0.0);
         self.scaler(st.draw_margin_location, st.draw_margin_size, Some((min, max)))
     }
 
@@ -576,16 +588,19 @@ impl Axis {
         let mut min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
         validate_limits(&mut min, &mut max, self.min_step);
         if self.animatable_min.is_none() || self.animatable_max.is_none() {
+            let i = self.limits_transitions.reset(Some(animation));
             let mut a = Motion::new(min);
-            a.set_anim(Some(animation));
+            a.set_anim(i);
             let mut b = Motion::new(max);
-            b.set_anim(Some(animation));
+            b.set_anim(i);
             self.animatable_min = Some(a);
             self.animatable_max = Some(b);
         }
         let mut valid = true; // the empty animatable's flag (nothing reads it)
-        self.animatable_min.as_mut().unwrap().set(min, &mut valid);
-        self.animatable_max.as_mut().unwrap().set(max, &mut valid);
+        let now = st.scene.time.elapsed;
+        let tr = &self.limits_transitions;
+        self.animatable_min.as_mut().unwrap().set(min, now, tr, &mut valid);
+        self.animatable_max.as_mut().unwrap().set(max, now, tr, &mut valid);
         let scale = self.next_scaler(st);
         let actual_scale = self.actual_scaler(st);
         let labeler = self.actual_labeler();
@@ -790,7 +805,8 @@ impl Axis {
     ) {
         let is_outside = i < ctx.min || i > ctx.max;
         let key = format::default_label(i - 1.0 + 1.0);
-        let label_content = if is_outside { String::new() } else { labeler.try_label(i - 1.0 + 1.0) };
+        let label_content =
+            if is_outside { String::new() } else { labeler.try_label(i - 1.0 + 1.0, sc.time.now_ticks()) };
         let (x, y, xc, yc);
         if self.orientation == Orientation::X {
             x = ctx.scale.to_pixels(i);
@@ -888,7 +904,7 @@ impl Axis {
                 gm.set_rotate(ctx.labels_rotation);
             }
             gm.animate_xy_opacity(animation);
-            let text = labeler.try_label(i - 1.0 + 1.0);
+            let text = labeler.try_label(i - 1.0 + 1.0, sc.time.now_ticks());
             self.update_label(sc, g, xc, yc, text, ctx, UpdateMode::UpdateAndComplete);
             self.sep_mut(&key).label = Some(g);
         }
@@ -995,7 +1011,7 @@ impl Axis {
                 );
             }
             if let Some(g) = lg {
-                let text = labeler.try_label(value - 1.0 + 1.0);
+                let text = labeler.try_label(value - 1.0 + 1.0, sc.time.now_ticks());
                 self.update_label(sc, g, x, y + ctx.tyco, text, ctx, UpdateMode::UpdateAndRemove);
             }
             self.separators.remove(&k);
@@ -1297,8 +1313,8 @@ pub enum Labeler {
 const MAX_DATE_TICKS: i64 = 3_155_378_975_999_999_999;
 
 impl Labeler {
-    /// The labeler's text, or the error the C# delegate would throw.
-    pub fn label_or_error(&self, v: f64) -> Result<String, String> {
+    /// The labeler's text, or the error the C# delegate would throw (`now`: `now()`'s DateTime ticks).
+    pub fn label_or_error(&self, v: f64, now: i64) -> Result<String, String> {
         match self {
             Labeler::Default => Ok(format::default_label(v)),
             Labeler::Named(labels) => {
@@ -1309,7 +1325,7 @@ impl Labeler {
                     labels[index as usize].clone()
                 })
             }
-            Labeler::Template(t) => t.eval_value(Val::Num(v)),
+            Labeler::Template(t) => t.eval_value(Val::Num(v), now),
             Labeler::Log(base) => Ok(format::number(base.powf(v), 2)),
             Labeler::DateTime(t) => {
                 // LiveCharts.AsDate: new DateTime((long)ticks), 0 when negative
@@ -1317,23 +1333,23 @@ impl Labeler {
                 if ticks > MAX_DATE_TICKS {
                     return Err("ticks out of the DateTime range".into());
                 }
-                t.eval_value(Val::Date(ticks))
+                t.eval_value(Val::Date(ticks), now)
             }
             Labeler::TimeSpan(t) => {
                 let ticks = if v < 0.0 { 0 } else { v as i64 };
-                t.eval_value(Val::Span(ticks))
+                t.eval_value(Val::Span(ticks), now)
             }
         }
     }
 
     /// labeler(value), unguarded (GetPossibleMaxLabelSize): an error is taken as an empty text here.
-    pub fn label(&self, v: f64) -> String {
-        self.label_or_error(v).unwrap_or_default()
+    pub fn label(&self, v: f64, now: i64) -> String {
+        self.label_or_error(v, now).unwrap_or_default()
     }
 
     /// TryGetLabelOrLogError: an empty text when the labeler throws.
-    pub fn try_label(&self, v: f64) -> String {
-        self.label_or_error(v).unwrap_or_default()
+    pub fn try_label(&self, v: f64, now: i64) -> String {
+        self.label_or_error(v, now).unwrap_or_default()
     }
 }
 

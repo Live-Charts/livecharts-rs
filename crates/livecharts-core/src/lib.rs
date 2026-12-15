@@ -181,8 +181,8 @@ pub mod api {
     }
 
     /// LiveCharts' animation clock: `ms >= 0` freezes it there, a negative value (or NaN) = real time.
-    pub fn set_clock(ms: f64) {
-        motion::set_clock(if ms >= 0.0 && !ms.is_nan() { ms } else { -1.0 });
+    pub fn set_clock(ms: f64) -> Result<(), Error> {
+        with(|e| e.set_clock(ms))
     }
 
     /// [`Engine::measure_stats`].
@@ -192,9 +192,10 @@ pub mod api {
 
     /// [`Engine::reset`], and the animation clock back to real time.
     pub fn reset() -> Result<(), Error> {
-        with(|e| e.reset())?;
-        motion::set_clock(-1.0);
-        Ok(())
+        with(|e| {
+            e.reset();
+            e.set_clock(-1.0);
+        })
     }
 }
 
@@ -213,7 +214,7 @@ mod tests {
         let run = |stress: bool| {
             api::reset().unwrap();
             api::set_gc_stress(stress).unwrap();
-            api::set_clock(0.0);
+            api::set_clock(0.0).unwrap();
             let doc = api::load(spec, true).unwrap();
             let h = api::charts(doc).unwrap()[0];
             let mut frames = Vec::new();
@@ -222,7 +223,7 @@ mod tests {
             api::apply(doc, r#"{"op": "remove", "target": "s", "index": 0}"#).unwrap();
             api::measure(h).unwrap();
             for t in [100.0, 2000.0] {
-                api::set_clock(t);
+                api::set_clock(t).unwrap();
                 frames.push(api::frame(h, |f| f.to_vec()).unwrap());
             }
             let stats = api::scene_stats(h).unwrap();

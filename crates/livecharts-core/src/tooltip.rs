@@ -74,15 +74,7 @@ impl Tooltip {
         sc.set_fill(shape, Some(background));
         let a = Anim { duration: self.animations_speed, easing: Some(self.easing) };
         // Animate(animation, Opacity, ScaleTransform, X, Y)
-        let g = &mut sc.geoms[self.container];
-        g.opacity.set_anim(Some(a));
-        g.opacity.finish();
-        g.scale.set_anim(Some(a));
-        g.scale.finish();
-        g.x.set_anim(Some(a));
-        g.x.finish();
-        g.y.set_anim(Some(a));
-        g.y.finish();
+        sc.geoms[self.container].animate_opacity_scale_xy(a);
     }
 
     /// SKDefaultTooltip.Show; `placement` is the chart's AutoToolTipsInfo.ToolTipPlacement.

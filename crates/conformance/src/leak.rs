@@ -36,7 +36,7 @@ fn cycle(r: &refs::Reference, json: &str) -> Result<(), String> {
     let doc = drive::animated(r, json, &mut frames).map_err(|e| e.to_string())?;
     drop(frames);
     api::remove(doc).map_err(|e| e.to_string())?;
-    api::set_clock(-1.0);
+    api::set_clock(-1.0).expect("the engine is idle");
     Ok(())
 }
 
@@ -79,10 +79,14 @@ pub const STREAM: &str = r#"{"id": "chart", "series": [
     "xAxes": [{"type": "axis", "id": "x"}], "yAxes": [{"type": "axis", "id": "y"}]}"#;
 
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 3] = [
+pub const STREAMS: [(&str, &str); 4] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
+    (
+        "stream/delays",
+        "a column series with per-point delays and an elastic easing, one more point each period: every delay is new",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -92,7 +96,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
     api::reset().expect("the engine is idle between specs");
     let result = (|| -> Result<(), livecharts_core::Error> {
         let mut clock = 0.0;
-        api::set_clock(clock);
+        api::set_clock(clock).expect("the engine is idle");
         let doc = api::load(STREAM, true)?;
         let h = api::charts(doc)?[0];
         api::resize(h, drive::WIDTH, drive::HEIGHT)?;
@@ -102,7 +106,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             api::measure(h)?;
             for _ in 0..3 {
                 *clock += 600.0;
-                api::set_clock(*clock);
+                api::set_clock(*clock).expect("the engine is idle");
                 api::frame(h, |_| ())?;
             }
             Ok(())
@@ -132,6 +136,29 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": -1}"#)?;
                     settle(&mut clock)?;
                 }
+                "stream/delays" => {
+                    // each period adds the series with one point more than the last, so the delays (index / count)
+                    // differ from every earlier period's: custom easings kept anywhere but in the visuals would grow
+                    if v == 0.0 {
+                        let count = 3 + i / PERIOD;
+                        let values: Vec<String> = (0..count).map(|k| (k % 7 + 1).to_string()).collect();
+                        api::apply(
+                            doc,
+                            &format!(
+                                r#"{{"op": "addSeries", "target": "chart", "value": {{"type": "column", "id": "delayed",
+                                    "values": [{}], "pointAnimation": {{"duration": 500,
+                                    "easing": "customElasticOut(1.1, 0.4)", "delay": "=index / count"}}}}}}"#,
+                                values.join(", ")
+                            ),
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": -1}"#)?;
+                    } else {
+                        // the count changes within the period too (a point is appended)
+                        api::apply(doc, &format!(r#"{{"op": "append", "target": "delayed", "values": [{v}]}}"#))?;
+                    }
+                    settle(&mut clock)?;
+                }
                 _ => {
                     api::pointer(h, 0, v as f32 * 90.0 + 10.0, 300.0, 0.0)?;
                     settle(&mut clock)?;
@@ -150,7 +177,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
         api::remove(doc)?;
         Ok(())
     })();
-    api::set_clock(-1.0);
+    api::set_clock(-1.0).expect("the engine is idle");
     if let Err(e) = result {
         leak.error = Some(e.to_string());
     }

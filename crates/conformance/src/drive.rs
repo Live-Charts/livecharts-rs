@@ -45,7 +45,7 @@ pub fn run(r: &Reference, suite: &str, spec_json: &str, table: &TableHost) -> Ou
         "anim" => animated(r, spec_json, &mut frames).map(|_| ()),
         _ => settled(r, suite, spec_json, &mut frames),
     };
-    api::set_clock(-1.0);
+    api::set_clock(-1.0).expect("the engine is idle");
     let misses = table.take_misses();
     if let Err(e) = result {
         return if e.not_ported {
@@ -120,7 +120,7 @@ fn hover(h: usize, p: (f32, f32)) -> Result<(), Error> {
 }
 
 fn settled(r: &Reference, suite: &str, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<(), Error> {
-    api::set_clock(0.0);
+    api::set_clock(0.0).expect("the engine is idle");
     let (_, charts) = open(json, false)?;
     let pointer = if suite == "hover" { Some((WIDTH / 2.0, HEIGHT / 2.0)) } else { point(&r.doc["settledPointer"]) };
     if let Some(p) = pointer {
@@ -145,7 +145,7 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
     let oracle_log: Vec<&str> =
         r.suite("anim")["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
 
-    api::set_clock(0.0);
+    api::set_clock(0.0).expect("the engine is idle");
     let (doc, charts) = open(json, true)?;
     let mut next = 0;
     let mut time = from;
@@ -154,7 +154,7 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
             let e = &events[next];
             next += 1;
             let at = e["at"].as_i64().unwrap_or(0);
-            api::set_clock(at as f64);
+            api::set_clock(at as f64).expect("the engine is idle");
             for op in e["ops"].as_array().into_iter().flatten() {
                 if let Err(err) = api::apply(doc, &op.to_string()) {
                     // an operation the oracle also rejected is skipped on both sides
@@ -182,7 +182,7 @@ pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) ->
                 hover(charts[0], c)?;
             }
         }
-        api::set_clock(time as f64);
+        api::set_clock(time as f64).expect("the engine is idle");
         for (i, &h) in charts.iter().enumerate() {
             out.push((format!("anim.c{i}.t{time}"), frame(h)?));
         }

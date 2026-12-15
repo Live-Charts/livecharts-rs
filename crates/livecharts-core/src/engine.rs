@@ -81,6 +81,10 @@ pub struct Engine {
     pub host: std::rc::Rc<dyn host::Host>,
     /// The host functions ("@name" in a spec) the specs loaded from now on bind.
     pub functions: functions::Functions,
+    /// LiveCharts' animation clock (controlled, or real time from the host).
+    pub clock: motion::Clock,
+    /// The clock as the current (or last) engine call read it, once.
+    pub time: motion::Time,
 }
 
 impl Default for Engine {
@@ -92,6 +96,8 @@ impl Default for Engine {
             gc_stress: false,
             host: std::rc::Rc::new(host::FakeHost),
             functions: functions::Functions::default(),
+            clock: motion::Clock::default(),
+            time: motion::Time::default(),
         }
     }
 }
@@ -106,11 +112,19 @@ impl Engine {
         self.host = std::rc::Rc::from(host);
     }
 
-    /// The start of an engine call: the host's clocks are read once, when the animation clock is not controlled.
-    fn enter(&self) {
-        if !motion::clock_frozen() {
-            motion::set_wall(self.host.now_ms(), self.host.now_ticks());
+    /// The start of an engine call: the clock is read once (the host's clocks only while it is not controlled), and
+    /// every chart gets that time: each motion property and each `now()` of the call reads it.
+    fn enter(&mut self) {
+        self.time = self.clock.read(&*self.host);
+        for (_, c) in self.charts.iter_mut() {
+            c.st.scene.set_time(self.time);
         }
+    }
+
+    /// LiveCharts' animation clock: `ms >= 0` freezes it there (DebugElapsedMilliseconds), a negative value (or NaN)
+    /// = real time.
+    pub fn set_clock(&mut self, ms: f64) {
+        self.clock.set(ms);
     }
 
     /// The end of an engine call on a chart: its scene collects what it no longer reaches (always under the
@@ -265,7 +279,8 @@ impl Engine {
     /// stress switch. The conformance runner calls it between specs.
     pub fn reset(&mut self) {
         let (gc_stress, host, functions) = (self.gc_stress, self.host.clone(), std::mem::take(&mut self.functions));
-        *self = Engine { gc_stress, host, functions, ..Engine::default() };
+        let clock = self.clock;
+        *self = Engine { gc_stress, host, functions, clock, ..Engine::default() };
     }
 }
 
@@ -297,5 +312,63 @@ mod tests {
         assert!(a.frame(h2, |f| f.len()).unwrap().is_some());
         assert_eq!(a.pending_charts(), Vec::<usize>::new());
         assert_eq!(b.pending_charts(), vec![b.charts(db).unwrap()[0]]);
+    }
+
+    /// A host whose clocks count their readings.
+    struct CountingHost(std::rc::Rc<std::cell::Cell<u32>>);
+
+    impl crate::host::Host for CountingHost {
+        fn default_family(&self) -> String {
+            crate::host::FakeHost.default_family()
+        }
+        fn font_metrics(&self, family: &[u16], weight: i32, slant: i32) -> [f32; 5] {
+            crate::host::FakeHost.font_metrics(family, weight, slant)
+        }
+        fn shape(&self, family: &[u16], weight: i32, slant: i32, text: &[u16]) -> Vec<i32> {
+            crate::host::FakeHost.shape(family, weight, slant, text)
+        }
+        fn now_ms(&self) -> f64 {
+            self.0.set(self.0.get() + 1);
+            1000.0 + 16.0 * self.0.get() as f64
+        }
+        fn has_family(&self, _family: &[u16]) -> bool {
+            false
+        }
+        fn now_ticks(&self) -> i64 {
+            self.0.set(self.0.get() + 1);
+            42
+        }
+    }
+
+    /// The engine owns the clock: an engine call reads the host's clocks once (none while the clock is controlled),
+    /// every chart sees that reading, and engines do not share a clock.
+    #[test]
+    fn the_clock_is_read_once_per_engine_call() {
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut e = Engine::new();
+        e.set_host(Box::new(CountingHost(reads.clone())));
+        let d = e.load(SPEC, true).unwrap();
+        let h = e.charts(d).unwrap()[0];
+        assert_eq!(reads.get(), 2, "load: now_ms and now_ticks, once");
+        // the stopwatch starts at the first reading
+        assert_eq!(e.time, crate::motion::Time { elapsed: 0, controlled: false, ticks: 42 });
+        e.measure(h).unwrap();
+        assert_eq!(reads.get(), 4, "a measure animating a whole chart reads the clock once");
+        assert_eq!(e.time.elapsed, 32);
+        let t = e.time;
+        assert_eq!(e.chart(h).unwrap().st.scene.time, t);
+
+        e.set_clock(250.0);
+        e.measure(h).unwrap();
+        e.frame(h, |_| ()).unwrap();
+        assert_eq!(reads.get(), 4, "a controlled clock never reads the host");
+        assert_eq!(e.chart(h).unwrap().st.scene.time.elapsed, 250);
+        assert_eq!(e.time.now_ticks(), 621_355_968_000_000_000 + 250 * 10_000);
+
+        // another engine's clock is its own
+        let other = Engine::new();
+        assert!(!other.clock.frozen());
+        e.reset();
+        assert!(e.clock.frozen(), "reset keeps the clock, as it keeps the host");
     }
 }
