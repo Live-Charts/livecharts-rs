@@ -19,7 +19,8 @@
 //!       Counts the shared-ownership and interior-mutability types in the engine's sources (ownership.rs).
 //!   conformance size --wasm <file> --glue <file> --out <file>
 //!   conformance report --head <results.json> [--base ..] [--dotnet ..] [--dotnet-aot ..] [--rust-head ..] [--rust-base ..]
-//!                      [--size-head ..] [--size-base ..] --out <comment.md> [--fail-on-regression]
+//!                      [--size-head ..] [--size-base ..] [--ownership-head ..] [--ownership-base ..]
+//!                      [--leak-head ..] [--leak-base ..] --out <comment.md> [--fail-on-regression]
 
 mod alloc;
 mod bench;
@@ -388,6 +389,10 @@ fn report(args: &Args) -> i32 {
         rust_base: read_json(args.get("--rust-base")),
         size_head: read_json(args.get("--size-head")),
         size_base: read_json(args.get("--size-base")),
+        ownership_head: read_json(args.get("--ownership-head")),
+        ownership_base: read_json(args.get("--ownership-base")),
+        leak_head: read_json(args.get("--leak-head")),
+        leak_base: read_json(args.get("--leak-base")),
     };
     let r = report::build(&inputs);
     let out = args.get("--out").unwrap_or_else(|| fail("--out <file>"));
