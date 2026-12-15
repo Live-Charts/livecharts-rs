@@ -1,7 +1,7 @@
 # A C API for the native engine: `lvc.h` (spike, 2026-12-13)
 
 > Imported from the LiveCharts JSON spike, where this contract was designed and tested against LiveCharts (C#).
-> In this repository, the header is `spec/include/lvc.h`; the native library that implements it is step 13 of PLAN.md. Other paths (the harness, `compare.py`, the Python, Rust and C checks, the
+> In this repository, the header is `spec/include/lvc.h`; the native library that implements it, liblvc (`crates/livecharts-native`), is step 13 of PLAN.md ("The native library: liblvc" below). Other paths (the harness, `compare.py`, the Python, Rust and C checks, the
 > .NET wasm build, `PLAN-2-3.md`) belong to the spike and are kept as history: they say how a rule was found.
 
 **Question:** can the native engine (`lvcengine`, spec/PYTHON.md) have a clean, stable C API that any language can
@@ -60,12 +60,12 @@ The header is the reference; this is the map.
 | errors | `lvc_status` codes (`LVC_OK` = 0, `LVC_ERR_*` > 0), `lvc_status_name`, `lvc_last_error` (per thread) |
 | init | `lvc_init_options_default`, `lvc_init` (text backend, pixel format, resource dir, event callback, log callback + level), `lvc_register_resource` (in-memory files) |
 | documents | `lvc_load_options_default`, `lvc_document_load` (flags: no animations; base_dir; initial size + scale), `lvc_document_destroy`, `lvc_document_chart_count`, `lvc_document_chart`, `lvc_document_find_chart`, `lvc_chart_spec_id`, `lvc_document_apply` (update ops → result JSON) |
-| size, clock, frames | `lvc_chart_resize` (logical size + scale), `lvc_set_clock` (`LVC_CLOCK_REAL`), `lvc_chart_measure`, `lvc_chart_is_measured`, `lvc_chart_frame` (changed?), `lvc_chart_buffer` (buffer v2 floats), `lvc_chart_settle` (headless: until idle) |
+| size, clock, frames | `lvc_chart_resize` (logical size + scale), `lvc_set_clock` (`LVC_CLOCK_REAL`), `lvc_chart_measure`, `lvc_chart_is_measured`, `lvc_chart_pending`, `lvc_chart_zoom_fit`, `lvc_chart_attach` (API 0.2), `lvc_chart_frame` (changed?), `lvc_chart_buffer` (buffer v2 floats), `lvc_chart_settle` (headless: until idle) |
 | native painting | `lvc_chart_paint` (changed?), `lvc_chart_pixels` (`lvc_pixels`: data, width, height, stride, format), `lvc_chart_save_png`, `lvc_chart_encode_png` |
 | input | `lvc_chart_pointer` (move/down/up/leave/wheel, button, wheel delta) |
 | events | `lvc_set_event_callback`, `lvc_dispatch_events`, `lvc_poll_event` (`lvc_event`) |
-| host functions (proposal) | `lvc_register_function` (`"@name"` in a spec → a host callback, `lvc_function_fn` → `lvc_value`) |
-| debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times) |
+| host functions | `lvc_register_function` (`"@name"` in a spec → a host callback, `lvc_function_fn` → `lvc_value`) |
+| debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times), `lvc_debug_hover`, `lvc_debug_pointer_event` (the conformance driver's input) |
 
 A window host does `lvc_init` → `lvc_document_load` → `lvc_document_chart` → `lvc_chart_resize(w, h, dpr)`, then per
 display frame `lvc_chart_paint` and, when it changed, shows `lvc_chart_pixels`; mouse input goes to
@@ -159,7 +159,7 @@ Behind `lvc_debug_`: `lvc_measure_ms`, `lvc_measure_count`, `lvc_measures`, `lvc
 one process: whichever initializes first owns the engine (`lvc_init` after the legacy `lvc_native_init`/`lvc_load`
 returns `LVC_ERR_ALREADY_INITIALIZED`), and handles of one are not valid in the other.
 
-## Host functions (proposal, step 3 of PLAN.md)
+## Host functions (designed in step 3 of PLAN.md, implemented by liblvc in step 13)
 
 A spec can name a function where it takes a template: `"labeler": "@kilo"` (spec/SPEC.md 4a, tier 3). The header
 declares the C side as a **proposal** (API 0.2): no library implements it yet; the Rust engine implements the same
@@ -307,7 +307,7 @@ From the header (THREADS):
 2. Everything else: not thread-safe; calls must not overlap. One thread is simplest; several are fine with one lock
    around the calls (the engine has no thread affinity).
 3. Chart measures run on the engine's worker threads (the update throttler, ~50 ms after a change); they never call
-   host code.
+   host code. (liblvc, step 13, has no threads: measures run inside the calls, see the header's THREADS 3.)
 4. Events and logs arrive only on the calling thread, inside `lvc_dispatch_events`, `lvc_poll_event`, and at the end
    of `lvc_document_load`, `lvc_document_apply`, `lvc_chart_pointer`, `lvc_chart_frame`, `lvc_chart_paint`,
    `lvc_chart_settle` (logs also inside failing calls and `lvc_init`).
@@ -432,6 +432,59 @@ stride = width × 4 on macOS, and a second poll invalidating the first event's J
     alone right after, it rendered with files 4/4 and the same 4 engine misses as always.
 - **wasm:** unaffected and not rebuilt. Nothing in `spec/Wasm/LvcEngine`, the shim, the loader or LiveChartsCore
   changed; the new code is in `spec/Python/native`, which no wasm project references.
+
+## The native library: liblvc (step 13)
+
+`crates/livecharts-native` implements every function of `lvc.h` on the Rust engine (`livecharts_core::Engine`), as
+`liblvc.so` / `liblvc.dylib` / `lvc.dll` and `liblvc.a` / `lvc.lib`, built with the `native` profile (`panic =
+"unwind"`). The painter is a separate crate, `crates/livecharts-skia` (skia-safe 0.159.0, Skia's prebuilt binaries), a
+port of the oracle's `BufferPainter`, behind the library's `skia` feature: without it the four painting functions
+return `LVC_ERR_UNSUPPORTED` and the library has no C++ dependency. Building, linking and a minimal C program:
+`crates/livecharts-native/README.md`.
+
+**The header, API 0.2.** What the implementation needed, each a documented change (`spec/include/lvc.h`):
+- Library names and linking (`liblvc`, `@rpath/liblvc.dylib`, `LVC_STATIC` for the static library).
+- THREADS 3-5: no worker threads; measures run inside the calls (listed), so do host functions and the text host;
+  a call from those two returns `LVC_ERR_BUSY` (no longer a proposal). Event and log callbacks may still re-enter.
+- Text: `LVC_TEXT_BUILTIN` (0, the default; `LVC_TEXT_SKIA` stays as an alias) is the bundled Open Sans, measured
+  as Skia + HarfBuzz measure it; `LVC_TEXT_HOST` (1) with `lvc_text_host` (a trailing member of
+  `lvc_init_options`, so `struct_size` keeps old callers working): the four questions the wasm build asks a
+  browser and the oracle's table records (default family, family exists, metrics at 2048 px, advances at 512 px).
+- `lvc_chart_pending` (`LVC_PENDING_UPDATE` / `FORCED` / `ZOOM_FIT`), `lvc_chart_zoom_fit`, `lvc_chart_attach`: on a
+  frozen clock the library's timers stop and the host runs them; this is what lets a C host replay the corpus
+  exactly as the Rust runner does (and what a host with its own frame loop needs).
+- `lvc_register_resource` takes GeoJSON maps only, and "world" is not embedded: the host registers LiveCharts'
+  world map (a map spec without `activeMap` fails to load otherwise).
+- `LVC_ERR_INTERNAL` says what a panic does; the painter's text (Open Sans) and surface (transparent) are stated;
+  a failing host function is logged as `@name: <message>`.
+- Debug: `lvc_debug_hover` and `lvc_debug_pointer_event`, the conformance driver's input (the oracle's internals).
+
+**Decisions.**
+- **One engine, one lock.** The engine lives in a process-wide `Mutex` at the FFI edge (`edge.rs`); the core keeps
+  no new `Rc`/`RefCell`/thread-local state. Calls from several threads are serialized (THREADS 2 asks hosts not to
+  overlap them anyway). A thread-local flag set while the engine runs turns re-entry from a host function or the
+  text host into `LVC_ERR_BUSY` before the lock is taken (no deadlock, no second borrow).
+- **Callbacks after the call.** Logs and events are queued while the engine runs and delivered when the export is
+  about to return, outside the lock, never recursively; the last error and the out-values are written after the
+  delivery, so a callback cannot overwrite them.
+- **Handles** are the engine's indices, tagged (document / chart) and never reused: a destroyed or dropped handle
+  is `LVC_ERR_INVALID_HANDLE`, a chart passed as a document too.
+- **Panics.** Every export catches unwinding; a panic inside the engine drops every document (engine and edge) and
+  returns `LVC_ERR_INTERNAL`; the next load works (tested from C).
+- **The real clock** is the library's: the 50 ms update throttle and the 300 ms zoom fit are checked in
+  `lvc_chart_frame` / `paint` / `settle`, forced updates are measured after the frame or the update that asked.
+- **Maps from disk.** An `activeMap` source that is not registered is read from the load's `base_dir`, else
+  `resource_dir`, else the current directory, and registered for that call only.
+- **Built-in text** is rustybuzz on the oracle's font files with HarfBuzz's 16.16 scaling at 512 px reproduced, and
+  metrics from the `hhea` / `OS/2` tables scaled to 2048: all 2022 answers of the oracle's table are equal
+  (`tests/builtin_text.rs`), so specs that use Open Sans lay out as in the references on every platform without a
+  font system.
+
+**Checks** (`.github/workflows/native.yml`, Linux, macOS and Windows): the corpus through the C API
+(`tests/c/conformance.c`: 446 of 446 suites bit-exact, text from the oracle's table through `lvc_text_host`), the
+API contract (`tests/c/api.c`: statuses, handles, events, host functions, re-entry, a panic), every declared function
+exported, the header as C89/C99/C++, a static link, and the painter's PNGs against the oracle's (a report: Skia m88
+in SkiaSharp 2.88 and the Skia of skia-safe 0.159 antialias differently; most differing pixels are off by one).
 
 ## Before calling it stable (1.0)
 
