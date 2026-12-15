@@ -1,0 +1,130 @@
+{
+  "series": [
+    {
+      "type": "line",
+      "values": [
+        200,
+        558,
+        458,
+        249,
+        457,
+        339,
+        587
+      ],
+      "xToolTipLabelFormatter": "This is \nA multi-line label \nWith a value of \n{value}"
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "axis",
+      "labeler": "This is \nA multi-line label \nWith a value of \n{value * 100}",
+      "minStep": 1,
+      "labelsRotation": 45,
+      "separatorsPaint": {
+        "type": "solid",
+        "color": "#eee",
+        "strokeThickness": 2
+      }
+    }
+  ],
+  "yAxes": [
+    {
+      "type": "axis",
+      "id": "y",
+      "labelsRotation": 15,
+      "separatorsPaint": {
+        "type": "solid",
+        "color": "#eee",
+        "strokeThickness": 2
+      }
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3700,
+        "step": 50
+      },
+      "events": [
+        {
+          "ref": {
+            "set": "Rotation",
+            "value": 90
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsRotation",
+              "value": 90
+            }
+          ],
+          "at": 1000
+        },
+        {
+          "ref": {
+            "set": "Rotation",
+            "value": -45
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsRotation",
+              "value": -45
+            }
+          ],
+          "at": 1300
+        },
+        {
+          "ref": {
+            "set": "Rotation",
+            "value": 180
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsRotation",
+              "value": 180
+            }
+          ],
+          "at": 1600
+        },
+        {
+          "ref": {
+            "set": "Rotation",
+            "value": 400
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsRotation",
+              "value": 400
+            }
+          ],
+          "at": 1900
+        },
+        {
+          "ref": {
+            "set": "Rotation",
+            "value": 0
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsRotation",
+              "value": 0
+            }
+          ],
+          "at": 2200
+        }
+      ]
+    }
+  },
+  "$comment": "The slider sets the Y axis LabelsRotation (the view model's Rotation): a host sets labelsRotation. One change every 300 ms from t=1000 (overlapping transitions), every 50 ms frame compared."
+}

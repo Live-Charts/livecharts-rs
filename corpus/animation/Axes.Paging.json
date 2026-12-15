@@ -1,0 +1,143 @@
+{
+  "zoomMode": "x",
+  "series": [
+    {
+      "type": "column",
+      "id": "values",
+      "values": [
+        120,
+        150,
+        135,
+        180,
+        210,
+        190,
+        240,
+        260,
+        230,
+        280
+      ]
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "axis",
+      "id": "x",
+      "minLimit": null,
+      "maxLimit": null
+    }
+  ],
+  "test": {
+    "crop": true,
+    "inject": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3700,
+        "step": 50
+      },
+      "events": [
+        {
+          "ref": {
+            "invoke": "GoToPage1"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "minLimit",
+              "value": -0.5
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "maxLimit",
+              "value": 10.5
+            }
+          ],
+          "at": 1000
+        },
+        {
+          "ref": {
+            "invoke": "GoToPage2"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "minLimit",
+              "value": 9.5
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "maxLimit",
+              "value": 20.5
+            }
+          ],
+          "at": 1300
+        },
+        {
+          "ref": {
+            "invoke": "GoToPage3"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "minLimit",
+              "value": 19.5
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "maxLimit",
+              "value": 30.5
+            }
+          ],
+          "at": 1600
+        },
+        {
+          "ref": {
+            "invoke": "SeeAll"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "minLimit",
+              "value": null
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "maxLimit",
+              "value": null
+            }
+          ],
+          "at": 1900
+        },
+        {
+          "ref": {
+            "invoke": "GoToPage2"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "minLimit",
+              "value": 9.5
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "maxLimit",
+              "value": 20.5
+            }
+          ],
+          "at": 2200
+        }
+      ]
+    }
+  },
+  "$comment": "Paging buttons set the X axis limits (the sample binds MinLimit/MaxLimit; Clear = NaN = null). One page every 300 ms from t=1000 (overlapping transitions), every 50 ms frame compared."
+}

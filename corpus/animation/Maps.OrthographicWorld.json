@@ -1,0 +1,186 @@
+{
+ "chart": "map",
+ "id": "map",
+ "mapProjection": "orthographic",
+ "series": [
+  {
+   "type": "heatLand",
+   "lands": [
+    {
+     "name": "bra",
+     "value": 13
+    },
+    {
+     "name": "mex",
+     "value": 10
+    },
+    {
+     "name": "usa",
+     "value": 15
+    },
+    {
+     "name": "can",
+     "value": 8
+    },
+    {
+     "name": "ind",
+     "value": 12
+    },
+    {
+     "name": "deu",
+     "value": 13
+    },
+    {
+     "name": "jpn",
+     "value": 15
+    },
+    {
+     "name": "chn",
+     "value": 14
+    },
+    {
+     "name": "rus",
+     "value": 11
+    },
+    {
+     "name": "fra",
+     "value": 8
+    },
+    {
+     "name": "esp",
+     "value": 7
+    },
+    {
+     "name": "kor",
+     "value": 10
+    },
+    {
+     "name": "zaf",
+     "value": 12
+    },
+    {
+     "name": "are",
+     "value": 13
+    },
+    {
+     "name": "aus",
+     "value": 9
+    },
+    {
+     "name": "arg",
+     "value": 6
+    },
+    {
+     "name": "egy",
+     "value": 7
+    },
+    {
+     "name": "nga",
+     "value": 11
+    },
+    {
+     "name": "gbr",
+     "value": 9
+    }
+   ]
+  }
+ ],
+ "test": {
+  "crop": true,
+  "animation": {
+   "frames": {
+    "from": 0,
+    "to": 3700,
+    "step": 50
+   },
+   "events": [
+    {
+     "ref": {
+      "button": "AmericasBtn"
+     },
+     "spec": [
+      {
+       "op": "command",
+       "target": "map",
+       "name": "rotateTo",
+       "args": {
+        "longitude": -95,
+        "latitude": 35
+       }
+      }
+     ],
+     "at": 1000
+    },
+    {
+     "ref": {
+      "button": "EuropeBtn"
+     },
+     "spec": [
+      {
+       "op": "command",
+       "target": "map",
+       "name": "rotateTo",
+       "args": {
+        "longitude": 15,
+        "latitude": 50
+       }
+      }
+     ],
+     "at": 1300
+    },
+    {
+     "ref": {
+      "button": "AsiaBtn"
+     },
+     "spec": [
+      {
+       "op": "command",
+       "target": "map",
+       "name": "rotateTo",
+       "args": {
+        "longitude": 100,
+        "latitude": 35
+       }
+      }
+     ],
+     "at": 1600
+    },
+    {
+     "ref": {
+      "button": "AfricaBtn"
+     },
+     "spec": [
+      {
+       "op": "command",
+       "target": "map",
+       "name": "rotateTo",
+       "args": {
+        "longitude": 20,
+        "latitude": 5
+       }
+      }
+     ],
+     "at": 1900
+    },
+    {
+     "ref": {
+      "button": "OceaniaBtn"
+     },
+     "spec": [
+      {
+       "op": "command",
+       "target": "map",
+       "name": "rotateTo",
+       "args": {
+        "longitude": 135,
+        "latitude": -25
+       }
+      }
+     ],
+     "at": 2200
+    }
+   ]
+  }
+ },
+ "$comment": "The region buttons call RotateTo on the globe (an animated engine command): a host calls it on the core chart. One rotation every 300 ms from t=1000 (each interrupts the previous), every 50 ms frame compared."
+}

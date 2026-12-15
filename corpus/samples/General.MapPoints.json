@@ -1,0 +1,23 @@
+{
+  "series": [
+    {
+      "type": "column",
+      "showDataLabels": true,
+      "dataLabelsPosition": "top",
+      "values": [
+        2,
+        5,
+        4,
+        6,
+        8,
+        3,
+        2,
+        4,
+        6
+      ],
+      "pointStyle": {
+        "fill": "=index % 4 == 0 ? '#ff0000' : index % 4 == 1 ? '#008000' : index % 4 == 2 ? '#0000ff' : '#ffff00'"
+      }
+    }
+  ]
+}

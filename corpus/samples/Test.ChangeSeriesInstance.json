@@ -1,0 +1,136 @@
+{
+ "layout": {
+  "rows": [
+   "*",
+   "*",
+   "*",
+   "*"
+  ]
+ },
+ "charts": [
+  {
+   "chart": "cartesian",
+   "row": 0,
+   "series": [
+    {
+     "type": "line",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    },
+    {
+     "type": "column",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    },
+    {
+     "type": "stackedArea",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    },
+    {
+     "type": "stackedColumn",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    },
+    {
+     "type": "scatter",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    },
+    {
+     "type": "row",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "chart": "pie",
+   "row": 1,
+   "series": [
+    {
+     "type": "pie",
+     "values": [
+      3
+     ]
+    },
+    {
+     "type": "pie",
+     "values": [
+      7
+     ]
+    },
+    {
+     "type": "pie",
+     "values": [
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "chart": "polar",
+   "row": 2,
+   "series": [
+    {
+     "type": "polarLine",
+     "values": [
+      3,
+      7,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "chart": "map",
+   "row": 3,
+   "mapProjection": "mercator",
+   "series": [
+    {
+     "type": "heatLand",
+     "lands": [
+      {
+       "name": "bra",
+       "value": 13
+      },
+      {
+       "name": "mex",
+       "value": 10
+      },
+      {
+       "name": "usa",
+       "value": 15
+      },
+      {
+       "name": "can",
+       "value": 8
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "test": {
+  "crop": true,
+  "inject": true
+ }
+}

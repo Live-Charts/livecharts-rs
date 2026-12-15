@@ -1,0 +1,86 @@
+{
+ "layout": {
+  "columns": [
+   "*",
+   "*",
+   "*"
+  ]
+ },
+ "charts": [
+  {
+   "chart": "cartesian",
+   "column": 0,
+   "row": 0,
+   "zoomMode": "x",
+   "series": [
+    {
+     "type": "column",
+     "values": [
+      2,
+      5,
+      4,
+      -2,
+      4,
+      -3,
+      5
+     ]
+    }
+   ],
+   "sections": [
+    {
+     "type": "section",
+     "xi": 0,
+     "xj": 4,
+     "fill": "#D3D3D3"
+    }
+   ]
+  },
+  {
+   "chart": "pie",
+   "column": 1,
+   "row": 0,
+   "series": [
+    {
+     "type": "pie",
+     "values": [
+      5
+     ]
+    },
+    {
+     "type": "pie",
+     "values": [
+      4
+     ]
+    },
+    {
+     "type": "pie",
+     "values": [
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "chart": "polar",
+   "column": 2,
+   "row": 0,
+   "series": [
+    {
+     "type": "polarLine",
+     "values": [
+      2,
+      5,
+      4,
+      -2,
+      4,
+      -3,
+      5
+     ]
+    }
+   ]
+  }
+ ],
+ "test": {
+  "crop": true
+ }
+}

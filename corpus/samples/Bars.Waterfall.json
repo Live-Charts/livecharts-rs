@@ -1,0 +1,15 @@
+{
+  "test": { "pointer": [380, 300] },
+  "series": [
+    {
+      "type": "rangeColumn", "name": "Cash flow",
+      "values": [
+        { "low": 0, "high": 100 }, { "low": 100, "high": 150 }, { "low": 150, "high": 180 },
+        { "low": 180, "high": 130 }, { "low": 130, "high": 110 }, { "low": 0, "high": 110 }
+      ],
+      "yToolTipLabelFormatter": "{tertiary:N0} → {value:N0} ({value - tertiary >= 0 ? '+' : '−'}{abs(value - tertiary):N0})"
+    }
+  ],
+  "xAxes": [{ "type": "axis", "labels": ["Start", "Sales", "Other income", "Costs", "Tax", "End"] }],
+  "yAxes": [{ "type": "axis", "name": "Balance", "minLimit": 0 }]
+}

@@ -1,0 +1,89 @@
+{
+ "$comment": "A circle drawn at data point (5, 5) whose radius toggles 20 <-> 70 on every click, animated with a bounce (800 ms): the view model's MotionGeometry + ChartPressed command, as an element with an animatable variable and a behavior. Three clicks at fixed animation times (the second and third interrupt the bounce), every frame compared with the real sample.",
+ "id": "chart",
+ "state": {
+  "isBig": false
+ },
+ "on": {
+  "pointerDown": [
+   {
+    "op": "set",
+    "target": "circle",
+    "path": "radius",
+    "value": "=state.isBig ? 20 : 70"
+   },
+   {
+    "op": "state",
+    "set": {
+     "isBig": "=!state.isBig"
+    }
+   }
+  ]
+ },
+ "visualElements": [
+  {
+   "type": "visual",
+   "x": 5,
+   "y": 5,
+   "locationUnit": "chartValues",
+   "element": {
+    "type": "drawnGeometry",
+    "id": "circle",
+    "fill": "#640000FF",
+    "stroke": {
+     "type": "solid",
+     "color": "#0000FF",
+     "strokeThickness": 3
+    },
+    "vars": {
+     "radius": 20
+    },
+    "animation": {
+     "duration": 800,
+     "easing": "bounceOut"
+    },
+    "draw": [
+     {
+      "circle": [
+       "x",
+       "y",
+       "radius"
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "test": {
+  "animation": {
+   "frames": {
+    "from": 0,
+    "to": 2800,
+    "step": 50
+   },
+   "events": [
+    {
+     "at": 1000,
+     "click": [
+      450,
+      300
+     ]
+    },
+    {
+     "at": 1400,
+     "click": [
+      450,
+      300
+     ]
+    },
+    {
+     "at": 1700,
+     "click": [
+      300,
+      200
+     ]
+    }
+   ]
+  }
+ }
+}

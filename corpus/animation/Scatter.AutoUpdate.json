@@ -1,0 +1,144 @@
+{
+  "$comment": "Update API: append / remove / set values / addSeries / removeSeries, step by step against the real sample's buttons. Animated: one update every 300 ms from t=1000 on the controlled clock (overlapping transitions), every 50 ms frame compared.",
+  "id": "chart",
+  "series": [
+    {
+      "type": "scatter",
+      "id": "s0",
+      "name": "Juana",
+      "modelType": "observableValue",
+      "values": [
+        2,
+        5,
+        4
+      ]
+    },
+    {
+      "type": "scatter",
+      "id": "s1",
+      "name": "Mary",
+      "modelType": "observableValue",
+      "values": [
+        5,
+        4,
+        1
+      ]
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 4300,
+        "step": 50
+      },
+      "events": [
+        {
+          "at": 1000,
+          "ref": {
+            "invoke": "AddItem"
+          },
+          "spec": [
+            {
+              "op": "append",
+              "target": "s0",
+              "values": [
+                "$ref.0.0.-1"
+              ]
+            }
+          ]
+        },
+        {
+          "at": 1300,
+          "ref": {
+            "invoke": "AddItem"
+          },
+          "spec": [
+            {
+              "op": "append",
+              "target": "s0",
+              "values": [
+                "$ref.0.0.-1"
+              ]
+            }
+          ]
+        },
+        {
+          "at": 1600,
+          "ref": {
+            "invoke": "RemoveItem"
+          },
+          "spec": [
+            {
+              "op": "remove",
+              "target": "s0",
+              "index": 0
+            }
+          ]
+        },
+        {
+          "at": 1900,
+          "ref": {
+            "invoke": "ReplaceItem"
+          },
+          "spec": [
+            {
+              "op": "replace",
+              "target": "s0",
+              "index": "$changed.0.0",
+              "value": "$changedItem.0.0"
+            }
+          ]
+        },
+        {
+          "at": 2200,
+          "ref": {
+            "invoke": "AddSeries"
+          },
+          "spec": [
+            {
+              "op": "addSeries",
+              "target": "chart",
+              "value": {
+                "type": "scatter",
+                "name": "User #2",
+                "values": "$ref.0.2"
+              }
+            }
+          ]
+        },
+        {
+          "at": 2500,
+          "ref": {
+            "invoke": "AddSeries"
+          },
+          "spec": [
+            {
+              "op": "addSeries",
+              "target": "chart",
+              "value": {
+                "type": "scatter",
+                "name": "User #3",
+                "values": "$ref.0.3"
+              }
+            }
+          ]
+        },
+        {
+          "at": 2800,
+          "ref": {
+            "invoke": "RemoveSeries"
+          },
+          "spec": [
+            {
+              "op": "removeSeries",
+              "target": "chart",
+              "series": -1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

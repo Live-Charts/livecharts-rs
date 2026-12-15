@@ -1,0 +1,151 @@
+{
+  "series": [
+    {
+      "type": "column",
+      "values": [
+        2,
+        3,
+        8
+      ]
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "axis",
+      "id": "x",
+      "name": "X axis",
+      "textSize": 20,
+      "position": "end",
+      "labelsPaint": "#f00",
+      "separatorsPaint": "#f00"
+    }
+  ],
+  "yAxes": [
+    {
+      "type": "axis",
+      "id": "y",
+      "name": "Y axis",
+      "textSize": 20,
+      "position": "end",
+      "labelsPaint": "#f00",
+      "separatorsPaint": "#f00"
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3400,
+        "step": 50
+      },
+      "events": [
+        {
+          "ref": {
+            "invoke": "SetNewColor"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "labelsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "separatorsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "separatorsPaint",
+              "value": "$vm.Color"
+            }
+          ],
+          "at": 1000
+        },
+        {
+          "ref": {
+            "invoke": "TogglePosition"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "position",
+              "value": "$vm.Position"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "position",
+              "value": "$vm.Position"
+            }
+          ],
+          "at": 1300
+        },
+        {
+          "ref": {
+            "invoke": "SetNewColor"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "labelsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "x",
+              "path": "separatorsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "labelsPaint",
+              "value": "$vm.Color"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "separatorsPaint",
+              "value": "$vm.Color"
+            }
+          ],
+          "at": 1600
+        },
+        {
+          "ref": {
+            "invoke": "TogglePosition"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "x",
+              "path": "position",
+              "value": "$vm.Position"
+            },
+            {
+              "op": "set",
+              "target": "y",
+              "path": "position",
+              "value": "$vm.Position"
+            }
+          ],
+          "at": 1900
+        }
+      ]
+    }
+  },
+  "$comment": "Axis paints (a random color from the view model) and position (End <-> Start) on both axes, as the sample's buttons. One change every 300 ms from t=1000 (overlapping transitions), every 50 ms frame compared."
+}

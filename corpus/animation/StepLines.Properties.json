@@ -1,0 +1,133 @@
+{
+  "$comment": "Update API on series properties of a step line: paints, geometry size and a new values instance, step by step against the sample's buttons (random colors come from the view model). One update every 300 ms from t=1000 on the controlled clock (overlapping transitions), every 50 ms frame compared.",
+  "series": [
+    {
+      "type": "stepLine",
+      "id": "line",
+      "values": [
+        -2,
+        -1,
+        3,
+        5,
+        3,
+        4,
+        6
+      ],
+      "stroke": "#000",
+      "fill": "#30000000",
+      "geometryStroke": "#000",
+      "geometryFill": "#30000000",
+      "geometrySize": 20
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 4300,
+        "step": 50
+      },
+      "events": [
+        {
+          "at": 1000,
+          "ref": {
+            "invoke": "IncreaseGeometrySize"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "geometrySize",
+              "value": "$vm.GeometrySize"
+            }
+          ]
+        },
+        {
+          "ref": {
+            "invoke": "DecreaseGeometrySize"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "geometrySize",
+              "value": "$vm.GeometrySize"
+            }
+          ],
+          "at": 1300
+        },
+        {
+          "at": 1600,
+          "ref": {
+            "invoke": "NewStroke"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "stroke",
+              "value": "$vm.Stroke"
+            }
+          ]
+        },
+        {
+          "at": 1900,
+          "ref": {
+            "invoke": "NewFill"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "fill",
+              "value": "$vm.Fill"
+            }
+          ]
+        },
+        {
+          "at": 2200,
+          "ref": {
+            "invoke": "NewGeometryFill"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "geometryFill",
+              "value": "$vm.GeometryFill"
+            }
+          ]
+        },
+        {
+          "at": 2500,
+          "ref": {
+            "invoke": "NewGeometryStroke"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "geometryStroke",
+              "value": "$vm.GeometryStroke"
+            }
+          ]
+        },
+        {
+          "at": 2800,
+          "ref": {
+            "invoke": "ChangeValuesInstance"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "line",
+              "path": "values",
+              "value": "$ref.0.0"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
