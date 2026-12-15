@@ -1,0 +1,238 @@
+name: Win2D host
+
+# The .NET and Win2D/WinUI hosts of the native library (hosts/, PLAN.md step 13):
+# - the .NET bindings (hosts/dotnet/LiveChartsRs.Native) over liblvc built without the painter, checked by running
+#   the whole conformance corpus through them (hosts/dotnet/LiveChartsRs.Native.Conformance: every engine call
+#   through the bindings, text answered by the oracle's recorded table through ITextHost, every frame compared with
+#   the references bit for bit) and a few checks of the bindings themselves; on Windows and Linux;
+# - the Win2D painter for buffer v2 (hosts/win2d/LiveChartsRs.Win2D), headless: a handful of specs rendered to PNG
+#   with a software (WARP) CanvasDevice, at scale 1 and 2, with DirectWrite text and with the oracle's text table;
+#   frames must be non-empty and repaint identically; the table-text PNGs are compared with the oracle's SkiaSharp
+#   PNGs pixel by pixel (a report, not a gate: Direct2D antialiases differently); the PNGs are uploaded;
+# - the WinUI chart control and the sample app (hosts/win2d/LiveChartsRs.Win2D.Sample): built, not run.
+# The references come from the oracle's cache (the key ci.yml's oracle job uses), or are produced here on a miss.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win2d-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  references:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Cache key (the same as ci.yml's oracle job)
+        id: key
+        run: |
+          pin=$(git rev-parse HEAD:external/LiveCharts2)
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "key=oracle-v1-${{ runner.os }}-$pin-${{ hashFiles('oracle/**', 'corpus/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the oracle and its references
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            artifacts/oracle-bin
+            artifacts/references
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Produce the references (cache miss)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          dotnet publish oracle/Oracle/Oracle.csproj -c Release -o artifacts/oracle-bin
+          dotnet artifacts/oracle-bin/oracle.dll references --out artifacts/references --pin "${{ steps.key.outputs.pin }}" --png
+
+      - name: The world map (the pinned LiveCharts' built-in GeoJSON, which the hosts register)
+        run: |
+          curl -fsSL --retry 3 -o artifacts/references/world.geojson \
+            "https://raw.githubusercontent.com/Live-Charts/LiveCharts2/${{ steps.key.outputs.pin }}/src/LiveChartsCore/Geo/world.geojson"
+          diff references/manifest.tsv artifacts/references/manifest.tsv
+          echo "PNGs: $(find artifacts/references/png -name '*.png' | wc -l)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win2d-references
+          path: artifacts/references
+          retention-days: 3
+
+  bindings:
+    needs: references
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: win2d
+
+      - name: MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Git Bash's link (coreutils) must not shadow MSVC's link.exe (Windows)
+        if: runner.os == 'Windows'
+        run: rm -f /usr/bin/link.exe && which link
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: win2d-references
+          path: artifacts/references
+
+      - name: Build liblvc (profile native, without the painter)
+        run: cargo build --profile native -p livecharts-native
+
+      - name: Build the bindings and the conformance test
+        run: dotnet build hosts/dotnet/LiveChartsRs.Native.Conformance -c Release
+
+      - name: The conformance corpus through the .NET bindings (every suite, bit-exact)
+        run: |
+          set -o pipefail
+          dotnet run --project hosts/dotnet/LiveChartsRs.Native.Conformance -c Release --no-build -- \
+            --references artifacts/references --corpus corpus --world artifacts/references/world.geojson | tee conformance.txt
+          {
+            echo "### The corpus through the .NET bindings ($RUNNER_OS)"; echo; echo '```'
+            sed -n 1,2p conformance.txt; tail -2 conformance.txt
+            echo '```'; echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sizes
+        run: |
+          case "$RUNNER_OS" in Linux) dyn=liblvc.so ;; Windows) dyn=lvc.dll ;; esac
+          size() { wc -c < "$1" | tr -d ' '; }
+          gz() { gzip -9c "$1" | wc -c | tr -d ' '; }
+          {
+            echo "### Sizes ($RUNNER_OS)"; echo
+            echo "| file | bytes | gzip -9 |"; echo "|---|---:|---:|"
+            echo "| $dyn (without the painter) | $(size target/native/$dyn) | $(gz target/native/$dyn) |"
+            f=$(find hosts/dotnet/LiveChartsRs.Native/bin -path '*Release*' -name LiveChartsRs.Native.dll | head -1)
+            echo "| LiveChartsRs.Native.dll | $(size $f) | $(gz $f) |"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep lvc.dll for the Win2D job (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lvc-windows-x64
+          path: target/native/lvc.dll
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bindings-conformance-${{ runner.os }}
+          path: conformance.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+  win2d:
+    needs: [references, bindings]
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: win2d-references
+          path: artifacts/references
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lvc-windows-x64
+          path: artifacts/lvc
+
+      - name: Build the Win2D painter and the headless smoke test
+        run: dotnet build hosts/win2d/LiveChartsRs.Win2D.Smoke -c Release -p:LvcNativeDir="$(cygpath -m "$PWD/artifacts/lvc")"
+
+      # twice: with DirectWrite as the text host (what an app uses), then with the oracle's text table and
+      # its fonts, where the buffers must equal the references and the PNGs are diffed against the oracle's
+      - name: The Win2D painter, headless (software device)
+        run: |
+          set -o pipefail
+          exe=$(find hosts/win2d/LiveChartsRs.Win2D.Smoke/bin/Release -name LiveChartsRs.Win2D.Smoke.exe | head -1)
+          refs=artifacts/references
+          "$exe" --text dwrite --corpus corpus --world $refs/world.geojson --out artifacts/win2d --report win2d-report.md | tee smoke.txt
+          "$exe" --text table --fonts oracle/fonts --corpus corpus --references $refs --world $refs/world.geojson \
+            --out artifacts/win2d --report win2d-report.md | tee -a smoke.txt
+          { echo "### The Win2D painter, headless"; echo; cat win2d-report.md; echo; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the WinUI sample app (build only)
+        run: |
+          dotnet build hosts/win2d/LiveChartsRs.Win2D.Sample -c Release -p:Platform=x64 \
+            -p:LvcNativeDir="$(cygpath -m "$PWD/artifacts/lvc")" -p:WorldGeoJson="$(cygpath -m "$PWD/artifacts/references/world.geojson")"
+          app=$(find hosts/win2d/LiveChartsRs.Win2D.Sample/bin -name LiveChartsRs.Win2D.Sample.exe | head -1)
+          test -f "$(dirname "$app")/lvc.dll" && test -f "$(dirname "$app")/specs/world.geojson"
+
+      - name: Sizes
+        run: |
+          size() { wc -c < "$1" | tr -d ' '; }
+          lib=$(find hosts/win2d/LiveChartsRs.Win2D/bin/Release -name LiveChartsRs.Win2D.dll | head -1)
+          app=$(dirname "$(find hosts/win2d/LiveChartsRs.Win2D.Sample/bin -name LiveChartsRs.Win2D.Sample.exe | head -1)")
+          {
+            echo "### Win2D host sizes"; echo
+            echo "| file | bytes |"; echo "|---|---:|"
+            echo "| LiveChartsRs.Win2D.dll (painter, DirectWrite text host, WinUI control) | $(size "$lib") |"
+            echo "| lvc.dll | $(size artifacts/lvc/lvc.dll) |"
+            echo "| sample app folder (unpackaged; .NET framework-dependent, Windows App SDK self-contained) | $(du -sb "$app" | cut -f1) |"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win2d-png
+          path: |
+            artifacts/win2d
+            win2d-report.md
+            smoke.txt
+          retention-days: 14
+          if-no-files-found: ignore

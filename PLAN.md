@@ -469,6 +469,16 @@ Each host is its own pull request. Each one is checked by running the conformanc
   and Windows: the 446 suites bit-exact through the C API, the API contract and a panic from C, the painted PNGs
   against the oracle's (spec/CAPI.md, "The native library: liblvc").
 - **The Win2D/WinUI host**: a painter for buffer v2 on Win2D. It reuses the native library.
+  Done as an experiment (`hosts/`, `hosts/README.md`): a .NET binding of `lvc.h` (`hosts/dotnet/LiveChartsRs.Native`,
+  `LibraryImport`, safe handles, events by callback or polling, host functions, the text host, exceptions for the
+  statuses), a Win2D painter for buffer v2 with a DirectWrite text host and a WinUI control on a `CanvasControl`
+  (the real clock, `lvc_chart_frame` per composition frame, the pointer, the wheel and the pinch), and a small WinUI
+  sample app. `.github/workflows/win2d.yml`: the corpus through the binding on Windows and Linux (446 of 446 suites,
+  7,559 frames, bit for bit, with the oracle's text table as the text host, plus the binding's own checks), a
+  headless smoke test that paints 21 frames on a software Direct3D device at scale 1 and 2 (not blank, stable, the
+  buffers equal to the references with the table; the PNGs diffed against the oracle's, reported, not gated), and a
+  build of the sample app. `lvc.h` needed no change. Left: the painter is not pixel-exact with SkiaSharp (Direct2D
+  antialiases and renders text differently); the sample app is built in CI but only run locally.
 
 ### 14. Bindings (paused)
 

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The Win2D painter's headless smoke test (Program.cs): a console app, unpackaged, with the Windows App SDK
+  self-contained so it runs on a machine without the runtime installed (a CI runner). It shares the oracle's text
+  table and the .frames reader with the .NET conformance test.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <UseWinUI>false</UseWinUI>
+    <NoWarn>$(NoWarn);CsWinRT1028</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LiveChartsRs.Win2D/LiveChartsRs.Win2D.csproj" />
+    <Compile Include="../../dotnet/LiveChartsRs.Native.Conformance/TextTable.cs" Link="Shared/TextTable.cs" />
+    <Compile Include="../../dotnet/LiveChartsRs.Native.Conformance/Frames.cs" Link="Shared/Frames.cs" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="$(Win2DVersion)" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="$(WindowsSdkBuildToolsVersion)" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

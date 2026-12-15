@@ -486,6 +486,21 @@ API contract (`tests/c/api.c`: statuses, handles, events, host functions, re-ent
 exported, the header as C89/C99/C++, a static link, and the painter's PNGs against the oracle's (a report: Skia m88
 in SkiaSharp 2.88 and the Skia of skia-safe 0.159 antialias differently; most differing pixels are off by one).
 
+## The .NET binding and the Win2D host (step 13)
+
+`hosts/dotnet/LiveChartsRs.Native` binds `lvc.h` for .NET (`LibraryImport`, blittable structs, function pointers for
+the callbacks, AOT-compatible); `hosts/win2d` paints buffer v2 with Win2D and answers the text host with DirectWrite
+(`hosts/README.md`). The header needed no change: the binding uses API 0.2 as it is.
+
+- **The corpus through the binding** (`LiveChartsRs.Native.Conformance`, a port of `tests/c/conformance.c`): 446 of
+  446 suites bit for bit on Windows and Linux, with the oracle's text table as an `ITextHost`.
+- **The text host from managed code.** The four callbacks are `UnmanagedCallersOnly` functions; a managed exception
+  in them is caught and returned as a failing status (the library then fails the call that asked), never unwound
+  through native frames. Host functions work the same way and report the exception's message.
+- **The real clock in a UI host.** `ChartView` calls `lvc_chart_frame` once per composition frame and reads
+  `lvc_chart_pending` to stop its loop when the chart is idle: the header's frame-loop rules were enough to drive
+  the throttle and the zoom fit without host timers.
+
 ## Before calling it stable (1.0)
 
 - **Typed constants.** C enums (or typed macros that bindgen evaluates) so bindings need no casts; parameters stay

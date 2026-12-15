@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The Win2D/WinUI host of the native engine (liblvc through LiveChartsRs.Native):
+    Win2DBufferPainter.cs   buffer v2 (spec/BUFFER.md) -> CanvasDrawingSession
+    SkPath.cs               SkPath's construction rules (arcs, add-shape verbs, SVG path data, the corner effect)
+    DWriteTextHost.cs       the engine's text host on DirectWrite
+    Win2DFonts.cs           font lookup shared by the text host and the painter
+    ChartView.cs            a WinUI control (CanvasControl) that drives the engine and paints its frames
+  Own namespace and package identity (LiveChartsRs.*): nothing here is named like SkiaSharp or LiveChartsCore.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>LiveChartsRs.Win2D</RootNamespace>
+    <!-- CsWinRT's partial-class requirement for AOT-safe WinRT types (CsWinRT1028) -->
+    <NoWarn>$(NoWarn);CsWinRT1028</NoWarn>
+    <!-- a library: the application picks the platform, which places Win2D's native DLL -->
+    <Win2DWarnNoPlatform>false</Win2DWarnNoPlatform>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../dotnet/LiveChartsRs.Native/LiveChartsRs.Native.csproj" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="$(Win2DVersion)" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="$(WindowsSdkBuildToolsVersion)" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

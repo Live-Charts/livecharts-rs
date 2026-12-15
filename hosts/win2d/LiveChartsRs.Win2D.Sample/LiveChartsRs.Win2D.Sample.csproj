@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  A small WinUI 3 app on the Win2D host: a few corpus specs (cartesian, pie, polar, the world map, a zoomable chart)
+  and a live chart updated through lvc_document_apply, each in a ChartView. Unpackaged, with the Windows App SDK
+  self-contained, so the built folder runs as it is. The window is built in code (App.xaml only merges the WinUI control styles).
+
+  The world map is LiveCharts' GeoJSON, not part of this repository: the build copies it from -p:WorldGeoJson=<file>,
+  by default the LiveCharts2 submodule's copy (git submodule update -init external/LiveCharts2).
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <Platforms>x64;ARM64</Platforms>
+    <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);CsWinRT1028</NoWarn>
+    <WorldGeoJson Condition="'$(WorldGeoJson)' == ''">$(RepoRoot)external/LiveCharts2/src/LiveChartsCore/Geo/world.geojson</WorldGeoJson>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LiveChartsRs.Win2D/LiveChartsRs.Win2D.csproj" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="$(Win2DVersion)" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="$(WindowsSdkBuildToolsVersion)" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="$(RepoRoot)corpus/samples/Lines.Basic.json" Link="specs/Lines.Basic.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)corpus/samples/Pies.Doughnut.json" Link="specs/Pies.Doughnut.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)corpus/samples/Polar.Basic.json" Link="specs/Polar.Basic.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)corpus/samples/Maps.World.json" Link="specs/Maps.World.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)corpus/samples/Lines.Zoom.json" Link="specs/Lines.Zoom.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)corpus/samples/Design.LinearGradients.json" Link="specs/Design.LinearGradients.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(WorldGeoJson)" Condition="Exists('$(WorldGeoJson)')" Link="specs/world.geojson" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

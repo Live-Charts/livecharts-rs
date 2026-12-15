@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  .NET bindings for lvc.h (the native library, crates/livecharts-native): P/Invoke through LibraryImport (no runtime
+  marshalling, trimming- and NativeAOT-safe), a safe handle per document, the event drain, host functions, the text
+  host and map registration; failed calls throw LvcException. Thin on purpose: the basis of the Win2D host, not a
+  public binding product (PLAN.md step 14 is paused).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>LiveChartsRs.Native</RootNamespace>
+  </PropertyGroup>
+
+</Project>
