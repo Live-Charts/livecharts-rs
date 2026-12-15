@@ -1,0 +1,196 @@
+//! livecharts-core (an experiment): a port of LiveChartsCore + LiveChartsCore.SkiaSharpView to Rust, driven by the
+//! LiveCharts JSON spec (spec/SPEC.md) and recording buffer v2 frames (spec/BUFFER.md). This is the spike's slice:
+//! the cartesian chart with line and column series, axes, a title, the light theme and LiveCharts' animations.
+//! PLAN.md lists the steps that port the rest.
+//!
+//! The engine is single-threaded (one per thread, [`ENGINE`]). [`api`] is the host-facing surface: the wasm
+//! package (crates/livecharts-wasm) exports it as the `lvc_*` functions, the conformance runner calls it directly.
+//! Text measurement and the real-time clock come from the host ([`host::Host`]).
+
+// The port keeps the C# code's shape so it can be reviewed against LiveCharts line by line, and must stay bit-exact:
+// `!(a < b)` is not `a >= b` for NaN, and LiveCharts' signatures and loops are kept as they are.
+#![allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::new_without_default,
+    clippy::field_reassign_with_default,
+    clippy::too_many_arguments,
+    clippy::explicit_counter_loop,
+    clippy::type_complexity
+)]
+
+pub mod axis;
+pub mod chart;
+pub mod drawing;
+pub mod format;
+pub mod host;
+pub mod json;
+pub mod motion;
+pub mod netset;
+pub mod recorder;
+pub mod series;
+pub mod spec;
+pub mod text;
+
+use chart::Chart;
+use recorder::Recorder;
+use std::cell::RefCell;
+
+pub struct Document {
+    pub charts: Vec<usize>,                       // chart handles
+    pub ids: Vec<(String, usize, Option<usize>)>, // spec id -> (chart handle, series index or None for the chart)
+}
+
+#[derive(Default)]
+pub struct Engine {
+    pub documents: Vec<Option<Document>>,
+    pub charts: Vec<Option<Chart>>,
+    pub recorder: Recorder,
+}
+
+thread_local! {
+    pub static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
+}
+
+pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
+    ENGINE.with(|e| f(&mut e.borrow_mut()))
+}
+
+/// An engine call that failed: the message, and whether it failed because the engine does not support something
+/// yet (the conformance runner reports those as "not ported yet", not as wrong output).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub message: String,
+    pub not_ported: bool,
+}
+
+impl Error {
+    pub fn not_ported(message: impl Into<String>) -> Self {
+        Error { message: message.into(), not_ported: true }
+    }
+    pub fn other(message: impl Into<String>) -> Self {
+        Error { message: message.into(), not_ported: false }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.not_ported {
+            write!(f, "not ported yet: {}", self.message)
+        } else {
+            f.write_str(&self.message)
+        }
+    }
+}
+
+/// The host-facing API (the same operations as the `lvc_*` exports of the spike's engines).
+pub mod api {
+    use super::*;
+
+    /// Loads a spec (one chart or a layout); returns the document id. `animations: false` = every frame is the
+    /// final state. A spec that uses something this engine has not ported fails here.
+    pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
+        with(|e| spec::load(e, json, animations).map_err(Error::not_ported))
+    }
+
+    /// The chart handles of a document, in spec order.
+    pub fn charts(doc: usize) -> Result<Vec<usize>, Error> {
+        with(|e| {
+            e.documents
+                .get(doc)
+                .and_then(|d| d.as_ref())
+                .map(|d| d.charts.clone())
+                .ok_or_else(|| Error::other(format!("no document {doc}")))
+        })
+    }
+
+    fn chart(e: &mut Engine, h: usize) -> Result<&mut Chart, Error> {
+        e.charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))
+    }
+
+    /// The chart's id in the spec ("id", or "chart{index}").
+    pub fn chart_id(h: usize) -> Result<String, Error> {
+        with(|e| chart(e, h).map(|c| c.spec_id.clone()))
+    }
+
+    /// The control's size changed (OnDrawnViewSizeChanged: an update is requested).
+    pub fn resize(h: usize, width: f32, height: f32) -> Result<(), Error> {
+        with(|e| {
+            let c = chart(e, h)?;
+            if c.width != width || c.height != height {
+                c.width = width;
+                c.height = height;
+                c.pending = true;
+            }
+            Ok(())
+        })
+    }
+
+    /// Measures the chart now (what the update throttler runs after its delay). Clears the pending update.
+    pub fn measure(h: usize) -> Result<(), Error> {
+        with(|e| {
+            let c = chart(e, h)?;
+            c.pending = false;
+            c.measure();
+            Ok(())
+        })
+    }
+
+    /// Whether an update was requested since the last measure (a host's throttle timer runs [`measure`] for it).
+    pub fn pending(h: usize) -> Result<bool, Error> {
+        with(|e| chart(e, h).map(|c| c.pending))
+    }
+
+    /// Records a frame of the chart if anything changed since the last one: calls `f` with its floats and returns
+    /// true; returns false (and does not call `f`) when the last frame is still valid.
+    pub fn frame<R>(h: usize, f: impl FnOnce(&[f32]) -> R) -> Result<Option<R>, Error> {
+        with(|e| {
+            let Engine { charts, recorder, .. } = e;
+            let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
+            Ok(if c.frame(recorder) { Some(f(&recorder.data)) } else { None })
+        })
+    }
+
+    /// Applies update operations (one JSON object, or an array applied in order).
+    pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
+        with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))
+    }
+
+    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). Not ported yet: tooltips,
+    /// hover states and pointer events are PLAN.md steps 4, 8 and 12.
+    pub fn pointer(_h: usize, _kind: i32, _x: f32, _y: f32, _value: f32) -> Result<(), Error> {
+        Err(Error::not_ported("pointer input (tooltips, hover states, pointer events)"))
+    }
+
+    /// Unloads a document and its charts.
+    pub fn remove(doc: usize) -> Result<(), Error> {
+        with(|e| {
+            let d = e
+                .documents
+                .get_mut(doc)
+                .and_then(|x| x.take())
+                .ok_or_else(|| Error::other(format!("no document {doc}")))?;
+            for h in d.charts {
+                e.charts[h] = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// LiveCharts' animation clock: `ms >= 0` freezes it there, a negative value (or NaN) = real time.
+    pub fn set_clock(ms: f64) {
+        motion::set_clock(if ms >= 0.0 && !ms.is_nan() { ms } else { -1.0 });
+    }
+
+    /// Measure statistics of a chart: (time in measures, ms; throttled measures run; measures started).
+    pub fn measure_stats(h: usize) -> Result<(f64, i32, i32), Error> {
+        with(|e| chart(e, h).map(|c| (c.measure_ms, c.measure_count, c.measures)))
+    }
+
+    /// Drops every document and chart, and the text caches (a fresh engine; the conformance runner calls it
+    /// between specs).
+    pub fn reset() {
+        with(|e| *e = Engine::default());
+        text::reset();
+        motion::set_clock(-1.0);
+    }
+}

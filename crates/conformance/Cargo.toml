@@ -1,0 +1,17 @@
+[package]
+name = "conformance"
+description = "The conformance runner and benchmark of livecharts-rs: the Rust engine against the oracle's references (LiveCharts, C#)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "conformance"
+path = "src/main.rs"
+
+[dependencies]
+livecharts-core = { path = "../livecharts-core" }
+serde_json = { version = "1.0.140", features = ["preserve_order", "float_roundtrip"] }
+brotli = "7.0.0"

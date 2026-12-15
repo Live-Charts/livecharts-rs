@@ -1,0 +1,6 @@
+# Pinned so the conformance results and the benchmarks do not move with a toolchain release. Bump on purpose.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

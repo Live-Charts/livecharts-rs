@@ -1,0 +1,278 @@
+//! conformance: the Rust engine against the oracle's references (LiveCharts, C#), the benchmark, and the
+//! pull-request report.
+//!
+//!   conformance run --references <dir> [--corpus corpus] [--out results.json] [--expected <file>] [spec ...]
+//!       Every spec and suite of the references, through the conformance driver (drive.rs), compared float for
+//!       float. Prints a table; with --expected, fails (exit 1) on any difference from the expected-unsupported list.
+//!       LVC_DUMP=<dir> writes the Rust frames of every failing suite (.frames format) for inspection.
+//!   conformance bench --references <dir> [--corpus corpus] --out <file> [--runs 5] (--passing <results.json> | spec ...)
+//!   conformance specs --passing <results.json>       the specs whose settled and anim suites pass (the bench list)
+//!   conformance size --wasm <file> --glue <file> --out <file>
+//!   conformance report --head <results.json> [--base ..] [--dotnet ..] [--dotnet-aot ..] [--rust-head ..] [--rust-base ..]
+//!                      [--size-head ..] [--size-base ..] --out <comment.md> [--fail-on-regression]
+
+mod alloc;
+mod bench;
+mod drive;
+mod refs;
+mod report;
+mod table;
+
+#[global_allocator]
+static ALLOCATOR: alloc::Counting = alloc::Counting;
+
+use drive::Outcome;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.iter().position(|a| a == name).and_then(|i| self.0.get(i + 1)).cloned()
+    }
+    fn path(&self, name: &str, fallback: &str) -> PathBuf {
+        PathBuf::from(self.get(name).unwrap_or_else(|| fallback.to_string()))
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.0.iter().any(|a| a == name)
+    }
+    /// Arguments that are neither options nor option values.
+    fn positional(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut skip = false;
+        for a in self.0.iter().skip(1) {
+            if skip {
+                skip = false;
+            } else if a.starts_with("--") {
+                skip = !matches!(a.as_str(), "--fail-on-regression");
+            } else {
+                out.push(a.clone());
+            }
+        }
+        out
+    }
+}
+
+fn read_json(path: Option<String>) -> Option<Value> {
+    let p = path?;
+    let text = std::fs::read_to_string(&p).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("conformance: {msg}");
+    std::process::exit(2)
+}
+
+fn main() {
+    let args = Args(std::env::args().skip(1).collect());
+    let code = match args.0.first().map(String::as_str) {
+        Some("run") => run(&args),
+        Some("bench") => bench(&args),
+        Some("specs") => {
+            for s in passing(&read_json(args.get("--passing")).unwrap_or_else(|| fail("--passing <results.json>"))) {
+                println!("{s}");
+            }
+            0
+        }
+        Some("size") => size(&args),
+        Some("report") => report(&args),
+        _ => {
+            eprintln!("usage: conformance run|bench|specs|size|report (see src/main.rs)");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+fn host(refs: &Path) -> Rc<table::TableHost> {
+    let t = Rc::new(table::TableHost::load(&refs.join("text.json")).unwrap_or_else(|e| fail(e)));
+    livecharts_core::host::set_host(Box::new(table::Shared(t.clone())));
+    t
+}
+
+fn run(args: &Args) -> i32 {
+    let refs_dir = args.path("--references", "artifacts/references");
+    let corpus = args.path("--corpus", "corpus");
+    let table = host(&refs_dir);
+    let names = if args.positional().is_empty() { refs::list(&refs_dir) } else { args.positional() };
+    if names.is_empty() {
+        fail(format!("no references in {}", refs_dir.display()));
+    }
+    let mut results = Map::new();
+    let mut outcomes: BTreeMap<(String, String), Outcome> = BTreeMap::new();
+    println!("{:<48} {:<22} {:<22} {:<22}", "spec", "settled", "hover", "anim");
+    for name in &names {
+        let r = refs::load(&refs_dir, name).unwrap_or_else(|e| fail(e));
+        let json = refs::spec_json(&corpus, name).unwrap_or_else(|e| fail(e));
+        let mut suites = Map::new();
+        let mut cells = Vec::new();
+        for suite in refs::SUITES {
+            let o = drive::run(&r, suite, &json, &table);
+            let (frames, passed, detail) = match &o {
+                Outcome::Pass { frames } => (*frames, *frames, String::new()),
+                Outcome::Fail { frames, passed, first } => (*frames, *passed, first.clone()),
+                Outcome::NotPorted(m) | Outcome::OracleError(m) => (r.keys(suite).len(), 0, m.clone()),
+            };
+            cells.push(match &o {
+                Outcome::Pass { .. } | Outcome::Fail { .. } => format!("{} {passed}/{frames}", o.label()),
+                _ => o.label().to_string(),
+            });
+            suites.insert(
+                suite.into(),
+                json!({ "outcome": o.label(), "frames": frames, "passed": passed, "detail": detail }),
+            );
+            outcomes.insert((name.clone(), suite.to_string()), o);
+        }
+        println!("{name:<48} {:<22} {:<22} {:<22}", cells[0], cells[1], cells[2]);
+        results.insert(name.clone(), Value::Object(suites));
+    }
+
+    let count = |f: &dyn Fn(&Outcome) -> bool| outcomes.values().filter(|o| f(o)).count();
+    let pass = count(&|o| matches!(o, Outcome::Pass { .. }));
+    let fails = count(&|o| matches!(o, Outcome::Fail { .. }));
+    let not_ported = count(&|o| matches!(o, Outcome::NotPorted(_)));
+    let oracle = count(&|o| matches!(o, Outcome::OracleError(_)));
+    println!(
+        "\n{} specs, {} suites: {pass} pass (bit-exact), {fails} fail, {not_ported} not ported yet, {oracle} skipped by the oracle",
+        names.len(),
+        outcomes.len()
+    );
+    for ((spec, suite), o) in &outcomes {
+        if let Outcome::Fail { first, .. } = o {
+            println!("FAIL {spec} {suite}: {first}");
+        }
+    }
+
+    if let Some(out) = args.get("--out") {
+        let doc = json!({ "engine": "livecharts-core", "specs": results });
+        std::fs::write(&out, serde_json::to_string_pretty(&doc).unwrap() + "\n").unwrap_or_else(|e| fail(e));
+    }
+
+    // the expected-unsupported list: every suite not in it must pass; every suite in it must not
+    let Some(expected_path) = args.get("--expected") else { return if fails > 0 { 1 } else { 0 } };
+    let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+    let listed: std::collections::BTreeSet<(String, String)> = expected
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut p = l.split_whitespace();
+            Some((p.next()?.to_string(), p.next()?.to_string()))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (key, o) in &outcomes {
+        let is_listed = listed.contains(key);
+        match o {
+            Outcome::Pass { .. } if is_listed => {
+                problems.push(format!("{} {}: passes now, remove it from {expected_path}", key.0, key.1))
+            }
+            Outcome::Fail { first, .. } if !is_listed => {
+                problems.push(format!("{} {}: output differs ({first})", key.0, key.1))
+            }
+            Outcome::NotPorted(m) if !is_listed => {
+                problems.push(format!("{} {}: not ported ({m}) but not expected to be", key.0, key.1))
+            }
+            _ => {}
+        }
+    }
+    for key in &listed {
+        if !outcomes.contains_key(key) && args.positional().is_empty() {
+            problems.push(format!("{} {}: listed in {expected_path} but not in the references", key.0, key.1));
+        }
+    }
+    if problems.is_empty() {
+        println!("expected-unsupported list ({} suites): up to date", listed.len());
+        0
+    } else {
+        println!("\nexpected-unsupported list ({expected_path}): {} problem(s)", problems.len());
+        for p in &problems {
+            println!("  {p}");
+        }
+        1
+    }
+}
+
+/// The benchmark's specs: those whose settled and anim suites pass, the two code paths the benchmark measures
+/// (first chart with animations off; layout, record and intro frames). A spec whose output differs is not timed.
+fn passing(results: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, suites) in results["specs"].as_object().into_iter().flatten() {
+        if ["settled", "anim"].iter().all(|s| suites[*s]["outcome"] == "pass") {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+fn bench(args: &Args) -> i32 {
+    let refs_dir = args.path("--references", "artifacts/references");
+    let corpus = args.path("--corpus", "corpus");
+    let table = host(&refs_dir);
+    let names = match read_json(args.get("--passing")) {
+        Some(r) => passing(&r),
+        None => args.positional(),
+    };
+    let runs: usize = args.get("--runs").and_then(|r| r.parse().ok()).unwrap_or(5);
+    let specs: Vec<(String, String)> =
+        names.iter().map(|n| (n.clone(), refs::spec_json(&corpus, n).unwrap_or_else(|e| fail(e)))).collect();
+    let mut result = bench::run(&specs, runs);
+    let misses = table.take_misses();
+    if !misses.is_empty() {
+        result["textMisses"] = json!(misses);
+    }
+    let out = args.get("--out").unwrap_or_else(|| fail("--out <file>"));
+    std::fs::write(&out, serde_json::to_string_pretty(&result).unwrap() + "\n").unwrap_or_else(|e| fail(e));
+    println!("bench: {} specs x {runs} runs -> {out}", specs.len());
+    0
+}
+
+fn brotli_size(data: &[u8]) -> usize {
+    let mut out = Vec::new();
+    let params = brotli::enc::BrotliEncoderParams { quality: 11, lgwin: 24, ..Default::default() };
+    brotli::BrotliCompress(&mut std::io::Cursor::new(data), &mut out, &params).unwrap_or_else(|e| fail(e));
+    out.len()
+}
+
+fn size(args: &Args) -> i32 {
+    let wasm = std::fs::read(args.get("--wasm").unwrap_or_else(|| fail("--wasm <file>"))).unwrap_or_else(|e| fail(e));
+    let glue = std::fs::read(args.get("--glue").unwrap_or_else(|| fail("--glue <file>"))).unwrap_or_else(|e| fail(e));
+    let v = json!({
+        "wasmRaw": wasm.len(),
+        "wasmBrotli": brotli_size(&wasm),
+        "glueRaw": glue.len(),
+        "glueBrotli": brotli_size(&glue),
+    });
+    println!("{v}");
+    if let Some(out) = args.get("--out") {
+        std::fs::write(out, v.to_string() + "\n").unwrap_or_else(|e| fail(e));
+    }
+    0
+}
+
+fn report(args: &Args) -> i32 {
+    let inputs = report::Inputs {
+        head: read_json(args.get("--head")).unwrap_or_else(|| fail("--head <results.json>")),
+        base: read_json(args.get("--base")),
+        dotnet: read_json(args.get("--dotnet")),
+        dotnet_aot: read_json(args.get("--dotnet-aot")),
+        rust_head: read_json(args.get("--rust-head")),
+        rust_base: read_json(args.get("--rust-base")),
+        size_head: read_json(args.get("--size-head")),
+        size_base: read_json(args.get("--size-base")),
+    };
+    let r = report::build(&inputs);
+    let out = args.get("--out").unwrap_or_else(|| fail("--out <file>"));
+    std::fs::write(&out, &r.markdown).unwrap_or_else(|e| fail(e));
+    println!("{}", r.markdown);
+    if !r.regressions.is_empty() {
+        eprintln!("performance regressions beyond the noise gate: {}", r.regressions.join("; "));
+        if args.flag("--fail-on-regression") {
+            return 1;
+        }
+    }
+    0
+}

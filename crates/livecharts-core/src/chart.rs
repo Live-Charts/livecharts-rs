@@ -1,0 +1,443 @@
+//! CartesianChartEngine.Measure (+ the Chart base: theme, visuals collector, title) and the chart host the
+//! page talks to (SourceGenDrawnView: size, frames, measure counters).
+
+use crate::axis::{Axis, Orientation};
+use crate::drawing::{
+    Align, Geom, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
+};
+use crate::motion::{Anim, Color, Easing, Padding};
+use crate::recorder::Recorder;
+use crate::series::{Series, SeriesKind};
+use std::rc::Rc;
+
+/// Kernel.Bounds.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub is_empty: bool,
+    pub max: f64,
+    pub min: f64,
+    pub padding_max: f64,
+    pub padding_min: f64,
+    pub requested_geometry_size: f64,
+    pub min_delta: f64,
+}
+
+impl Bounds {
+    pub fn new() -> Bounds {
+        Bounds {
+            is_empty: true,
+            max: f64::MIN,
+            min: f64::MAX,
+            padding_max: 0.0,
+            padding_min: 0.0,
+            requested_geometry_size: 0.0,
+            min_delta: f64::MAX,
+        }
+    }
+    pub fn append_value(&mut self, v: f64) {
+        if self.max <= v {
+            self.max = v;
+        }
+        if self.min >= v {
+            self.min = v;
+        }
+        self.is_empty = false;
+    }
+    pub fn append_bounds(&mut self, b: &Bounds) {
+        if self.max < b.max {
+            self.max = b.max;
+        }
+        if self.min > b.min {
+            self.min = b.min;
+        }
+        if b.min_delta < self.min_delta {
+            self.min_delta = b.min_delta;
+        }
+        if self.requested_geometry_size < b.requested_geometry_size {
+            self.requested_geometry_size = b.requested_geometry_size;
+        }
+        if self.padding_min < b.padding_min {
+            self.padding_min = b.padding_min;
+        }
+        if self.padding_max < b.padding_max {
+            self.padding_max = b.padding_max;
+        }
+        self.is_empty = false;
+    }
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Bounds::new()
+    }
+}
+
+/// What the measure of every element shares: the canvas, the chart animation and the layout.
+pub struct ChartState {
+    pub canvas: MotionCanvas,
+    pub animation: Anim,
+    pub control_size: (f32, f32),
+    pub draw_margin_location: (f32, f32),
+    pub draw_margin_size: (f32, f32),
+}
+
+/// A DrawnLabelVisual title.
+pub struct Title {
+    pub label: Rc<Geom>,
+    pub paint_user_set: bool,
+    themed: bool,
+    task: Option<Rc<Paint>>,
+}
+
+impl Title {
+    pub fn new() -> Title {
+        let label = Geom::new(Kind::Label);
+        label.with_label(|l| {
+            l.h_align = Align::Start;
+            l.v_align = Align::Start;
+        });
+        Title { label, paint_user_set: false, themed: false, task: None }
+    }
+    pub fn set_paint(&mut self, p: Option<Rc<Paint>>) {
+        if let Some(p) = &p {
+            p.style.set(crate::drawing::STYLE_TEXT);
+        }
+        self.label.with_label(|l| l.paint = p);
+    }
+    fn apply_theme(&mut self) {
+        if self.themed {
+            return;
+        }
+        self.themed = true;
+        if !self.paint_user_set {
+            self.set_paint(Some(crate::axis::text_paint(Color::rgb(30, 30, 30))));
+        }
+    }
+    fn hit_box_size(&self) -> (f32, f32) {
+        self.label.measure()
+    }
+}
+
+pub struct Chart {
+    pub spec_id: String,
+    pub st: ChartState,
+    pub x_axes: Vec<Axis>,
+    pub y_axes: Vec<Axis>,
+    pub series: Vec<Series>,
+    pub removed_series: Vec<Series>,
+    pub title: Option<Title>,
+    pub background: Option<Color>,
+    pub width: f32,
+    pub height: f32,
+    next_series_id: i32,
+    drawn_series: Vec<i32>,
+    pub loaded: bool,
+    // host counters (SourceGenDrawnView)
+    pub measure_ms: f64,
+    pub measure_count: i32,
+    pub measures: i32,
+    pub pending: bool,
+}
+
+impl Chart {
+    pub fn new(spec_id: String, animations: bool) -> Chart {
+        let mut canvas = MotionCanvas::default();
+        canvas.disable_animations = !animations;
+        Chart {
+            spec_id,
+            st: ChartState {
+                canvas,
+                animation: Anim { duration: 0, easing: Some(Easing::QuadraticOut) },
+                control_size: (900.0, 600.0),
+                draw_margin_location: (0.0, 0.0),
+                draw_margin_size: (0.0, 0.0),
+            },
+            x_axes: Vec::new(),
+            y_axes: Vec::new(),
+            series: Vec::new(),
+            removed_series: Vec::new(),
+            title: None,
+            background: None,
+            width: 900.0,
+            height: 600.0,
+            next_series_id: 0,
+            drawn_series: Vec::new(),
+            loaded: false,
+            measure_ms: 0.0,
+            measure_count: 0,
+            measures: 0,
+            pending: false,
+        }
+    }
+
+    fn set_draw_margin(&mut self, m: Padding) {
+        let (w, h) = self.st.control_size;
+        self.st.draw_margin_size = (w - m.l - m.r, h - m.t - m.b);
+        self.st.draw_margin_location = (m.l, m.t);
+    }
+
+    /// CartesianChartEngine.Measure.
+    pub fn measure(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        self.measures += 1; // Measuring
+        self.st.control_size = (self.width, self.height);
+        if self.x_axes.is_empty() {
+            self.x_axes.push(Axis::new()); // the virtual axis (kept between measures)
+        }
+        if self.y_axes.is_empty() {
+            self.y_axes.push(Axis::new());
+        }
+        // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
+        self.st.animation = Anim { duration: 800, easing: Some(Easing::ExponentialOut) };
+
+        for a in self.x_axes.iter_mut() {
+            a.on_measure_started(Orientation::X);
+            if !a.themed {
+                a.apply_theme();
+                a.themed = true;
+            }
+        }
+        for a in self.y_axes.iter_mut() {
+            a.on_measure_started(Orientation::Y);
+            if !a.themed {
+                a.apply_theme();
+                a.themed = true;
+            }
+        }
+        self.set_draw_margin(Padding::all(0.0));
+        let mut are_all_columns = true;
+        for s in self.series.iter_mut() {
+            if s.series_id == -1 {
+                s.series_id = self.next_series_id;
+                self.next_series_id += 1;
+            }
+            if !s.themed {
+                s.apply_theme();
+                s.themed = true;
+            }
+            let b = s.get_bounds(&self.st, &mut self.x_axes[0], &mut self.y_axes[0]);
+            if b.is_empty {
+                continue;
+            }
+            let x = &mut self.x_axes[0];
+            x.data_bounds.append_bounds(&b.secondary);
+            x.visible_data_bounds.append_bounds(&b.visible_secondary);
+            let y = &mut self.y_axes[0];
+            y.data_bounds.append_bounds(&b.primary);
+            y.visible_data_bounds.append_bounds(&b.visible_primary);
+            are_all_columns &= s.kind == SeriesKind::Column;
+        }
+        for a in self.x_axes.iter_mut().chain(self.y_axes.iter_mut()) {
+            if !a.data_bounds.is_empty {
+                continue;
+            }
+            let max = 10.0 * a.unit_width;
+            a.data_bounds.append_value(max);
+            a.data_bounds.append_value(0.0);
+            a.visible_data_bounds.append_value(max);
+            a.visible_data_bounds.append_value(0.0);
+            if a.data_bounds.min_delta < max {
+                a.data_bounds.min_delta = max;
+            }
+        }
+
+        // InitializeVisualsCollector: what is not added again this measure is collected (removed series)
+        let mut m = Padding::all(0.0);
+        let mut ts = 0f32;
+        let mut bs = 0f32;
+        let mut ls = 0f32;
+        if let Some(t) = self.title.as_mut() {
+            t.apply_theme();
+            let size = t.hit_box_size();
+            m.t = size.1;
+            ts = size.1;
+        }
+        m.t = ts;
+        m.b = bs;
+        m.l = ls;
+        m.r = 0.0;
+        self.set_draw_margin(m);
+
+        let (cw, ch) = self.st.control_size;
+        let dms = self.st.draw_margin_size;
+        for a in self.x_axes.iter_mut() {
+            if !a.is_visible {
+                continue;
+            }
+            if a.data_bounds.max == a.data_bounds.min {
+                let c = a.unit_width * 0.5;
+                a.data_bounds.min -= c;
+                a.data_bounds.max += c;
+                a.visible_data_bounds.min -= c;
+                a.visible_data_bounds.max += c;
+            }
+            let ns = a.get_name_label_size();
+            let s = a.get_possible_size(dms);
+            a.size = s;
+            // Position Start, not inline
+            a.name_desired_size = crate::axis::Rect { x: 0.0, y: ch - bs - ns.1, w: cw, h: ns.1 };
+            a.labels_desired_size = crate::axis::Rect { x: 0.0, y: a.name_desired_size.y - s.1, w: cw, h: s.1 };
+            a.yo = m.b + s.1 * 0.5 + ns.1;
+            bs += s.1 + ns.1;
+            m.b = bs;
+            if s.0 * 0.5 > m.l {
+                m.l = s.0 * 0.5;
+            }
+            if s.0 * 0.5 > m.r {
+                m.r = s.0 * 0.5;
+            }
+        }
+        for a in self.y_axes.iter_mut() {
+            if !a.is_visible {
+                continue;
+            }
+            if a.data_bounds.max == a.data_bounds.min {
+                let c = a.unit_width * 0.5;
+                a.data_bounds.min -= c;
+                a.data_bounds.max += c;
+                a.visible_data_bounds.min -= c;
+                a.visible_data_bounds.max += c;
+            }
+            let ns = a.get_name_label_size();
+            let s = a.get_possible_size(dms);
+            a.size = s;
+            let w = s.0;
+            a.name_desired_size = crate::axis::Rect { x: ls, y: 0.0, w: ns.0, h: ch };
+            a.labels_desired_size = crate::axis::Rect { x: ls + ns.0, y: 0.0, w: s.0, h: ch };
+            a.xo = ls + w * 0.5 + ns.0;
+            ls += w + ns.0;
+            m.l = ls;
+            if s.1 * 0.5 > m.t {
+                m.t = s.1 * 0.5;
+            }
+            if s.1 * 0.5 > m.b {
+                m.b = s.1 * 0.5;
+            }
+        }
+        self.set_draw_margin(m);
+        if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
+            self.st.canvas.invalidate();
+            return; // HidePlotZones (not ported: the slice never gets here at 900x600)
+        }
+
+        // AddTitleToChart
+        if let Some(t) = self.title.as_mut() {
+            t.apply_theme();
+            let size = t.hit_box_size();
+            let (h_align, v_align) = t.label.with_label(|l| (l.h_align, l.v_align));
+            let f = |a: Align| match a {
+                Align::Start => 0.0,
+                Align::Middle => 0.5,
+                Align::End => 1.0,
+            };
+            t.label.set_x(cw * 0.5 - size.0 * 0.5 + size.0 * f(h_align));
+            t.label.set_y(size.1 * f(v_align));
+            // Visual.Invalidate: a new drawn task is animated with the chart animation and added to NoClip
+            let empty = t.task.as_ref().map(|p| p.geometries.borrow().is_empty()).unwrap_or(true);
+            if empty {
+                t.label.animate_all(self.st.animation);
+                let task = Paint::drawn_task(&t.label);
+                self.st.canvas.add_task(&task, ZONE_NO_CLIP);
+                t.task = Some(task);
+            }
+            t.task.as_ref().unwrap().zindex.set(0.0);
+        }
+
+        let n_x = self.x_axes.len();
+        for i in 0..(n_x + self.y_axes.len()) {
+            let a = if i < n_x { &mut self.x_axes[i] } else { &mut self.y_axes[i - n_x] };
+            if a.data_bounds.max == a.data_bounds.min {
+                let c = a.data_bounds.min * 0.3;
+                a.data_bounds.min -= c;
+                a.data_bounds.max += c;
+            }
+            if a.min_limit.is_none() {
+                let s = a.next_scaler(&self.st);
+                let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
+                if a.data_bounds.padding_min > p {
+                    p = a.data_bounds.padding_min;
+                }
+                a.data_bounds.min -= p;
+                a.visible_data_bounds.min -= p;
+                if are_all_columns
+                    && a.orientation == Orientation::Y
+                    && a.data_bounds.min + p >= 0.0
+                    && a.data_bounds.max + p >= 0.0
+                    && a.visible_data_bounds.min < 0.0
+                {
+                    a.visible_data_bounds.min = 0.0;
+                }
+            }
+            if a.max_limit.is_none() {
+                let s = a.next_scaler(&self.st);
+                let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
+                if a.data_bounds.padding_max > p {
+                    p = a.data_bounds.padding_max;
+                }
+                a.data_bounds.max += p;
+                a.visible_data_bounds.max += p;
+                if are_all_columns
+                    && a.orientation == Orientation::Y
+                    && a.data_bounds.min - p <= 0.0
+                    && a.data_bounds.max - p <= 0.0
+                    && a.visible_data_bounds.min > 0.0
+                {
+                    a.visible_data_bounds.min = 0.0;
+                }
+            }
+            if a.is_visible {
+                a.invalidate(&mut self.st);
+            }
+        }
+
+        // RegisterClipZones
+        let (x, y) = self.st.draw_margin_location;
+        let (w, h) = self.st.draw_margin_size;
+        self.st.canvas.zones[ZONE_NO_CLIP].clip = None;
+        self.st.canvas.zones[ZONE_DRAW_MARGIN].clip = Some((x, y, w, h));
+        self.st.canvas.zones[ZONE_X_CROSSHAIR].clip = Some((x, 0.0, w, ch));
+        self.st.canvas.zones[ZONE_Y_CROSSHAIR].clip = Some((0.0, y, cw, h));
+
+        // series: AddVisual (Invalidate) and mark drawn
+        let count = self.series.iter().filter(|s| s.kind == SeriesKind::Column).count();
+        let mut pos = 0;
+        for i in 0..self.series.len() {
+            let id = self.series[i].series_id;
+            let first = !self.drawn_series.contains(&id);
+            let (xa, ya) = (&self.x_axes[0], &self.y_axes[0]);
+            let s = &mut self.series[i];
+            match s.kind {
+                SeriesKind::Line => s.invalidate_line(&mut self.st, xa, ya, first),
+                SeriesKind::Column => {
+                    s.invalidate_column(&mut self.st, xa, ya, first, pos, count);
+                    pos += 1;
+                }
+            }
+            s.remove_old_paints(&mut self.st);
+            if !self.drawn_series.contains(&id) {
+                self.drawn_series.push(id);
+            }
+        }
+
+        // CollectVisuals: series no longer in the chart
+        let removed = std::mem::take(&mut self.removed_series);
+        for mut s in removed {
+            s.soft_delete_or_dispose(&mut self.st, self.x_axes.first(), self.y_axes.first());
+        }
+
+        self.st.canvas.invalidate();
+    }
+
+    /// SourceGenDrawnView.RenderFrame: a frame when the canvas is not valid.
+    pub fn frame(&mut self, rec: &mut Recorder) -> bool {
+        if self.st.canvas.valid {
+            return false;
+        }
+        rec.reset(self.width.ceil() as i32, self.height.ceil() as i32);
+        let bg = self.background.unwrap_or(Color::rgb(255, 255, 255));
+        self.st.canvas.draw_frame(rec, bg);
+        true
+    }
+}

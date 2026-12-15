@@ -3,6 +3,11 @@ name: CI
 # The oracle: LiveCharts (C#, the pinned submodule) produces the conformance references, and the committed manifest
 # (references/manifest.tsv) must match them. The references are cached by the pin, the oracle's sources and the
 # corpus, and uploaded as an artifact for the jobs that compare the Rust engine with them.
+#
+# The Rust engine: build, test, clippy, rustfmt and the wasm build; the conformance runner against the references
+# (any suite outside conformance/expected-unsupported.tsv that does not pass fails CI); the benchmark of the Rust
+# engine (this branch and the pull request's base) and of LiveCharts (.NET JIT and NativeAOT); and the report: three
+# tables posted as a pull-request comment and as the run's summary.
 
 on:
   push:
@@ -89,3 +94,211 @@ jobs:
             exit 1
           fi
           echo "manifest OK: $(grep -vc '^#' references/manifest.tsv) lines"
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown -p livecharts-wasm -- -D warnings
+
+      - name: test
+        run: cargo test --workspace
+
+      - name: wasm build
+        run: cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm
+
+  conformance:
+    needs: oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download the references
+        uses: actions/download-artifact@v4
+        with:
+          name: references
+          path: artifacts/references
+
+      - name: Build the runner and the wasm engine
+        run: |
+          cargo build --profile bench-native -p conformance
+          cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm
+          mkdir -p artifacts/report artifacts/bin
+          cp target/bench-native/conformance artifacts/bin/
+
+      - name: Conformance (Rust vs LiveCharts, float for float)
+        run: |
+          ./target/bench-native/conformance run --references artifacts/references --out artifacts/report/head.json \
+            --expected conformance/expected-unsupported.tsv | tee artifacts/report/conformance.txt
+
+      - name: Wasm size
+        run: |
+          ./target/bench-native/conformance size --wasm target/wasm32-unknown-unknown/release/livecharts_wasm.wasm \
+            --glue crates/livecharts-wasm/web/lvc-rust-glue.js --out artifacts/report/size-head.json
+          ./target/bench-native/conformance specs --passing artifacts/report/head.json > artifacts/report/bench-specs.txt
+
+      - name: The base branch's engine (conformance, size, benchmark build)
+        id: base
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          git worktree add ../base "${{ github.event.pull_request.base.sha }}"
+          if [ ! -f ../base/crates/conformance/Cargo.toml ]; then
+            echo "The base branch has no Rust engine: the report shows 'no engine' for it."
+            exit 0
+          fi
+          (cd ../base && cargo build --profile bench-native -p conformance && cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm)
+          # the base engine on this branch's references and corpus: what it passed before this change
+          ../base/target/bench-native/conformance run --references artifacts/references --corpus corpus \
+            --out artifacts/report/base.json > artifacts/report/conformance-base.txt || true
+          ./target/bench-native/conformance size --wasm ../base/target/wasm32-unknown-unknown/release/livecharts_wasm.wasm \
+            --glue ../base/crates/livecharts-wasm/web/lvc-rust-glue.js --out artifacts/report/size-base.json
+          echo "engine=true" >> "$GITHUB_OUTPUT"
+
+      - name: Benchmark (Rust, this branch and the base, alternating)
+        run: |
+          for round in 1 2; do
+            ./target/bench-native/conformance bench --references artifacts/references --runs 5 \
+              --out artifacts/report/rust-head-$round.json $(cat artifacts/report/bench-specs.txt)
+            if [ "${{ steps.base.outputs.engine }}" = "true" ]; then
+              ../base/target/bench-native/conformance bench --references artifacts/references --runs 5 \
+                --out artifacts/report/rust-base-$round.json --passing artifacts/report/base.json || true
+            fi
+          done
+          # the second round is the one reported (the first warms the machine)
+          mv artifacts/report/rust-head-2.json artifacts/report/rust-head.json
+          if [ -f artifacts/report/rust-base-2.json ]; then mv artifacts/report/rust-base-2.json artifacts/report/rust-base.json; fi
+          rm -f artifacts/report/rust-*-1.json
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance
+          path: |
+            artifacts/report
+            artifacts/bin
+          retention-days: 14
+
+  dotnet-bench:
+    needs: [oracle, conformance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore the oracle (JIT)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            artifacts/oracle-bin
+            artifacts/references
+          key: ${{ needs.oracle.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the oracle (NativeAOT)
+        id: aot
+        uses: actions/cache@v4
+        with:
+          path: artifacts/oracle-aot
+          key: aot-${{ needs.oracle.outputs.key }}
+
+      - name: Build the oracle with NativeAOT
+        if: steps.aot.outputs.cache-hit != 'true'
+        run: dotnet publish oracle/Oracle/Oracle.csproj -c Release -r linux-x64 -p:OracleAot=true -o artifacts/oracle-aot
+
+      - name: Download the benchmark's spec list
+        uses: actions/download-artifact@v4
+        with:
+          name: conformance
+          path: artifacts/conformance
+
+      - name: Benchmark (LiveCharts, .NET JIT and NativeAOT)
+        run: |
+          specs=$(cat artifacts/conformance/report/bench-specs.txt)
+          for round in 1 2; do
+            dotnet artifacts/oracle-bin/oracle.dll bench --text artifacts/references/text.json --runs 5 --out dotnet-jit.json $specs
+            artifacts/oracle-aot/oracle bench --text artifacts/references/text.json --runs 5 --out dotnet-aot.json $specs
+          done
+
+      - name: Upload the results
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-bench
+          path: dotnet-*.json
+          retention-days: 14
+
+  report:
+    needs: [conformance, dotnet-bench]
+    if: always() && needs.conformance.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Build the report
+        run: |
+          r=artifacts/conformance/report
+          opt() { [ -f "$2" ] && echo "$1 $2"; }
+          chmod +x artifacts/conformance/bin/conformance
+          artifacts/conformance/bin/conformance report --head $r/head.json $(opt --base $r/base.json) \
+            $(opt --dotnet artifacts/dotnet-bench/dotnet-jit.json) $(opt --dotnet-aot artifacts/dotnet-bench/dotnet-aot.json) \
+            $(opt --rust-head $r/rust-head.json) $(opt --rust-base $r/rust-base.json) \
+            $(opt --size-head $r/size-head.json) $(opt --size-base $r/size-base.json) --out report.md > /dev/null
+          {
+            echo "<!-- livecharts-rs-report -->"
+            echo "## Conformance, performance and size"
+            echo
+            echo "Commit ${{ github.event.pull_request.head.sha || github.sha }} vs base ${{ github.event.pull_request.base.sha || 'none' }}; runners are shared machines, so small timing changes are noise (see the gate)."
+            echo
+            cat report.md
+          } > comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the pull-request comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- livecharts-rs-report -->"))) | .id' | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh api -X POST "repos/${{ github.repository }}/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
