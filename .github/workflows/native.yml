@@ -1,0 +1,216 @@
+name: Native library
+
+# liblvc (crates/livecharts-native): the engine as a C library implementing spec/include/lvc.h, with the Skia painter
+# (crates/livecharts-skia) behind its "skia" feature. On Linux (required), macOS and Windows:
+# - the library built with and without the painter (profile native: panic = unwind), and their sizes;
+# - every function lvc.h declares exported (Linux, macOS), the header compiling as C89, C99 and C++;
+# - the whole conformance corpus through the C API: tests/c/conformance.c (C99, every engine call through lvc.h, text
+#   answered by the oracle's recorded table through the text-host callbacks) compares every frame with the oracle's
+#   references bit for bit; every suite must pass (conformance/expected-unsupported.tsv is empty);
+# - the API contract (tests/c/api.c): statuses, handles, events, host functions, re-entry (LVC_ERR_BUSY) and a panic
+#   (LVC_ERR_INTERNAL, documents dropped), against a library built with the test-only "panic-test" feature;
+# - the built-in text backend (the bundled Open Sans) against the oracle's text table;
+# - the painter smoke test: every settled, hover and steps frame painted through lvc_chart_paint, compared pixel by
+#   pixel with the oracle's SkiaSharp PNGs (a report, not a gate: Skia versions differ, see the PR); the PNGs and the
+#   worst differences are uploaded as artifacts;
+# - a static link of liblvc.a (Linux).
+# The references come from the oracle's cache (the key ci.yml's oracle job uses), or are produced here on a miss.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  references:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Cache key (the same as ci.yml's oracle job)
+        id: key
+        run: |
+          pin=$(git rev-parse HEAD:external/LiveCharts2)
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "key=oracle-v1-${{ runner.os }}-$pin-${{ hashFiles('oracle/**', 'corpus/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the oracle and its references
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            artifacts/oracle-bin
+            artifacts/references
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Produce the references (cache miss)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          dotnet publish oracle/Oracle/Oracle.csproj -c Release -o artifacts/oracle-bin
+          dotnet artifacts/oracle-bin/oracle.dll references --out artifacts/references --pin "${{ steps.key.outputs.pin }}" --png
+
+      - name: The world map (the pinned LiveCharts' built-in GeoJSON, which the host registers)
+        run: |
+          curl -fsSL --retry 3 -o artifacts/references/world.geojson \
+            "https://raw.githubusercontent.com/Live-Charts/LiveCharts2/${{ steps.key.outputs.pin }}/src/LiveChartsCore/Geo/world.geojson"
+          diff references/manifest.tsv artifacts/references/manifest.tsv
+          echo "PNGs: $(find artifacts/references/png -name '*.png' | wc -l)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-references
+          path: artifacts/references
+          retention-days: 3
+
+  native:
+    needs: references
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native
+
+      - name: Skia's system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libfontconfig1-dev libfreetype-dev
+
+      - name: MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-references
+          path: artifacts/references
+
+      - name: Build liblvc without and with the painter (profile native), and the test build (panic-test)
+        run: |
+          cargo build --profile native -p livecharts-native --target-dir target/no-painter
+          cargo build --profile native -p livecharts-native --features skia
+          cargo build --profile native -p livecharts-native --features skia,panic-test --target-dir target/panic-test
+
+      - name: Binary sizes
+        run: |
+          case "$RUNNER_OS" in
+            Linux) dyn=liblvc.so; lib=liblvc.a ;;
+            macOS) dyn=liblvc.dylib; lib=liblvc.a ;;
+            Windows) dyn=lvc.dll; lib=lvc.lib ;;
+          esac
+          size() { wc -c < "$1" | tr -d ' '; }
+          gz() { gzip -9c "$1" | wc -c | tr -d ' '; }
+          {
+            echo "### liblvc on $RUNNER_OS ($(uname -m))"
+            echo
+            echo "| build | $dyn | gzip -9 | $lib |"
+            echo "|---|---:|---:|---:|"
+            echo "| without the painter | $(size target/no-painter/native/$dyn) | $(gz target/no-painter/native/$dyn) | $(size target/no-painter/native/$lib) |"
+            echo "| with the painter (skia-safe 0.159.0) | $(size target/native/$dyn) | $(gz target/native/$dyn) | $(size target/native/$lib) |"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Every lvc.h function is exported
+        if: runner.os != 'Windows'
+        run: |
+          grep -oE 'LVC_API [^(]*\(' spec/include/lvc.h | grep -oE 'lvc_[a-z0-9_]+' | grep -v '^lvc_status$' | sort -u > declared.txt
+          for f in target/no-painter/native target/native; do
+            if [ "$RUNNER_OS" = Linux ]; then nm -D --defined-only "$f/liblvc.so"; else nm -gU "$f/liblvc.dylib"; fi \
+              | grep -oE '\blvc_[a-z0-9_]+$|_lvc_[a-z0-9_]+$' | sed 's/^_//' | sort -u > exported.txt
+            missing=$(comm -23 declared.txt exported.txt)
+            if [ -n "$missing" ]; then echo "::error::$f does not export: $missing"; exit 1; fi
+            echo "$f: all $(wc -l < declared.txt) functions of lvc.h exported"
+          done
+
+      - name: The header compiles as C89, C99 and C++
+        if: runner.os != 'Windows'
+        run: |
+          printf '#include "lvc.h"\nint main(void) { lvc_text_host h; lvc_init_options o; (void)h; (void)o; return (int)LVC_PENDING_ZOOM_FIT - 4; }\n' > header.c
+          for std in c89 c99; do cc -std=$std -pedantic -Wall -Wextra -Werror -fsyntax-only -Ispec/include header.c; done
+          c++ -x c++ -std=c++17 -pedantic -Wall -Wextra -Werror -fsyntax-only -Ispec/include header.c
+
+      - name: Build the C tests
+        run: |
+          mkdir -p bin
+          if [ "$RUNNER_OS" = Windows ]; then
+            cl -nologo -O2 -W3 -std:c11 -Ispec/include crates/livecharts-native/tests/c/conformance.c crates/livecharts-native/tests/c/json.c target/native/lvc.dll.lib -Fe:bin/conformance.exe -Fo:bin/
+            cl -nologo -O2 -W3 -std:c11 -DLVC_TEST_PANIC -Ispec/include crates/livecharts-native/tests/c/api.c target/panic-test/native/lvc.dll.lib -Fe:bin/api.exe -Fo:bin/
+            cp target/native/lvc.dll bin/
+            mkdir -p bin/panic && cp bin/api.exe target/panic-test/native/lvc.dll bin/panic/
+          else
+            flags="-std=c99 -pedantic -Wall -Wextra -Werror -O2 -Ispec/include"
+            cc $flags crates/livecharts-native/tests/c/conformance.c crates/livecharts-native/tests/c/json.c \
+              -Ltarget/native -llvc -Wl,-rpath,"$PWD/target/native" -o bin/conformance
+            mkdir -p bin/panic
+            cc $flags -DLVC_TEST_PANIC crates/livecharts-native/tests/c/api.c \
+              -Ltarget/panic-test/native -llvc -Wl,-rpath,"$PWD/target/panic-test/native" -o bin/panic/api
+          fi
+
+      - name: The API contract through C (statuses, events, host functions, re-entry, a panic)
+        run: ./bin/panic/api
+
+      - name: The conformance corpus through the C API (every suite, bit-exact), painting every frame
+        run: |
+          mkdir -p artifacts/png/{samples,dynamic,animation,perf}
+          set -o pipefail
+          ./bin/conformance --references artifacts/references --corpus corpus --world artifacts/references/world.geojson \
+            --png artifacts/png | tee conformance.txt
+          { echo "### The corpus through the C API ($RUNNER_OS)"; echo; echo '```'; tail -2 conformance.txt; echo '```'; echo; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The built-in text backend (bundled Open Sans) against the oracle's text table
+        run: LVC_TEXT_TABLE="$PWD/artifacts/references/text.json" cargo test --profile native -p livecharts-native --test builtin_text -- --nocapture
+
+      - name: The painter smoke test (lvc_chart_paint vs the oracle's SkiaSharp PNGs)
+        run: |
+          cargo run --profile native -q -p livecharts-native --features skia --example png_diff -- \
+            artifacts/references/png artifacts/png --report png-report.md --diffs artifacts/png-diffs --max-diff-images 40
+          { echo "### The painter vs the oracle's PNGs ($RUNNER_OS)"; echo; cat png-report.md; echo; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: A static link (liblvc.a and the system libraries the README lists)
+        if: runner.os == 'Linux'
+        run: |
+          libs=$(cargo rustc --profile native -p livecharts-native --features skia --crate-type staticlib -- --print native-static-libs 2>&1 \
+            | sed -n 's/.*native-static-libs: //p' | tail -1)
+          echo "system libraries: $libs"
+          cc -std=c99 -O2 -DLVC_STATIC -Ispec/include crates/livecharts-native/tests/c/api.c target/native/liblvc.a $libs -o bin/api-static
+          ./bin/api-static | tail -1
+          echo "static executable: $(wc -c < bin/api-static) bytes"
+
+      - name: Upload the painted PNGs and the differences
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-png-${{ runner.os }}
+          path: |
+            artifacts/png
+            artifacts/png-diffs
+            png-report.md
+            conformance.txt
+          retention-days: 14
+          if-no-files-found: ignore
