@@ -30,6 +30,7 @@ pub mod netset;
 pub mod recorder;
 pub mod series;
 pub mod spec;
+pub mod template;
 pub mod text;
 
 use chart::Chart;
