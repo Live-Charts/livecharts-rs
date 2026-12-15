@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Replays buffer v2 frames (spec/BUFFER.md) on a real SkiaSharp canvas, and the oracle's text source (font files
+       measured with SkiaSharp + HarfBuzz). -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsBuffer.Skia</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../BufferFormat/BufferOps.cs" Link="BufferOps.cs" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.9" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" Version="7.3.0.3" />
+  </ItemGroup>
+
+</Project>

@@ -9,7 +9,7 @@ LiveCharts (MIT)
 https://github.com/beto-rodriguez/LiveCharts2
 
 The Rust engine (crates/) is a port of LiveChartsCore and LiveChartsCore.SkiaSharpView (C#). The JSON spec loader
-(oracle/LiveChartsSpec), the engine host views (oracle/Oracle/Host) and the conformance corpus (corpus/) were
+(oracle/LiveChartsSpec), the engine host views (oracle/Host) and the conformance corpus (corpus/) were
 written for LiveCharts. The oracle compiles LiveCharts' own sources from the pinned submodule (external/LiveCharts2).
 
 MIT License
@@ -68,3 +68,10 @@ Copyright (c) 2017-2018 Microsoft Corporation.
 
 Licensed under the MIT License (text as above for LiveCharts, with these copyright holders):
 https://github.com/mono/SkiaSharp/blob/main/LICENSE.md
+
+-------------------------------------------------------------------------------------------------------------------
+Open Sans (SIL Open Font License 1.1)
+https://github.com/googlefonts/opensans
+
+oracle/fonts/OpenSans-*.ttf (version 3.003): the oracle measures text with these files and paints its PNGs with
+them. Copyright 2020 The Open Sans Project Authors. The license text is oracle/fonts/OFL.txt.

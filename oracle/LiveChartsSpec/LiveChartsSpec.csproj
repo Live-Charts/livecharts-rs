@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The spec loader: builds LiveCharts charts from the JSON spec (spec/SPEC.md), with the generated accessor table
+  (Generated/, no runtime reflection), compiled against the recorded SkiaSharpView (../Shim). Not an
+  InternalsVisibleTo name on purpose: the loader overrides protected internal members as protected, which only
+  compiles outside LiveChartsCore's friends.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsSpec</AssemblyName>
+    <RootNamespace>LiveChartsSpec</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- CA2255: the loader registers its extensions with [ModuleInitializer] on purpose -->
+    <NoWarn>$(NoWarn);CS8618;CA2255</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Shim/LiveChartsCore.SkiaSharpView.Recorded/LiveChartsCore.SkiaSharpView.Recorded.csproj" />
+    <ProjectReference Include="$(LvcRoot)src/LiveChartsCore/LiveChartsCore.csproj" />
+  </ItemGroup>
+
+</Project>

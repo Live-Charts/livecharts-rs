@@ -1,0 +1,18 @@
+<Project>
+  <!-- Settings shared by every oracle project. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishTrimmed Condition="'$(OracleAot)' != 'true'">false</PublishTrimmed>
+    <SelfContained Condition="'$(OracleAot)' != 'true'">false</SelfContained>
+    <!-- LiveCharts at the pinned commit (the git submodule) -->
+    <LvcRoot>$(MSBuildThisFileDirectory)../external/LiveCharts2/</LvcRoot>
+    <!-- LiveCharts' own Directory.Build.props is not imported (the oracle builds its projects from here); its
+         generator follows this switch -->
+    <UseNuGetForGenerator>false</UseNuGetForGenerator>
+  </PropertyGroup>
+</Project>

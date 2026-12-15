@@ -1,0 +1,11 @@
+# Suites the oracle does not run, because LiveCharts' output for them is not deterministic yet. The references
+# record them as "skipped" (the conformance runner reports them as oracle errors, not as passes or failures).
+# spec	suite	reason
+samples/General.RealTime	hover	its tooltip label reads the wall clock (the expression now()); deterministic once expressions read the controlled clock (PLAN.md step 3)
+animation/Maps.OrthographicWorld	anim	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+animation/Maps.RotatingOrthographic	anim	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+samples/Maps.RotatingOrthographic	anim	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+samples/Maps.RotatingOrthographic	settled	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+samples/Maps.RotatingOrthographic	hover	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+animation/Maps.RotatingOrthographic	settled	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)
+animation/Maps.RotatingOrthographic	hover	a globe's rotation measures from a forced update on a pool thread (GeoMapChart: Update with Throttling = false), at whatever the clock is then; the driver must run it in the schedule (PLAN.md step 10)

@@ -1,0 +1,242 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LiveChartsCore.Drawing;
+using LiveChartsCore.Kernel.Sketches;
+using LiveChartsGeneratedCode;
+using LiveChartsSpec;
+using LvcEngine;
+using SkiaSharp.Recording;
+
+namespace Oracle;
+
+/// <summary>A recorded frame: its key ("settled.c0", "hover.c0", "anim.c0.t50") and its buffer v2 floats; an empty
+/// buffer means "unchanged since the previous frame of this chart" (the engine had nothing to draw).</summary>
+public sealed record Frame(string Key, float[] Floats);
+
+/// <summary>One suite of a spec: its frames, or the error that stopped it, and what it logged.</summary>
+public sealed record SuiteResult(string Suite, List<Frame> Frames, string? Error, List<string> Log);
+
+/// <summary>
+/// The conformance driver: the exact sequence of engine calls that produces every reference frame. The Rust runner
+/// (crates/conformance) makes the same calls in the same order; oracle/README.md describes them. Every step is
+/// synchronous on the controlled clock: LiveCharts' update throttle is pushed out of the way (an update requested by
+/// the spec never runs by itself) and the driver measures where a live control's throttled update would run.
+/// </summary>
+public static class Conformance
+{
+    public const int Width = 900, Height = 600;
+
+    /// <summary>Intro frames for specs without their own "animation" block.</summary>
+    public const long IntroTo = 1200, IntroStep = 50;
+
+    private static readonly JsonDocumentOptions s_options = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+    private static readonly CommandBuffer s_recorder = new();
+
+    /// <summary>Reads a spec file: its JSON (without the test-only block) and the root element (with it).</summary>
+    public static (string Json, JsonElement Root) Load(string path)
+    {
+        var text = File.ReadAllText(path);
+        using var doc = JsonDocument.Parse(text, s_options);
+        var root = doc.RootElement.Clone();
+        var node = JsonNode.Parse(text, documentOptions: s_options)!.AsObject();
+        node.Remove("test");
+        if (node["charts"] is JsonArray charts)
+            foreach (var c in charts) (c as JsonObject)?.Remove("test");
+        return (node.ToJsonString(), root);
+    }
+
+    /// <summary>The animation schedule: the spec's "test.animation" block (placeholders resolved), or the intro.</summary>
+    public static JsonObject Schedule(JsonElement root)
+    {
+        var anim = root.TryGetProperty("test", out var t) && t.TryGetProperty("animation", out var a) ? a : default;
+        long from = 0, to = IntroTo, step = IntroStep;
+        if (anim.ValueKind == JsonValueKind.Object && anim.TryGetProperty("frames", out var fr))
+        {
+            from = fr.GetProperty("from").GetInt64(); to = fr.GetProperty("to").GetInt64(); step = fr.GetProperty("step").GetInt64();
+        }
+        var refs = new RefResolver(root);
+        var events = new JsonArray();
+        if (anim.ValueKind == JsonValueKind.Object && anim.TryGetProperty("events", out var ev))
+            foreach (var e in ev.EnumerateArray().OrderBy(e => e.GetProperty("at").GetInt64()))
+            {
+                var o = new JsonObject { ["at"] = e.GetProperty("at").GetInt64() };
+                var ops = new JsonArray();
+                if (e.TryGetProperty("spec", out var s))
+                    foreach (var op in s.ValueKind == JsonValueKind.Array ? s.EnumerateArray().ToList() : [s])
+                        ops.Add(JsonNode.Parse(refs.Resolve(op).GetRawText()));
+                o["ops"] = ops;
+                foreach (var name in new[] { "move", "click" })
+                    if (e.TryGetProperty(name, out var p)) o[name] = new JsonArray(p[0].GetSingle(), p[1].GetSingle());
+                events.Add(o);
+            }
+        return new JsonObject { ["from"] = from, ["to"] = to, ["step"] = step, ["events"] = events };
+    }
+
+    /// <summary>The pointer of the settled frame ("test.pointer"), if the spec has one.</summary>
+    public static LvcPoint? SettledPointer(JsonElement root) =>
+        root.TryGetProperty("test", out var t) && t.TryGetProperty("pointer", out var p)
+            ? new LvcPoint(p[0].GetSingle(), p[1].GetSingle())
+            : null;
+
+    /// <summary>Opens a spec as the driver does (the benchmark measures the same steps).</summary>
+    public static SpecDocument OpenForBench(string json, bool animations, string baseDirectory) => Open(json, animations, baseDirectory);
+
+    private static SpecDocument Open(string json, bool animations, string baseDirectory)
+    {
+        // the update throttle: an update the spec requests (load, resize, data changes) would run 50 ms of real time
+        // later on a pool thread, at whatever the controlled clock is then; pushed out to a day, it never runs and
+        // the driver measures instead. The default covers updates requested while the spec is applied, before the
+        // hook below runs; CheckMeasures catches any measure the driver did not ask for.
+        LiveChartsCore.LiveCharts.DefaultSettings.UpdateThrottlingTimeout = TimeSpan.FromDays(1);
+        SpecResources.BaseDirectory = baseDirectory;
+        return SpecDocument.Load(0, json, animations, (_, _) => { }, view =>
+        {
+            if (view is IChartView chart) chart.UpdaterThrottler = TimeSpan.FromDays(1);
+        });
+    }
+
+    private static readonly Dictionary<ChartHost, int> s_measures = [];
+
+    private static void Measure(SpecDocument doc)
+    {
+        foreach (var c in doc.Charts) MeasureNow(c);
+    }
+
+    private static void MeasureNow(ChartHost chart)
+    {
+        chart.View.MeasureNow();
+        s_measures[chart] = s_measures.GetValueOrDefault(chart) + 1;
+    }
+
+    /// <summary>Every measure of the run was the driver's: a measure from anywhere else (a throttled update on a pool
+    /// thread) would run at an arbitrary clock time and make the references depend on the machine's speed.</summary>
+    private static void CheckMeasures(SpecDocument doc)
+    {
+        foreach (var c in doc.Charts)
+        {
+            // maps do not raise Measuring (SourceGenDrawnView.Measures stays 0)
+            if (c.View.Measures != 0 && c.View.Measures != s_measures.GetValueOrDefault(c))
+                throw new InvalidOperationException(
+                    $"chart {c.Index} measured {c.View.Measures} times, the driver asked for {s_measures.GetValueOrDefault(c)}: an update ran outside the schedule");
+            if (c.View.Running != 0) throw new InvalidOperationException($"chart {c.Index}: a measure is still running on another thread");
+        }
+        s_measures.Clear();
+    }
+
+    /// <summary>Records a frame of the chart (the benchmark's frame step).</summary>
+    public static int Record(ChartHost chart) => chart.View.RenderFrame(s_recorder) ? s_recorder.Span.Length : 0;
+
+    private static float[] RenderFrame(ChartHost chart) =>
+        chart.View.RenderFrame(s_recorder) ? s_recorder.Span.ToArray() : [];
+
+    private static void Hover(ChartHost chart, LvcPoint point) => Internals.MovePointer(chart.View.CoreEngine, point);
+
+    /// <summary>settled (animations off) or hover (the same, pointer at the center of every chart).</summary>
+    public static SuiteResult Settled(string suite, string json, JsonElement root, string baseDirectory)
+    {
+        var frames = new List<Frame>();
+        var log = new List<string>();
+        HostEngine.SetClock(0);
+        SpecDocument? doc = null;
+        try
+        {
+            doc = Open(json, animations: false, baseDirectory);
+            foreach (var c in doc.Charts) c.View.Resize(Width, Height);
+            Measure(doc);
+            var pointer = suite == "hover" ? new LvcPoint(Width / 2f, Height / 2f) : SettledPointer(root);
+            if (pointer is { } p) foreach (var c in doc.Charts) Hover(c, p);
+            for (var i = 0; i < doc.Charts.Count; i++) frames.Add(new Frame($"{suite}.c{i}", RenderFrame(doc.Charts[i])));
+            CheckMeasures(doc);
+            return new SuiteResult(suite, frames, null, log);
+        }
+        catch (Exception ex)
+        {
+            return new SuiteResult(suite, frames, Message(ex), log);
+        }
+        finally
+        {
+            s_measures.Clear();
+            doc?.Unload();
+            HostEngine.SetClock(-1);
+        }
+    }
+
+    /// <summary>anim: animations on, the controlled clock, the schedule's events, a frame every step.</summary>
+    public static SuiteResult Animated(string json, JsonObject schedule, string baseDirectory)
+    {
+        var frames = new List<Frame>();
+        var log = new List<string>();
+        HostEngine.SetClock(0);
+        SpecDocument? doc = null;
+        try
+        {
+            doc = Open(json, animations: true, baseDirectory);
+            foreach (var c in doc.Charts) c.View.Resize(Width, Height);
+            Measure(doc);
+
+            long from = (long)schedule["from"]!, to = (long)schedule["to"]!, step = (long)schedule["step"]!;
+            var events = schedule["events"]!.AsArray();
+            var next = 0;
+            for (var time = from; time <= to; time += step)
+            {
+                while (next < events.Count && (long)events[next]!["at"]! <= time)
+                {
+                    var e = events[next++]!;
+                    var at = (long)e["at"]!;
+                    HostEngine.SetClock(at);
+                    foreach (var op in e["ops"]!.AsArray())
+                    {
+                        try { doc.Apply(op!.ToJsonString()); }
+                        catch (Exception ex) { log.Add($"t={at} op failed: {Message(ex)}"); }
+                    }
+                    var click = Point(e["click"]);
+                    if (click is { } ck)
+                    {
+                        // input as a host forwards it: the hover pipeline at the point, then the engine's pointer
+                        // events, which run the spec's "on" behaviors, on the first chart
+                        var first = doc.Charts[0];
+                        Hover(first, ck);
+                        doc.Runtime.Pointer(first.SpecId, "move", ck.X, ck.Y);
+                        doc.Runtime.Pointer(first.SpecId, "down", ck.X, ck.Y, pressed: true);
+                        doc.Runtime.Pointer(first.SpecId, "up", ck.X, ck.Y);
+                    }
+                    // every chart measures once per event, with the clock frozen at "at"
+                    Measure(doc);
+                    if (Point(e["move"]) is { } mv) foreach (var c in doc.Charts) Hover(c, mv);
+                    if (click is { } again) Hover(doc.Charts[0], again); // hover on the new data
+                }
+
+                HostEngine.SetClock(time);
+                for (var i = 0; i < doc.Charts.Count; i++)
+                {
+                    var chart = doc.Charts[i];
+                    frames.Add(new Frame($"anim.c{i}.t{time}", RenderFrame(chart)));
+                    // a globe rotates one measure per validated frame (RotateTo)
+                    if (chart.View.CoreCanvas.IsValid && Internals.RotationInFlight(chart.View.CoreEngine)) MeasureNow(chart);
+                }
+            }
+            CheckMeasures(doc);
+            return new SuiteResult("anim", frames, null, log);
+        }
+        catch (Exception ex)
+        {
+            return new SuiteResult("anim", frames, Message(ex), log);
+        }
+        finally
+        {
+            s_measures.Clear();
+            doc?.Unload();
+            HostEngine.SetClock(-1);
+        }
+    }
+
+    private static LvcPoint? Point(JsonNode? n) => n is JsonArray a ? new LvcPoint((float)a[0]!, (float)a[1]!) : null;
+
+    /// <summary>An exception as one line (the innermost spec error is the useful part).</summary>
+    public static string Message(Exception ex)
+    {
+        var parts = new List<string>();
+        for (var e = ex; e is not null; e = e.InnerException) parts.Add(e.Message);
+        return string.Join(" -> ", parts.Distinct());
+    }
+}

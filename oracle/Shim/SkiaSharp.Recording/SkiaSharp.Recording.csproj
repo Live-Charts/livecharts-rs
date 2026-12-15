@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  A managed stand-in for the SkiaSharp API subset LiveChartsCore.SkiaSharpView uses (namespaces SkiaSharp and
+  SkiaSharp.HarfBuzz). No native Skia: SKCanvas calls append commands to a CommandBuffer (format: spec/BUFFER.md),
+  SKPath records its commands and computes what SkiaSharpView reads back (tight bounds, hit tests), and text
+  measurement goes through a pluggable ITextMeasurer (real SkiaSharp + HarfBuzz in .NET hosts, measureText in a
+  browser).
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>SkiaSharp.Recording</AssemblyName>
+    <RootNamespace>SkiaSharp</RootNamespace>
+    <PublishTrimmed>false</PublishTrimmed>
+    <SelfContained>false</SelfContained>
+    <NoWarn>$(NoWarn);CS1591;CS8765</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../BufferFormat/BufferOps.cs" Link="Recording/BufferOps.cs" />
+  </ItemGroup>
+
+</Project>

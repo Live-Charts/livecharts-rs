@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The engine host: the chart controls of the spike's browser engine (spec loader + LiveCharts' shared control code +
+  the recorded SkiaSharpView), without the wasm exports. Every frame is buffer v2 (spec/BUFFER.md).
+
+  AssemblyName: the chart controls' shared files (src/skiasharp/_Shared) use LiveChartsCore internals, which only
+  InternalsVisibleTo names see. As in the spike, this borrows the Eto view's name (a friend of LiveChartsCore and
+  SkiaSharpView, for which LiveChartsGenerators emits plain properties). It is never shipped.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsCore.SkiaSharpView.Eto</AssemblyName>
+    <RootNamespace>LvcEngine</RootNamespace>
+    <NoWarn>$(NoWarn);CS1591;CS8618;CS0067</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LiveChartsSpec/LiveChartsSpec.csproj" />
+    <ProjectReference Include="../Shim/LiveChartsCore.SkiaSharpView.Recorded/LiveChartsCore.SkiaSharpView.Recorded.csproj" />
+    <ProjectReference Include="$(LvcRoot)src/LiveChartsCore/LiveChartsCore.csproj" />
+    <ProjectReference Include="$(LvcRoot)generators/LiveChartsGenerators/LiveChartsGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- The chart controls' shared code (every chart kind), as the platform views link it -->
+  <ItemGroup>
+    <Compile Include="$(LvcRoot)src/skiasharp/_Shared/SourceGen*.cs" Link="Shared/%(Filename).cs" />
+  </ItemGroup>
+
+</Project>
