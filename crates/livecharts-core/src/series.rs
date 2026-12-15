@@ -1101,7 +1101,7 @@ impl Series {
 
     /// AsSplineData + GetSpline over a segment's points; `cs` is a point's stacked CumulativeStart (0 unstacked).
     fn spline(points: &[Rc<Point>], smoothness: f32, cs: &dyn Fn(&Point) -> f64) -> Vec<BezierData> {
-        Self::spline_of(points, smoothness, cs, &|p: &Point| p.y.get())
+        Self::spline_of(points, smoothness, cs, |p: &Point| p.y.get())
     }
 
     /// GetSpline over the values `yv` reads (a range line's low curve reads the tertiary values: ToLowCoordinate).
@@ -1109,7 +1109,7 @@ impl Series {
         points: &[Rc<Point>],
         smoothness: f32,
         cs: &dyn Fn(&Point) -> f64,
-        yv: &dyn Fn(&Point) -> f64,
+        yv: impl Fn(&Point) -> f64 + Copy,
     ) -> Vec<BezierData> {
         let pts: Vec<&Rc<Point>> = points.iter().filter(|p| !p.empty.get()).collect();
         let mut out = Vec::new();
@@ -1438,8 +1438,8 @@ impl Series {
             let mut has_paths = false;
             let mut is_segment_empty = true;
             let mut vectors: Option<[VectorManager; 4]> = None;
-            let highs = Self::spline_of(segment, self.line_smoothness, &no_stack, &|p: &Point| p.y.get());
-            let lows = Self::spline_of(segment, self.line_smoothness, &no_stack, &|p: &Point| p.w.get());
+            let highs = Self::spline_of(segment, self.line_smoothness, &no_stack, |p: &Point| p.y.get());
+            let lows = Self::spline_of(segment, self.line_smoothness, &no_stack, |p: &Point| p.w.get());
             for (high, low) in highs.iter().zip(lows.iter()) {
                 if !has_paths {
                     has_paths = true;
@@ -2283,7 +2283,7 @@ fn compute_segment(
     after_next: &Point,
     nnys: f64,
     smoothness: f32,
-    yv: &dyn Fn(&Point) -> f64,
+    yv: impl Fn(&Point) -> f64,
 ) -> BezierData {
     let next: &Point = next_rc;
     let (px, py) = (previous.x.get(), yv(previous));

@@ -1396,7 +1396,7 @@ impl Ctx<'_> {
             // element.Fill (a label's Paint), element.Stroke, element.Paint (a label's is its Fill: drawn once)
             let fill = if g.kind == Kind::Label { g.with_label(|l| l.paint.clone()) } else { g.fill.borrow().clone() };
             let stroke = g.stroke.borrow().clone();
-            match self.active_paint.clone() {
+            match self.active_paint.as_ref().map(|p| p.style.get()) {
                 None => {
                     if let Some(fill) = fill {
                         self.draw_by_paint(&fill, g, opacity);
@@ -1405,8 +1405,7 @@ impl Ctx<'_> {
                         self.draw_by_paint(&stroke, g, opacity);
                     }
                 }
-                Some(active) => {
-                    let style = active.style.get();
+                Some(style) => {
                     if style & STYLE_FILL != 0 {
                         match &fill {
                             None => self.draw_element(g, opacity),
