@@ -20,6 +20,7 @@ Engine ─ documents (handle table) ─ the spec ids of their objects
        │                                                    ─ text backend (caches), style paints, keys, time
        ─ host (Rc<dyn Host>: text measurement, clocks)   ─ host functions (Functions)
        ─ clock (motion::Clock)                           ─ recorder (buffer v2 frames)
+       ─ maps (Rc<GeoMap>: the GeoJSON maps the host registered)
   ▲
   │  state out: frames, handles, events, errors
 ```
@@ -60,8 +61,8 @@ the hovered points and the style-paint cache. The scene frees the rest (`Scene::
 ### What is still shared, and why
 
 `conformance ownership` counts these, and CI shows the counts in every pull request. After 4b: 52 `Rc`, 5 `RefCell`,
-0 `Cell`, 0 `Weak`, 2 `thread_local!`. Every remaining `Rc` is an immutable value with several owners, and its
-declaration says so:
+0 `Cell`, 0 `Weak`, 2 `thread_local!`. Step 10 adds the parsed map (60 `Rc`, the rest unchanged). Every remaining
+`Rc` is an immutable value with several owners, and its declaration says so:
 
 | `Rc` of | shared by | why not a value |
 |---|---|---|
@@ -70,6 +71,11 @@ declaration says so:
 | `Template`, labelers, named labels | an axis and the tooltips that read its labels | parsed once; cloned on every tooltip read otherwise |
 | host functions (`dyn Fn`) | the registry and the specs bound to them | a spec keeps the function it loaded with |
 | `str` in expression values | expression results | immutable strings |
+| `GeoMap` (a parsed GeoJSON map) | the engine's map registry and every map chart that shows it | the world map is 178 KB of GeoJSON, 177 lands and 289 rings, read only; a copy per chart would parse it again, or clone it, for each one |
+
+A map chart's drawing state stays its own: the geometry of each land contour, the heat paints and the globe's disc
+are in its scene, indexed by the land's position in the shared map (`map::MapView`). Registering a name again
+replaces the registry's map; the charts loaded with the old one keep it until they go.
 
 The five `RefCell` uses and the two `thread_local!`s are at the FFI edge: the engine of `api` (lib.rs) and the
 wasm exports' output buffers. Two process-wide statics remain, both read-only or pure:
@@ -113,6 +119,12 @@ in, state out rule:
   The pointer handlers return before
   the hover they request, and the spec's pointer events (`pointerDown`, `pointerMove`, `pointerUp`) are raised last,
   as the oracle's `Runtime.Pointer` does after the chart's own handlers.
+- **A forced update is state, not a call.** LiveCharts' `Update(Throttling = false)` measures at once on a worker
+  thread; a globe's `RotateTo` asks for one, and so does every frame that leaves the canvas valid while the globe
+  still rotates (`GeoMapChart.OnCanvasValidatedForRotation`). Here the chart marks its pending update as forced
+  (`Chart::forced`, read with `Engine::forced`) and the host measures it right away: the wasm exports after the
+  `lvc_apply` or `lvc_frame` that asked for it, the conformance runner after the frame, where the oracle's driver
+  measures. The rotation itself is two motion properties of the map's own (`map::MapView`), read by its measure.
 - **The host reads events after the call**: `Engine::events` (the wasm `lvc_events` export) drains the outbox. A host
   that never drains keeps the newest 4,096 (`EVENT_CAPACITY`, lvc.h's queue).
 
@@ -190,14 +202,18 @@ valid); the rest are listed in the pull requests of steps 1 to 4.
 
 Step 5 ported the pie chart, the first chart kind after 4b, step 6 the polar chart, step 7 the financial, box,
 heat and error series and step 9 the treemap and sankey charts, without new shared state (the ownership counts did
-not change). How they fit:
+not change); step 10 the map, whose only shared state is the parsed map above. How they fit:
 
 - **A chart kind is an enum of per-kind state on the same `Chart`.** `Chart::kind` is a `ChartKind`: a cartesian
   chart's axes, sections and draw margin frame (`CartesianView`), IPieChartView's properties and PieChartEngine's
-  bounds (`pie::PieView`), IPolarChartView's properties and axes (`polar::PolarView`), or nothing (`Treemap`,
-  `Sankey`: their engines keep no state between measures). A measure takes the kind's
-  state out of the chart while it runs (an empty cartesian view takes its place, without allocating), so the kind's
-  measure borrows it next to the rest of the chart. Each kind finds its hovered points with its own rules.
+  bounds (`pie::PieView`), IPolarChartView's properties and axes (`polar::PolarView`), nothing (`Treemap`,
+  `Sankey`: their engines keep no state between measures), or GeoMapChart's (`map::MapView`, boxed: the map, its
+  projection and bounds, its paints, its heat land series and geo visuals, a land geometry per contour, the
+  rotation, the hovered land and the land tooltip). A map keeps its series apart from `Chart::series`: a heat land
+  series is not a `Series` (no points, no visuals of its own; it gives lands new solid paints on every measure). A
+  measure takes the kind's state out of the chart while it runs (an empty cartesian view takes its place, without
+  allocating), so the kind's measure borrows it next to the rest of the chart. Each kind finds its hovered points
+  with its own rules (a map: the land under the pointer, `LandAreaGeometry`'s path hit test).
 - **A series kind is a `SeriesKind` and its properties.** The cartesian series keep theirs in the series' fields;
   `Series::props` is a `KindProps` enum that boxes the others: `pie::PieProps` (the gauge flags, the radii, the
   push-outs, the polar label position, the gauge ring's entity) and `polar::PolarProps` (closed or not, the axes it
@@ -235,9 +251,9 @@ not change). How they fit:
 - **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
   stress, and so does the formatting table.
 - **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
-  engine, and fourteen long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a
+  engine, and fifteen long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a
   polar chart, candlesticks with error bars, a heat map, behaviors, series instances, a reattached chart, a treemap,
-  a sankey). The live heap must return to its baseline, byte for byte.
+  a globe, a sankey). The live heap must return to its baseline, byte for byte.
   conformance/expected-leaks.tsv is empty.
 - **The report's fourth table** shows the ownership counts and the leak test, base vs head.
 - **Unit tests** cover the arenas, the collector's trigger, the clock, the transitions table, the handle tables,
