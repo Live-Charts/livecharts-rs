@@ -379,6 +379,34 @@ Visual elements (`visualElements`: drawn geometries, labels, needles, angular ti
 bounds of only one path (the star marker).
 Specs (12): `samples/General.VisualElements`, `samples/General.DrawOnCanvas`, `samples/General.TemplatedTooltips`, `samples/Bars.Custom`, `samples/Lines.Custom`, `samples/Lines.CustomPoints`, `samples/Scatter.Custom`, `samples/StepLines.Custom`, `samples/Pies.Icons`, `samples/Pies.AngularGauge`, `animation/General.DrawOnCanvas`, `animation/Pies.AngularGauge`.
 
+Done: first the oracle. Its shim's `SKPath.GetTightBounds` (SkPathOps' `TightBounds`) has a table command
+(`tightbounds`) that writes the bounds of 1,623 paths (every SVG path of the corpus, LiveCharts' `SVGPoints`,
+hand-written cases for the parser's and the edge builder's branches, and seeded random paths: 330 of them invalid) to `conformance/tightbounds.tsv`; CI regenerates it and compares, and
+the runner checks the Rust port against it bit for bit. No reference changed. Then the engine: an SVG path parser
+(`path.rs`, `SKPath.ParseSvgPathData`'s grammar) and the `TightBounds` port (`pathops.rs`: the cubic and conic
+extrema, the quad and cubic chopping, in the same float steps), an `SvgPath` value (the text, its commands and its
+bounds, parsed once and shared, `Rc`); the SVG geometries (`VariableSVGPathGeometry`, `Kind::Svg`; the star, diamond
+and heart as `OnceLock`ed constant shapes; `Svg.Draw`'s fit and scale) and the spec's `DrawnGeometry` (`program.rs`:
+the oracle's `DrawProgram` with its rect, line, circle, oval, path, text and `for` commands, own paints and the legacy
+`DrawText`; `Kind::Drawn` with its variables in their own transition table); custom point geometries on lines, step
+lines, columns and scatters (`geometry`, `geometrySvg`: `Series.GeometrySvg` reparses only a changed path), drawn data
+labels (`dataLabel`), `pointStyle`'s rotation, opacity and stroke thickness; element templates with absolute and table
+layouts, containers, every geometry, `drawnGeometry`, `svgPath`, `animation` and `id`; visual elements on cartesian
+and pie charts (`visual::Visual`: `Visual.Invalidate`'s zone by z-index and chart animation, after the sections or
+before the series, `CollectVisuals`; the spec's `visual` in pixels or chart values; `set` of a drawn element's
+variable or of a chart's `visualElements`); template tooltips (the oracle's `SpecTooltip`: a layout, an item per point,
+the popup's fill, stroke and wedge, `bounceOut`); and the angular gauge (`angularGauge` sections, `NeedleVisual` and
+`AngularTicksVisual` with `NeedleGeometry` and `ArcGeometry`, their theme rules and `defaults`). All 12 specs pass every
+suite they have (36 suites), with and without GC stress. The leak test runs them and two more long-lived charts
+(`stream/visuals`: a drawn element's variable set, the visual elements replaced, custom-geometry points appended and
+removed under a template tooltip; `stream/angular`: the needle, a section and the max value changed, ticks added and
+removed); every case returns to its baseline. The ownership counts gained the shared SVG paths and programs (60 -> 75
+`Rc`, the rest unchanged; ARCHITECTURE.md); a chart is 2080 -> 2032 bytes (the legend template boxed), a series 1344 ->
+1368 (its marker kind, `geometrySvg` and drawn data label), a geometry and a point did not change. The tight-bounds
+port and the parser cost 11.8 KB brotli of wasm (9.2 KB the port, 2.7 KB the parser). Not ported, each a load error
+that says so: `drawnTasks` outside a visual element, a visual's own easing or speed, visual pointer events, plain visual
+elements on a map. No spec covers them. Nothing was deferred.
+
 ### 12. Pointer interaction, zoom and pan
 
 Zoom and pan modes (wheel, drag, pinch as a host forwards them), paging, shared axes between charts, match-scale,

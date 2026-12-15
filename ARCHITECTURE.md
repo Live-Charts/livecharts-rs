@@ -61,8 +61,9 @@ the hovered points and the style-paint cache. The scene frees the rest (`Scene::
 ### What is still shared, and why
 
 `conformance ownership` counts these, and CI shows the counts in every pull request. After 4b: 52 `Rc`, 5 `RefCell`,
-0 `Cell`, 0 `Weak`, 2 `thread_local!`. Step 10 adds the parsed map (60 `Rc`, the rest unchanged). Every remaining
-`Rc` is an immutable value with several owners, and its declaration says so:
+0 `Cell`, 0 `Weak`, 2 `thread_local!`. Step 10 adds the parsed map (60 `Rc`, the rest unchanged); step 11 the parsed
+SVG paths and drawing programs (75 `Rc`, the rest unchanged). Every remaining `Rc` is an immutable value with several
+owners, and its declaration says so:
 
 | `Rc` of | shared by | why not a value |
 |---|---|---|
@@ -71,6 +72,8 @@ the hovered points and the style-paint cache. The scene frees the rest (`Scene::
 | `Template`, labelers, named labels | an axis and the tooltips that read its labels | parsed once; cloned on every tooltip read otherwise |
 | host functions (`dyn Fn`) | the registry and the specs bound to them | a spec keeps the function it loaded with |
 | `str` in expression values | expression results | immutable strings |
+| `SvgPath` (path data parsed once, its commands and its tight bounds) | a series' `geometrySvg` and every point visual and miniature it gives the path to; an element template's static `svgPath` and every element built from it | `Series.GeometrySvg` hands the same string to each visual, which parses it only when it changed; a copy per point would hold the commands and bounds again for every point (an SVG path is up to a few hundred floats) |
+| `Program` (a parsed `"draw"` list: a DrawnGeometry's or a drawn label's commands) | a series' custom geometry or data label and every point visual or label it draws; an element template and the elements built from it | the oracle's `DrawProgram` is one parsed object that every geometry of the series runs; the program is never changed, and its paths are cached per frame by the program's hash |
 | `GeoMap` (a parsed GeoJSON map) | the engine's map registry and every map chart that shows it | the world map is 178 KB of GeoJSON, 177 lands and 289 rings, read only; a copy per chart would parse it again, or clone it, for each one |
 
 A map chart's drawing state stays its own: the geometry of each land contour, the heat paints and the globe's disc
@@ -79,8 +82,19 @@ replaces the registry's map; the charts loaded with the old one keep it until th
 
 The five `RefCell` uses and the two `thread_local!`s are at the FFI edge: the engine of `api` (lib.rs) and the
 wasm exports' output buffers. Two process-wide statics remain, both read-only or pure:
-the star's path commands and bounds (`OnceLock`, built once), and the last ExponentialOut input and value (one
-`AtomicU64` caching a pure function, so any pair it holds is correct, from any thread).
+the star's, the diamond's and the heart's path commands and tight bounds (`OnceLock`s, built once from constant SVG
+text, the SVGPoints of StarGeometry, DiamondGeometry and HeartGeometry), and the last ExponentialOut input and value
+(one `AtomicU64` caching a pure function, so any pair it holds is correct, from any thread).
+
+A visual element (step 11) is owned by its chart (`Chart::visuals`, `visual::Visual`): its drawn element and its drawn
+task are in the chart's scene, and the chart traces them; a replaced visual waits in `removed_visuals` for the next
+measure's `CollectVisuals`, as a removed series does. The angular gauge's needle and ticks are `VisualKind` variants
+with their own state (the ticks' geometries keyed by their text, in .NET `Dictionary` slot order). A DrawnGeometry's
+variables are motion values in the geometry's state with their own transition table (C#'s `FloatMotionProperty`s
+outside the geometry's `MotionProperties`: the chart animation a visual applies does not reset theirs). The update
+API reaches a visual, or a drawn element inside one, by its id (`spec::Target::Visual`, `Target::Element` with the
+element's generational id); replacing the visuals registers the ids again, so an id of a visual that left is "no
+object with id", not a dangling pointer.
 
 ## Messages in, state out
 
