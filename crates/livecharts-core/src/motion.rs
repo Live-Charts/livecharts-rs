@@ -84,6 +84,8 @@ pub enum Easing {
     DelayedQuadraticOut(f32),
     DelayedEaseOut(f32),
     DelayedElasticOut(f32, f32, f32),
+    /// EasingFunctions.QuadraticInOut (a globe's RotateTo).
+    QuadraticInOut,
 }
 
 impl Easing {
@@ -100,6 +102,7 @@ impl Easing {
             Easing::DelayedQuadraticOut(d) => (5, [b(d), 0, 0]),
             Easing::DelayedEaseOut(d) => (6, [b(d), 0, 0]),
             Easing::DelayedElasticOut(a, p, d) => (7, [b(a), b(p), b(d)]),
+            Easing::QuadraticInOut => (8, [0; 3]),
         }
     }
 }
@@ -183,6 +186,8 @@ impl Easing {
             Easing::QuadraticOut | Easing::DelayedQuadraticOut(_) => Easing::DelayedQuadraticOut(delay),
             Easing::EaseOut | Easing::DelayedEaseOut(_) => Easing::DelayedEaseOut(delay),
             Easing::ElasticOut(a, p) | Easing::DelayedElasticOut(a, p, _) => Easing::DelayedElasticOut(a, p, delay),
+            // no series animates with it
+            Easing::QuadraticInOut => Easing::QuadraticInOut,
         }
     }
 
@@ -220,6 +225,16 @@ impl Easing {
         match self {
             Easing::ExponentialOut => 1.0 - tpmt(t),
             Easing::QuadraticOut => t * (2.0 - t),
+            // ((t *= 2) <= 1 ? t * t : --t * (2 - t) + 1) / 2f
+            Easing::QuadraticInOut => {
+                let t = t * 2.0;
+                if t <= 1.0 {
+                    t * t / 2.0
+                } else {
+                    let t = t - 1.0;
+                    (t * (2.0 - t) + 1.0) / 2.0
+                }
+            }
             // ElasticEasingFunction.Out(t, a, p): s = Math.Asin(1 / (a = Math.Max(1, a))) * (p /= tau);
             // (float)(1 - a * Tpmt(t) * Math.Sin((t + s) / p)), `a * Tpmt(t)` in float
             Easing::ElasticOut(a, p) => {
