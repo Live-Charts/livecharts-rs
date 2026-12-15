@@ -1,11 +1,12 @@
 /*
- * lvc.h - the C API of the native LiveCharts engine (lvcengine: .dylib / .so / .dll).
+ * lvc.h - the C API of the native LiveCharts engine (liblvc: .so / .dylib, lvc.dll; static: liblvc.a, lvc.lib).
  *
  * The engine loads a chart described as JSON (the LiveCharts JSON spec, spec/SPEC.md), animates it, takes pointer
  * input and update operations, raises events, and gives each frame either as pixels (it paints them itself with
- * SkiaSharp) or as a drawing-command buffer (spec/BUFFER.md) for hosts that paint with their own graphics library.
+ * Skia, in builds with the painter) or as a drawing-command buffer (spec/BUFFER.md) for hosts that paint with their
+ * own graphics library.
  *
- * API version 0.1 (spike: no stability promise until 1.0, see spec/CAPI.md). C99 (stdint.h, stddef.h); no struct is
+ * API version 0.2 (no stability promise until 1.0, see spec/CAPI.md). C99 (stdint.h, stddef.h); no struct is
  * passed or returned by value.
  *
  * ---------------------------------------------------------------------------------------------------------------
@@ -53,9 +54,11 @@
  *           chart's top-left corner. The scale (device pixel ratio) only affects native painting. Relative file
  *           paths (lvc_chart_save_png) are relative to the process's current directory.
  *
- * Linking.  The library file is lvcengine.dylib / lvcengine.so / lvcengine.dll, with no "lib" prefix: link it by
- *           path (not -llvcengine). On macOS its install name is @rpath/lvcengine.dylib: give the host an rpath to
- *           its folder. It loads libSkiaSharp and libHarfBuzzSharp from its own folder, so ship the three together.
+ * Linking.  The shared library is liblvc.so (Linux), liblvc.dylib (macOS, install name @rpath/liblvc.dylib: give
+ *           the host an rpath to its folder) or lvc.dll with its import library lvc.dll.lib (Windows): -llvc. It is
+ *           self-contained (Skia, when the build has the painter, is linked in). The static library is liblvc.a /
+ *           lvc.lib: define LVC_STATIC before including this header, and link the system libraries the Rust
+ *           standard library needs (crates/livecharts-native/README.md lists them per platform).
  *
  * ---------------------------------------------------------------------------------------------------------------
  * THREADS
@@ -66,23 +69,28 @@
  *  2. Every other function: the engine is NOT thread-safe. Calls must never overlap. The simplest rule is to make
  *     all of them from one thread (a UI thread, or a dedicated render thread). The engine has no thread affinity,
  *     so a host may also call from several threads if it serializes the calls itself (one lock around them).
- *  3. The engine runs chart measures (layout after a data change or a resize) on its own worker threads. Those
- *     threads never call host code: events they raise are queued and delivered on the host's calling thread (4).
+ *  3. The library has no threads of its own. Chart measures (layout after a data change or a resize) run on the
+ *     calling thread, inside the library's calls: lvc_chart_measure, and, on the real clock, lvc_chart_frame,
+ *     lvc_chart_paint and lvc_chart_settle once a chart's update throttle (50 ms after the change) or its zoom's
+ *     fit (300 ms after the last WHEEL or PINCH) is due, and lvc_document_apply for a forced update (a globe's
+ *     rotateTo). Host functions and the text host (lvc_text_host) are called there too, inside the call.
  *  4. Events and log messages are delivered only on the thread that is calling the library, synchronously,
  *     inside one of these calls: lvc_dispatch_events, lvc_poll_event, and at the end of lvc_document_load,
- *     lvc_document_apply, lvc_chart_pointer, lvc_chart_frame, lvc_chart_paint, lvc_chart_settle. So the events a
- *     call raises itself (pointer events, behaviors run by an update) are delivered before it returns; events
- *     raised by worker-thread measures (updateStarted, hoveredPointsChanged after a relayout...) wait for the next
- *     of these calls. Log messages are also delivered inside any call that fails (the error) and inside a
- *     successful lvc_init (errors in lvc_init's own options are returned, not logged: no callback is installed
- *     yet).
- *  5. Callbacks may call back into the library (any function but lvc_init), including lvc_document_destroy. Events
- *     raised by those calls are delivered after the callback returns, never recursively.
+ *     lvc_document_apply, lvc_chart_pointer, lvc_chart_frame, lvc_chart_paint, lvc_chart_settle,
+ *     lvc_chart_measure, lvc_chart_zoom_fit, lvc_chart_attach and the lvc_debug_ input functions. So the events a
+ *     call raises are delivered before it returns. Log messages are also delivered inside any call that fails
+ *     (the error) and inside a successful lvc_init (errors in lvc_init's own options are returned, not logged: no
+ *     callback is installed yet).
+ *  5. Event and log callbacks may call back into the library (any function but lvc_init), including
+ *     lvc_document_destroy. Events raised by those calls are delivered after the callback returns, never
+ *     recursively. Host functions (lvc_function_fn) and the text host's callbacks run while the engine is in the
+ *     middle of a call: a call they make (but the THREADS 1 functions and lvc_register_function) returns
+ *     LVC_ERR_BUSY and does nothing.
  *  6. The pixels (lvc_chart_pixels) may be read from another thread (e.g. a compositor) as long as no
  *     lvc_chart_paint of that chart runs at the same time.
  *  7. One engine per process: lvc_init is called once, the engine and its settings are process-wide (in
  *     particular the animation clock, lvc_set_clock), and there is no shutdown: destroy documents to free their
- *     memory; the library itself cannot be unloaded.
+ *     memory; the library itself should not be unloaded.
  *
  * ---------------------------------------------------------------------------------------------------------------
  * TYPICAL USE
@@ -128,14 +136,14 @@ extern "C" {
  * its minor version is >= LVC_API_VERSION_MINOR (minor versions only add functions, enum values and fields at the
  * end of option structs). Major version 0: anything may still change. */
 #define LVC_API_VERSION_MAJOR 0
-#define LVC_API_VERSION_MINOR 1
+#define LVC_API_VERSION_MINOR 2
 #define LVC_API_VERSION ((uint32_t)((LVC_API_VERSION_MAJOR << 16) | LVC_API_VERSION_MINOR))
 
 /* The API version the library implements: (major << 16) | minor. Compare with LVC_API_VERSION. */
 LVC_API uint32_t lvc_api_version(void);
 
 /* The engine build, NUL-terminated UTF-8, for logs and bug reports, e.g.
- * "lvcengine 0.1.0-spike (api 0.1; LiveChartsCore 2.2.0; SkiaSharp 2.88.9; osx-arm64)". Static. */
+ * "liblvc 0.0.0 (api 0.2; livecharts-rs; painter skia-safe 0.159.0; macos-aarch64)". Static. */
 LVC_API const char* lvc_engine_version(void);
 
 /* ============================================================================================================== */
@@ -158,9 +166,12 @@ typedef int32_t lvc_status;
 #define LVC_ERR_IO                  9  /* a file could not be written */
 #define LVC_ERR_UNSUPPORTED        10  /* an option this build does not implement */
 #define LVC_ERR_TIMEOUT            11  /* lvc_chart_settle: the chart was still changing when the time ran out */
-#define LVC_ERR_BUSY               12  /* PROPOSAL (host functions): a call made from inside an lvc_function_fn,
+#define LVC_ERR_BUSY               12  /* a call made from inside an lvc_function_fn or a text-host callback,
                                           while the engine is running; nothing was done */
-#define LVC_ERR_INTERNAL           99  /* an unexpected engine failure; lvc_last_error has the message */
+#define LVC_ERR_INTERNAL           99  /* an unexpected engine failure; lvc_last_error has the message. A panic
+                                          inside the engine is one ("the engine panicked: ..."): the library drops
+                                          every document and chart (their handles become invalid, as if destroyed)
+                                          and keeps working; the next lvc_document_load works */
 
 /* A short constant name for a status ("LVC_OK", "LVC_ERR_SPEC"...; "LVC_ERR_?" for unknown values). Static. */
 LVC_API const char* lvc_status_name(lvc_status status);
@@ -174,13 +185,17 @@ LVC_API const char* lvc_last_error(size_t* out_length);
 /* Initialization                                                                                                 */
 /* ============================================================================================================== */
 
-/* How text is measured and shaped. */
-#define LVC_TEXT_SKIA 0  /* SkiaSharp 2.88.9 + HarfBuzz inside the library, the system's fonts (the default; the only
-                            backend of this build: others return LVC_ERR_UNSUPPORTED) */
+/* How text is measured and shaped (lvc_init_options.text_backend). */
+#define LVC_TEXT_BUILTIN 0  /* the default: the library's own font, Open Sans (the oracle's font files, bundled), every
+                               family resolving to it, measured and shaped as Skia + HarfBuzz measure it (font tables
+                               and HarfBuzz at 512 px; spec/CAPI.md). The same answers on every platform. */
+#define LVC_TEXT_SKIA LVC_TEXT_BUILTIN /* the spike's name for the default backend */
+#define LVC_TEXT_HOST    1  /* the host measures text: lvc_init_options.text_host (a font system, a browser's canvas,
+                               a recorded table) */
 
 /* Pixel formats of native painting (lvc_pixels.format). 4 bytes per pixel, premultiplied alpha, in memory order. */
-#define LVC_PIXEL_NATIVE 0  /* option only: the platform's Skia color type (RGBA on macOS, BGRA on Windows and Linux).
-                               The only format whose pixels are byte-identical to the .NET reference renderer. */
+#define LVC_PIXEL_NATIVE 0  /* option only: the platform's Skia color type (kN32: BGRA on Windows and Linux, RGBA on
+                               macOS) */
 #define LVC_PIXEL_BGRA   1  /* bytes B, G, R, A: a little-endian uint32 0xAARRGGBB */
 #define LVC_PIXEL_RGBA   2  /* bytes R, G, B, A */
 
@@ -204,13 +219,39 @@ typedef void (*lvc_event_fn)(void* user_data, lvc_document* document, const char
  * logged in addition to being returned. */
 typedef void (*lvc_log_fn)(void* user_data, int32_t level, const char* message, size_t length);
 
+/* The host's text measurement (LVC_TEXT_HOST): the questions the engine asks about fonts, answered by the host. They
+ * are the ones a browser's canvas answers (the wasm build's text backend) and the oracle's table records
+ * (references/text.json). family is UTF-8, family_length bytes, NUL-terminated; weight is a CSS weight (400 normal,
+ * 700 bold); slant is 0 upright, 1 italic, 2 oblique. Each callback returns LVC_OK, or an error status when it
+ * cannot answer: the library then logs a warning (once per question) and uses 0 for every value (the text lays out
+ * with no size). The callbacks run inside the library's calls that load, measure or update a chart (THREADS 3), on
+ * the calling thread: a call into the library from one returns LVC_ERR_BUSY. Every callback is required. */
+typedef struct lvc_text_host {
+    uint32_t struct_size;        /* sizeof(lvc_text_host); the rules of lvc_init_options' struct_size */
+    void* user_data;             /* passed to every callback; must stay valid for the life of the process */
+    /* The family the default typeface resolves to (SKTypeface.Default; e.g. "Open Sans"): UTF-8 in *out_family,
+       *out_length bytes, which the library copies before the callback returns to it. */
+    lvc_status (*default_family)(void* user_data, const char** out_family, size_t* out_length);
+    /* *out_exists = 1 when the family exists, else 0 (SKTypeface.FromFamilyName falls back to the default family). */
+    lvc_status (*has_family)(void* user_data, const char* family, size_t family_length, int32_t* out_exists);
+    /* The font's metrics at 2048 px, positive: out_metrics[0..4] = ascent, descent, leading, cap height, x height
+       (SKFontMetrics' -Ascent, Descent, Leading, CapHeight, XHeight). */
+    lvc_status (*font_metrics)(void* user_data, const char* family, size_t family_length, int32_t weight,
+                               int32_t slant, float* out_metrics);
+    /* The advances of text (UTF-8, text_length bytes, NUL-terminated) at 512 px, HarfBuzz's scale in SKShaper: one
+       per code point, count of them in out_advances (count = the number of code points of text): advance i is code
+       point i's own advance plus the kerning of the pair (i, i + 1), so ligatures never change the count. */
+    lvc_status (*shape)(void* user_data, const char* family, size_t family_length, int32_t weight, int32_t slant,
+                        const char* text, size_t text_length, int32_t* out_advances, size_t count);
+} lvc_text_host;
+
 /* Options of lvc_init. Fill it with lvc_init_options_default, then change fields. struct_size tells the library
  * which fields the caller's header has (fields are only ever added at the end): fields beyond struct_size take
  * their defaults, bytes beyond the fields the library knows are ignored, and a struct_size below 8 (e.g. an
  * uninitialized struct) is LVC_ERR_INVALID_ARGUMENT. The same rules hold for lvc_load_options. */
 typedef struct lvc_init_options {
     uint32_t struct_size;        /* sizeof(lvc_init_options), set by lvc_init_options_default */
-    int32_t text_backend;        /* LVC_TEXT_SKIA (default) */
+    int32_t text_backend;        /* LVC_TEXT_BUILTIN (default) or LVC_TEXT_HOST */
     int32_t pixel_format;        /* LVC_PIXEL_NATIVE (default), LVC_PIXEL_BGRA or LVC_PIXEL_RGBA: the format of
                                     every chart's pixels */
     const char* resource_dir;    /* folder that relative resource paths in specs (a GeoJSON map's "source")
@@ -222,6 +263,9 @@ typedef struct lvc_init_options {
     lvc_log_fn on_log;           /* NULL (default) = no logging */
     void* log_user_data;
     int32_t log_level;           /* minimum level passed to on_log; default LVC_LOG_WARN */
+    const lvc_text_host* text_host; /* API 0.2. LVC_TEXT_HOST: the host's text measurement, copied by lvc_init
+                                    (required then; NULL with LVC_TEXT_HOST is LVC_ERR_INVALID_ARGUMENT). Default
+                                    NULL. */
 } lvc_init_options;
 
 /* Fills *options with the defaults (all fields above, struct_size included). */
@@ -235,7 +279,11 @@ LVC_API lvc_status lvc_init(const lvc_init_options* options);
 
 /* Makes a file available to specs under the path they use for it (a GeoJSON map's "source"), without the file
  * system: path and content are UTF-8 (GeoJSON is text). Registered files take precedence over files on disk.
- * Registering the same path again replaces the content (documents already loaded keep what they read). */
+ * Registering the same path again replaces the content (documents already loaded keep what they read). The only
+ * resources a spec reads are GeoJSON maps: content that is not a GeoJSON feature collection is
+ * LVC_ERR_INVALID_ARGUMENT. "world" is the map a map chart shows when its spec names none; this library does not
+ * embed LiveCharts' world map (src/LiveChartsCore/Geo/world.geojson): the host registers it, or a map spec without
+ * "activeMap" fails to load. */
 LVC_API lvc_status lvc_register_resource(const char* path, size_t path_length, const char* content, size_t content_length);
 
 /* ============================================================================================================== */
@@ -299,14 +347,16 @@ LVC_API lvc_status lvc_document_apply(lvc_document* document, const char* ops, s
  * chart lays out at exactly width x height (the buffer's Begin op carries ceil(width) x ceil(height)). Native
  * painting uses a surface of round(width * scale) x round(height * scale) pixels: the product of the two floats,
  * rounded half away from zero (100.5 -> 101; 10 * 1.05f = 10.4999995 -> 10), at least 1, at most 16384 per side
- * (larger is LVC_ERR_INVALID_ARGUMENT), with the frame scaled by scale. A new size relayouts the chart
- * (asynchronously, as a data change); a new scale only repaints. */
+ * (larger is LVC_ERR_INVALID_ARGUMENT), with the frame scaled by scale. A new size relayouts the chart (an update,
+ * as a data change: see lvc_chart_pending); a new scale only repaints. */
 LVC_API lvc_status lvc_chart_resize(lvc_chart* chart, float width, float height, float scale);
 
 /* The animation clock, shared by every chart of the process. ms >= 0 freezes it at that time (frame-by-frame
  * rendering: a frame recorded at clock t shows the animations at t ms); LVC_CLOCK_REAL (any negative value) returns
- * to real time, the default; NaN or infinity is LVC_ERR_INVALID_ARGUMENT. While the clock is frozen, use
- * lvc_chart_measure + lvc_chart_frame (lvc_chart_settle waits on real time and would time out). */
+ * to real time, the default; NaN or infinity is LVC_ERR_INVALID_ARGUMENT. While the clock is frozen the library's
+ * timers stop (the update throttle, the zoom's fit, the forced updates): the host runs them, at the clock times it
+ * chooses, with lvc_chart_pending, lvc_chart_measure and lvc_chart_zoom_fit. lvc_chart_settle waits on real time
+ * and would time out. */
 #define LVC_CLOCK_REAL (-1.0)
 LVC_API lvc_status lvc_set_clock(double ms);
 
@@ -317,6 +367,30 @@ LVC_API lvc_status lvc_chart_measure(lvc_chart* chart);
 /* *out_measured = 1 once the chart has been laid out at least once (by the throttler or lvc_chart_measure), else 0.
  * A chart has frames before that (its background), so "has a frame" does not mean "laid out". */
 LVC_API lvc_status lvc_chart_is_measured(lvc_chart* chart, int32_t* out_measured);
+
+/* What the chart waits for (API 0.2), LVC_PENDING_* flags in *out_flags (0: nothing):
+ *   UPDATE   an update was requested (a data change, a resize, a zoom...) and the chart was not measured since;
+ *            on the real clock the library measures it 50 ms after the request, inside lvc_chart_frame / paint /
+ *            settle; on a frozen clock the host calls lvc_chart_measure;
+ *   FORCED   the update is a forced one (LiveCharts' Update without throttling: a globe's rotateTo, and every
+ *            frame of its rotation): measure it at once, after the frame that showed the change. On the real
+ *            clock the library does it at the end of lvc_chart_frame / paint and lvc_document_apply;
+ *   ZOOM_FIT a WHEEL or PINCH left the zoom's fit waiting (the axes go back into the data 300 ms after the last
+ *            one); on the real clock the library runs it, on a frozen clock the host calls lvc_chart_zoom_fit. */
+#define LVC_PENDING_UPDATE   1u
+#define LVC_PENDING_FORCED   2u
+#define LVC_PENDING_ZOOM_FIT 4u
+LVC_API lvc_status lvc_chart_pending(lvc_chart* chart, uint32_t* out_flags);
+
+/* Runs the zoom's fit now (API 0.2; LVC_PENDING_ZOOM_FIT): the zoomed axes go back into the data (unless noFit), and
+ * the charts whose limits changed (this one, those that share an axis with it) get an update. Nothing when no fit
+ * waits. For frozen-clock hosts; on the real clock the library runs it 300 ms after the last WHEEL or PINCH. */
+LVC_API lvc_status lvc_chart_zoom_fit(lvc_chart* chart);
+
+/* The chart's view left the host's visual tree (attached = 0: a hidden tab, a closed page) or entered it again
+ * (attached = 1), API 0.2. LiveCharts' Unload and Load: a detached chart does not measure and forgets its pointer
+ * state; attaching it again requests an update. Charts start attached. */
+LVC_API lvc_status lvc_chart_attach(lvc_chart* chart, int32_t attached);
 
 /* Records the chart's next frame if anything changed since the last one (an animation is running, data or size
  * changed, hover...): *out_changed (if not NULL) = 1 and the frame is available from lvc_chart_buffer; 0 when the
@@ -348,15 +422,18 @@ typedef struct lvc_pixels {
 
 /* Records the chart's next frame (as lvc_chart_frame; it is then also at lvc_chart_buffer) and paints the latest
  * frame into the chart's pixels when they do not show it yet: a new frame, a new pixel size or a new scale.
- * *out_changed (if not NULL) = 1 when the pixels changed. Painting uses SkiaSharp 2.88.9 on the CPU, on the calling
- * thread. A chart that has no frame yet has no pixels (changed = 0). */
+ * *out_changed (if not NULL) = 1 when the pixels changed. Painting uses Skia (the skia-safe crate) on the CPU, on the
+ * calling thread, onto a transparent surface; text is drawn with the library's Open Sans. A chart that has no frame
+ * yet has no pixels (changed = 0). A build without the painter (crates/livecharts-native without its "skia"
+ * feature) returns LVC_ERR_UNSUPPORTED here and from lvc_chart_pixels, lvc_chart_save_png and
+ * lvc_chart_encode_png: its hosts paint lvc_chart_buffer themselves. */
 LVC_API lvc_status lvc_chart_paint(lvc_chart* chart, int32_t* out_changed);
 
 /* The chart's pixels (see lvc_pixels; data NULL before the first paint). Lifetime: see CONVENTIONS. */
 LVC_API lvc_status lvc_chart_pixels(lvc_chart* chart, lvc_pixels* out_pixels);
 
 /* Writes the chart's pixels (as last painted) to a PNG file (path UTF-8). LVC_ERR_NOT_READY before the first
- * paint, LVC_ERR_IO when the file cannot be written. The PNG is unpremultiplied RGBA, SkiaSharp's encoder. */
+ * paint, LVC_ERR_IO when the file cannot be written. The PNG is unpremultiplied RGBA, Skia's encoder. */
 LVC_API lvc_status lvc_chart_save_png(lvc_chart* chart, const char* path, size_t path_length);
 
 /* The same PNG in memory: *out_data / *out_length, valid until the next call into the library from this thread. */
@@ -421,7 +498,7 @@ typedef struct lvc_event {
 LVC_API lvc_status lvc_poll_event(lvc_event* out_event, int32_t* out_has_event);
 
 /* ============================================================================================================== */
-/* Host functions (PROPOSAL, API 0.2: no library implements it yet; spec/CAPI.md, "Host functions")               */
+/* Host functions (API 0.2; spec/CAPI.md, "Host functions")                                                       */
 /* ============================================================================================================== */
 
 /* A spec may name a function where it takes a template, as "@name" (spec/SPEC.md 4a, tier 3): an axis "labeler",
@@ -452,6 +529,8 @@ typedef struct lvc_value {
  * so every call made from the callback (but the THREADS 1 functions) returns LVC_ERR_BUSY and does nothing; it
  * never crashes. lvc_register_function itself may be called from it (the change applies to later loads). */
 typedef lvc_status (*lvc_function_fn)(void* user_data, const char* args_json, size_t args_length, lvc_value* out_result);
+/* (A failing callback's message is logged at LVC_LOG_WARN as "@name: <message>"; text that is not valid UTF-8 fails
+ * the label the same way.) */
 
 /* Registers fn as "@name" (name without the '@': letters, digits and '_', not starting with a digit) for the
  * documents loaded from now on; registering a name again replaces it for later loads, fn = NULL removes it. A
@@ -474,6 +553,14 @@ typedef struct lvc_debug_stats {
 } lvc_debug_stats;
 
 LVC_API lvc_status lvc_debug_chart_stats(lvc_chart* chart, lvc_debug_stats* out_stats);
+
+/* The conformance driver's input (the oracle's internals, oracle/README.md), so the corpus can be run through this
+ * API. lvc_debug_hover runs the hover pipeline at (x, y) without the chart's pointer handler (no crosshair, no
+ * pointer event: the oracle's Internals.MovePointer). lvc_debug_pointer_event raises the spec's pointer event alone
+ * (kind LVC_POINTER_MOVE, DOWN or UP; the oracle's Runtime.Pointer: the "on" behaviors run, the chart's handler does
+ * not), with pressed as the event's "pressed". Events are delivered at the end of both. */
+LVC_API lvc_status lvc_debug_hover(lvc_chart* chart, float x, float y);
+LVC_API lvc_status lvc_debug_pointer_event(lvc_chart* chart, int32_t kind, float x, float y, int32_t pressed);
 
 #ifdef __cplusplus
 }
