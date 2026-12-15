@@ -40,6 +40,8 @@ pub mod map;
 pub mod motion;
 pub mod netset;
 pub mod netsort;
+pub mod path;
+pub mod pathops;
 pub mod pie;
 pub mod polar;
 pub mod recorder;

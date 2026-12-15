@@ -2929,130 +2929,13 @@ fn star_commands() -> &'static [f32] {
 
 static STAR_BOUNDS: std::sync::OnceLock<(f32, f32, f32, f32)> = std::sync::OnceLock::new();
 
-/// SKPath.GetTightBounds of the star (SkPathOps' TightBounds): the path is not "well behaved" (control points
-/// outside the end points), so each segment's bounds count: a line by its end points, a cubic by its end points
-/// and its extrema (derivative roots in double), each segment's bounds cast to float; joined with the move point.
+/// SKPath.GetTightBounds of the star (SkPathOps' TightBounds, [`crate::pathops`]), computed once.
 fn star_bounds() -> (f32, f32, f32, f32) {
-    *STAR_BOUNDS.get_or_init(|| compute_svg_tight_bounds(STAR_SVG))
-}
-
-pub fn compute_svg_tight_bounds(svg: &str) -> (f32, f32, f32, f32) {
-    // tokens: commands and numbers (absolute M, L, H, V, C, Z: what the star uses)
-    let mut toks: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for ch in svg.chars() {
-        if ch.is_ascii_alphabetic() {
-            if !cur.is_empty() {
-                toks.push(std::mem::take(&mut cur));
-            }
-            toks.push(ch.to_string());
-        } else if ch == ' ' || ch == ',' {
-            if !cur.is_empty() {
-                toks.push(std::mem::take(&mut cur));
-            }
-        } else if ch == '-' && !cur.is_empty() {
-            toks.push(std::mem::take(&mut cur));
-            cur.push(ch);
-        } else {
-            cur.push(ch);
-        }
-    }
-    if !cur.is_empty() {
-        toks.push(cur);
-    }
-    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
-    let mut upd = |x: f32, y: f32| {
-        l = l.min(x);
-        t = t.min(y);
-        r = r.max(x);
-        b = b.max(y);
-    };
-    let mut i = 0;
-    let mut cmd = 'M';
-    let mut p = (0f32, 0f32);
-    let mut start = p;
-    let num = |i: &mut usize, toks: &Vec<String>| -> f32 {
-        let v: f32 = toks[*i].parse().unwrap();
-        *i += 1;
-        v
-    };
-    while i < toks.len() {
-        if toks[i].chars().next().unwrap().is_ascii_alphabetic() {
-            cmd = toks[i].chars().next().unwrap();
-            i += 1;
-        }
-        match cmd {
-            'M' => {
-                p = (num(&mut i, &toks), num(&mut i, &toks));
-                start = p;
-                upd(p.0, p.1);
-            }
-            'L' | 'H' | 'V' | 'Z' => {
-                let q = match cmd {
-                    'L' => (num(&mut i, &toks), num(&mut i, &toks)),
-                    'H' => (num(&mut i, &toks), p.1),
-                    'V' => (p.0, num(&mut i, &toks)),
-                    _ => start,
-                };
-                upd(p.0, p.1);
-                upd(q.0, q.1);
-                p = q;
-            }
-            'C' => {
-                let c1 = (num(&mut i, &toks), num(&mut i, &toks));
-                let c2 = (num(&mut i, &toks), num(&mut i, &toks));
-                let e = (num(&mut i, &toks), num(&mut i, &toks));
-                let pts = [
-                    (p.0 as f64, p.1 as f64),
-                    (c1.0 as f64, c1.1 as f64),
-                    (c2.0 as f64, c2.1 as f64),
-                    (e.0 as f64, e.1 as f64),
-                ];
-                let mut lo = [pts[0].0.min(pts[3].0), pts[0].1.min(pts[3].1)];
-                let mut hi = [pts[0].0.max(pts[3].0), pts[0].1.max(pts[3].1)];
-                for k in 0..2 {
-                    let c = |j: usize| if k == 0 { pts[j].0 } else { pts[j].1 };
-                    let a = -c(0) + 3.0 * c(1) - 3.0 * c(2) + c(3);
-                    let bb = 2.0 * (c(0) - 2.0 * c(1) + c(2));
-                    let cc = -c(0) + c(1);
-                    let mut roots = Vec::new();
-                    if a.abs() < 1e-15 {
-                        if bb != 0.0 {
-                            roots.push(-cc / bb);
-                        }
-                    } else {
-                        let d = bb * bb - 4.0 * a * cc;
-                        if d >= 0.0 {
-                            roots.push((-bb + d.sqrt()) / (2.0 * a));
-                            roots.push((-bb - d.sqrt()) / (2.0 * a));
-                        }
-                    }
-                    for tt in roots {
-                        if tt > 0.0 && tt < 1.0 {
-                            let mt = 1.0 - tt;
-                            let v = mt * mt * mt * c(0)
-                                + 3.0 * mt * mt * tt * c(1)
-                                + 3.0 * mt * tt * tt * c(2)
-                                + tt * tt * tt * c(3);
-                            lo[k] = lo[k].min(v);
-                            hi[k] = hi[k].max(v);
-                        }
-                    }
-                }
-                upd(lo[0] as f32, lo[1] as f32);
-                upd(hi[0] as f32, hi[1] as f32);
-                p = e;
-            }
-            _ => break,
-        }
-        if cmd == 'Z' {
-            cmd = 'M';
-            if i < toks.len() && !toks[i].chars().next().unwrap().is_ascii_alphabetic() {
-                break;
-            }
-        }
-    }
-    (l, t, r, b)
+    *STAR_BOUNDS.get_or_init(|| {
+        let g = crate::path::parse_svg(STAR_SVG).expect("the star's path data");
+        let (b, _) = crate::pathops::tight_bounds(&g);
+        (b[0], b[1], b[2], b[3])
+    })
 }
 
 impl crate::scene::Timed for Geom {
