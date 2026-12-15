@@ -37,11 +37,31 @@ pub enum Kind {
     Table,
     /// Container (BaseContainer with a RectangleGeometry or a PopUpGeometry shape).
     Container,
+    /// AbsoluteLayout (CoreAbsoluteLayout: the children where they are).
+    Absolute,
     /// PopUpGeometry (the default tooltip's shape).
     PopUp,
     /// DoughnutGeometry (a pie slice; its own motion properties in [`DoughnutState`]).
     Doughnut,
+    /// CandlestickGeometry (Open, Close and Low in [`KindState::Values`]).
+    Candlestick,
+    /// OhlcGeometry (Open, Close and Low in [`KindState::Values`]).
+    Ohlc,
+    /// BoxGeometry (Third, First, Min and Median in [`KindState::Values`]).
+    BoxPlot,
+    /// ColoredRectangleGeometry (its Color in [`KindState::Color`]).
+    ColoredRect,
 }
+
+/// The indexes of BaseCandlestickGeometry's own motion properties in [`KindState::Values`].
+pub const OPEN: usize = 0;
+pub const CLOSE: usize = 1;
+pub const LOW: usize = 2;
+/// The indexes of BaseBoxGeometry's own motion properties in [`KindState::Values`].
+pub const THIRD: usize = 0;
+pub const FIRST: usize = 1;
+pub const MIN: usize = 2;
+pub const MEDIAN: usize = 3;
 
 /// BaseDoughnutGeometry's motion properties (indexes of [`DoughnutState::m`]), in their declaration order.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -135,6 +155,8 @@ pub enum LayoutState {
     Stack(StackState),
     Table(TableState),
     Container(ContainerState),
+    /// CoreAbsoluteLayout's children (its Width and Height stay double.MaxValue: nothing sets them).
+    Absolute(Vec<GeomId>),
 }
 
 /// PopUpGeometry's settings.
@@ -239,6 +261,11 @@ pub enum KindState {
     PopUp(Box<PopUpState>),
     /// DoughnutGeometry's motion properties.
     Doughnut(Box<DoughnutState>),
+    /// A candlestick's or an OHLC's Open, Close and Low ([`OPEN`]...), a box's Third, First, Min and Median
+    /// ([`THIRD`]...).
+    Values(Box<[Motion<f32>; 4]>),
+    /// ColoredRectangleGeometry's Color (LvcColor.Empty until set).
+    Color(Box<Motion<Color>>),
 }
 
 /// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
@@ -310,6 +337,10 @@ impl Geom {
                     m: std::array::from_fn(|_| Motion::new(0.0)),
                     inverted_corner_radius: false,
                 })),
+                Kind::Candlestick | Kind::Ohlc | Kind::BoxPlot => {
+                    KindState::Values(Box::new(std::array::from_fn(|_| Motion::new(0.0))))
+                }
+                Kind::ColoredRect => KindState::Color(Box::new(Motion::new(Background::EMPTY.color))),
                 _ => KindState::None,
             },
         }
@@ -332,6 +363,7 @@ impl Geom {
                 m.geom_opt(c.content);
                 m.geom(c.shape);
             }
+            Some(LayoutState::Absolute(children)) => children.iter().for_each(|&c| m.geom(c)),
             None => {}
         }
         if let Some(t) = &self.states {
@@ -340,7 +372,7 @@ impl Geom {
     }
 
     pub fn is_layout(&self) -> bool {
-        matches!(self.kind, Kind::Stack | Kind::Table | Kind::Container)
+        matches!(self.kind, Kind::Stack | Kind::Table | Kind::Container | Kind::Absolute)
     }
 
     /// The stack layout's state (panics for other kinds).
@@ -496,6 +528,8 @@ impl Geom {
         match &mut self.state {
             KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.set_anim(a)),
             KindState::Label(l) => l.background.set_anim(a),
+            KindState::Values(v) => v.iter_mut().for_each(|m| m.set_anim(a)),
+            KindState::Color(c) => c.set_anim(a),
             _ => {}
         }
     }
@@ -530,6 +564,12 @@ impl Geom {
                 }
             }
             KindState::Label(l) => used |= 1 << l.background.anim(),
+            KindState::Values(v) => {
+                for m in v.iter() {
+                    used |= 1 << m.anim();
+                }
+            }
+            KindState::Color(c) => used |= 1 << c.anim(),
             _ => {}
         }
         used
@@ -557,6 +597,8 @@ impl Geom {
         match &mut self.state {
             KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.finish()),
             KindState::Label(l) => l.background.finish(),
+            KindState::Values(v) => v.iter_mut().for_each(|m| m.finish()),
+            KindState::Color(c) => c.finish(),
             _ => {}
         }
     }
@@ -571,6 +613,30 @@ impl Geom {
     pub fn dset(&mut self, p: DProp, v: f32) {
         let d = doughnut_of(&mut self.state);
         d.m[p as usize].set(v, self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// A candlestick's, OHLC's or box's own property ([`OPEN`], [`THIRD`]...).
+    pub fn vget(&mut self, i: usize) -> f32 {
+        let KindState::Values(v) = &mut self.state else { panic!("a candlestick, OHLC or box geometry") };
+        v[i].get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a candlestick's, OHLC's or box's own property.
+    pub fn vset(&mut self, i: usize, value: f32) {
+        let KindState::Values(v) = &mut self.state else { panic!("a candlestick, OHLC or box geometry") };
+        v[i].set(value, self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// A ColoredRectangleGeometry's Color.
+    pub fn color(&mut self) -> Color {
+        let KindState::Color(c) = &mut self.state else { panic!("a colored rectangle") };
+        c.get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a ColoredRectangleGeometry's Color.
+    pub fn set_color(&mut self, value: Color) {
+        let KindState::Color(c) = &mut self.state else { panic!("a colored rectangle") };
+        c.set(value, self.now, &self.transitions, &mut self.valid)
     }
 
     /// A doughnut property's motion target (ToValue).
@@ -773,6 +839,21 @@ impl Scene {
         g
     }
 
+    /// An AbsoluteLayout.
+    pub fn absolute(&mut self) -> GeomId {
+        let g = self.geom(Kind::Absolute);
+        self.geoms[g].state = KindState::Layout(Box::new(LayoutState::Absolute(Vec::new())));
+        g
+    }
+
+    /// An AbsoluteLayout's children.
+    pub fn absolute_mut(&mut self, g: GeomId) -> &mut Vec<GeomId> {
+        match self.geoms[g].layout_mut() {
+            Some(LayoutState::Absolute(c)) => c,
+            _ => panic!("not an absolute layout"),
+        }
+    }
+
     /// A Container with a shape (Kind::Rect for Container, Kind::PopUp for the default tooltip).
     pub fn container(&mut self, shape: Kind) -> GeomId {
         let shape = self.geom(shape);
@@ -926,8 +1007,30 @@ impl Scene {
                 ((x1 - x).abs(), (y1 - y).abs())
             }
             Kind::Vector | Kind::StepVector | Kind::Band => (0.0, 0.0),
+            // BaseCandlestickGeometry: (Width, |Low - Y|); BaseBoxGeometry: (Width, |Min - Y|)
+            Kind::Candlestick | Kind::Ohlc | Kind::BoxPlot => {
+                let y = self.y(g);
+                let gm = &mut self.geoms[g];
+                let w = gm.width();
+                (w, (gm.vget(LOW) - y).abs())
+            }
             Kind::Stack => self.measure_stack(g),
             Kind::Table => self.measure_table(g),
+            Kind::Absolute => {
+                // CoreAbsoluteLayout.Measure: the largest child (the padding is not read)
+                let children = self.absolute_mut(g).clone();
+                let (mut w, mut h) = (0f32, 0f32);
+                for c in children {
+                    let s = self.measure(c);
+                    if s.0 > w {
+                        w = s.0;
+                    }
+                    if s.1 > h {
+                        h = s.1;
+                    }
+                }
+                (w, h)
+            }
             Kind::Container => {
                 let content = match self.geoms[g].layout() {
                     Some(LayoutState::Container(c)) => c.content,
@@ -1616,6 +1719,13 @@ impl Paint {
         self.skia = Some(s);
     }
 
+    /// SKPaint.Color = color (ColoredRectangleGeometry changes the active paint).
+    fn set_skia_color(&mut self, c: Color) {
+        let Some(mut s) = self.skia else { return };
+        s.color = c;
+        self.skia = Some(s);
+    }
+
     fn restore_opacity_mask(&mut self) {
         let Some(mut s) = self.skia else { return };
         if self.gradient.is_some() {
@@ -1941,10 +2051,75 @@ impl Ctx<'_> {
             Kind::Band => self.draw_band(g),
             Kind::Label => self.draw_label(g),
             Kind::Stack => self.draw_stack(g),
+            Kind::Absolute => {
+                // CoreAbsoluteLayout.Draw: the children where they are
+                let active_opacity = self.active_opacity;
+                let children = self.sc.absolute_mut(g).clone();
+                for child in children {
+                    self.sc.set_parent(child, g);
+                    self.active_opacity = active_opacity * self.sc.geoms[child].opacity();
+                    self.draw(child);
+                }
+            }
             Kind::Table => self.draw_table(g),
             Kind::Container => self.draw_container(g),
             Kind::PopUp => self.draw_popup(g),
             Kind::Doughnut => self.draw_doughnut(g),
+            Kind::Candlestick | Kind::Ohlc | Kind::BoxPlot => self.draw_candle(g),
+            Kind::ColoredRect => {
+                // ColoredRectangleGeometry.Draw: the active paint takes the geometry's color
+                let (x, y) = self.sc.xy(g);
+                let gm = &mut self.sc.geoms[g];
+                let c = gm.color();
+                let (w, h) = (gm.width(), gm.height());
+                let p = self.active_skia.unwrap();
+                self.sc.paints[p].set_skia_color(c);
+                let p = self.skia_state();
+                self.rec.draw_rect(&p, x, y, x + w, y + h);
+            }
+        }
+    }
+
+    /// CandlestickGeometry.Draw, OhlcGeometry.Draw and BoxGeometry.Draw.
+    fn draw_candle(&mut self, g: GeomId) {
+        let (x, y) = self.sc.xy(g);
+        let gm = &mut self.sc.geoms[g];
+        let kind = gm.kind;
+        let w = gm.width();
+        let cx = x + w * 0.5;
+        let p = self.skia_state();
+        match kind {
+            Kind::Candlestick => {
+                let gm = &mut self.sc.geoms[g];
+                let (o, c, l) = (gm.vget(OPEN), gm.vget(CLOSE), gm.vget(LOW));
+                let (yi, yj) = if o > c { (c, o) } else { (o, c) };
+                self.rec.draw_line(&p, cx, y, cx, yi);
+                // DrawRect(x, y, w, h): SKRect.Create
+                self.rec.draw_rect(&p, x, yi, x + w, yi + (o - c).abs());
+                self.rec.draw_line(&p, cx, yj, cx, l);
+            }
+            Kind::Ohlc => {
+                let gm = &mut self.sc.geoms[g];
+                let (l, o, c) = (gm.vget(LOW), gm.vget(OPEN), gm.vget(CLOSE));
+                self.rec.draw_line(&p, cx, y, cx, l);
+                self.rec.draw_line(&p, x, o, cx, o);
+                self.rec.draw_line(&p, cx, c, x + w, c);
+            }
+            _ => {
+                let gm = &mut self.sc.geoms[g];
+                let (o, c, l, m) = (gm.vget(THIRD), gm.vget(FIRST), gm.vget(MIN), gm.vget(MEDIAN));
+                let (yi, yj) = if o > c { (c, o) } else { (o, c) };
+                let h = (o - c).abs();
+                if p.style == 1 {
+                    self.rec.draw_line(&p, cx, y, cx, yi);
+                    self.rec.draw_line(&p, x, m, x + w, m);
+                    self.rec.draw_line(&p, cx, yj, cx, l);
+                } else {
+                    self.rec.draw_rect(&p, x, yi, x + w, yi + h);
+                }
+                // LiveCharts draws the box once more, with either style
+                self.rec.draw_rect(&p, x, yi, x + w, yi + h);
+            }
         }
     }
 
