@@ -569,6 +569,9 @@ pub struct Series {
     pub deleting: Vec<PaintId>,
     // state
     ever_fetched: NetMap<u32, PointId>,
+    /// The buffers a measure fills and drops (the fetched points, their runs, the spline): kept between measures,
+    /// so a measure that does not grow the series allocates none of them.
+    scratch: LineScratch,
     /// The next point's id (0 is ChartPoint.Empty).
     next_point_id: u32,
     fill_paths: Vec<GeomId>,
@@ -658,6 +661,17 @@ struct SplinePoint {
     x: f64,
     y: f64,
     cs: f64,
+}
+
+/// A line series' measure buffers (see `Series::scratch`).
+#[derive(Default)]
+struct LineScratch {
+    fetched: Vec<PointId>,
+    /// SplitByNullGaps' runs (the first ones are this measure's, see `split_by_null_gaps`).
+    runs: Vec<Vec<PointId>>,
+    points: Vec<SplinePoint>,
+    highs: Vec<BezierData>,
+    lows: Vec<BezierData>,
 }
 
 struct BezierData {
@@ -776,6 +790,7 @@ impl Series {
             point_animation: None,
             deleting: Vec::new(),
             ever_fetched: NetMap::new(),
+            scratch: LineScratch::default(),
             next_point_id: 1,
             fill_paths: Vec::new(),
             stroke_paths: Vec::new(),
@@ -1054,6 +1069,14 @@ impl Series {
     /// (`now`: `now()`'s DateTime ticks, for a mapping.)
     pub fn fetch(&mut self, points: &mut Arena<Point>, now: i64) -> Vec<PointId> {
         let mut out = Vec::with_capacity(self.values.len());
+        self.fetch_into(points, now, &mut out);
+        out
+    }
+
+    /// [`Series::fetch`] into `out` (cleared first).
+    fn fetch_into(&mut self, points: &mut Arena<Point>, now: i64, out: &mut Vec<PointId>) {
+        out.clear();
+        out.reserve(self.values.len());
         for (index, item) in self.values.iter().enumerate() {
             match item {
                 Item::Plain(None) | Item::Null => {
@@ -1104,7 +1127,6 @@ impl Series {
                 }
             }
         }
-        out
     }
 
     /// DataFactory.DisposePoint: a plain value's point is forgotten (a new one is created at that index).
@@ -1160,7 +1182,9 @@ impl Series {
         let mut vpri = Bounds::new();
         let mut vter = Bounds::new();
         let mut previous: Option<(f64, f64)> = None;
-        for p in self.fetch(&mut st.scene.points, st.scene.time.now_ticks()) {
+        let mut fetched = std::mem::take(&mut self.scratch.fetched);
+        self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), &mut fetched);
+        for &p in fetched.iter() {
             let p = &st.scene.points[p];
             if p.empty {
                 continue;
@@ -1189,6 +1213,7 @@ impl Series {
             }
             previous = Some((p.x, p.y));
         }
+        self.scratch.fetched = fetched;
         let is_empty = pri.is_empty; // SeriesBounds.IsEmpty: no point appended
         let dp = self.data_padding;
         let rgs = self.requested_geometry_size(&st.scene);
@@ -1343,23 +1368,38 @@ impl Series {
 
     // ------------------------------------------------------------------------------------------ line
 
-    /// SplitByNullGaps: runs of non-empty points (one empty run when there is none).
-    fn split_by_null_gaps(points: &Arena<Point>, fetched: Vec<PointId>) -> Vec<Vec<PointId>> {
-        let mut segments: Vec<Vec<PointId>> = Vec::new();
-        let mut cur: Vec<PointId> = Vec::new();
-        for p in fetched {
+    /// SplitByNullGaps: runs of non-empty points (one empty run when there is none), into `runs` (its vectors are
+    /// reused); returns how many runs this call made.
+    fn split_by_null_gaps(points: &Arena<Point>, fetched: &[PointId], runs: &mut Vec<Vec<PointId>>) -> usize {
+        fn open(runs: &mut Vec<Vec<PointId>>, n: usize) {
+            if runs.len() <= n {
+                runs.push(Vec::new());
+            }
+            runs[n].clear();
+        }
+        let mut n = 0;
+        let mut cur = 0;
+        for &p in fetched {
             if points[p].empty {
-                if !cur.is_empty() {
-                    segments.push(std::mem::take(&mut cur));
+                if cur > 0 {
+                    n += 1;
+                    cur = 0;
                 }
             } else {
-                cur.push(p);
+                if cur == 0 {
+                    open(runs, n);
+                }
+                runs[n].push(p);
+                cur += 1;
             }
         }
-        if !cur.is_empty() || segments.is_empty() {
-            segments.push(cur);
+        if cur > 0 || n == 0 {
+            if cur == 0 {
+                open(runs, n);
+            }
+            n += 1;
         }
-        segments
+        n
     }
 
     /// AsSplineData + GetSpline over a segment's points; `cs` is a point's stacked CumulativeStart (0 unstacked;
@@ -1369,8 +1409,10 @@ impl Series {
         segment: &[PointId],
         smoothness: f32,
         cs: &dyn Fn(&mut Point) -> f64,
-    ) -> Vec<BezierData> {
-        Self::spline_of(points, segment, smoothness, cs, |p: &Point| p.y)
+        pts: &mut Vec<SplinePoint>,
+        out: &mut Vec<BezierData>,
+    ) {
+        Self::spline_of(points, segment, smoothness, cs, |p: &Point| p.y, pts, out)
     }
 
     /// GetSpline over the values `yv` reads (a range line's low curve reads the tertiary values: ToLowCoordinate).
@@ -1380,10 +1422,15 @@ impl Series {
         smoothness: f32,
         cs: &dyn Fn(&mut Point) -> f64,
         yv: impl Fn(&Point) -> f64,
-    ) -> Vec<BezierData> {
+        pts: &mut Vec<SplinePoint>,
+        out: &mut Vec<BezierData>,
+    ) {
         // every point of the segment is read (its stack too) before the curve is computed: the C# code reads the
         // stack of a point once per window it is in, and every read gives the same value
-        let mut pts: Vec<SplinePoint> = Vec::with_capacity(segment.len());
+        pts.clear();
+        out.clear();
+        pts.reserve(segment.len());
+        out.reserve(segment.len());
         for &id in segment {
             let p = &mut points[id];
             if !p.empty {
@@ -1391,9 +1438,8 @@ impl Series {
                 pts.push(SplinePoint { id, x: p.x, y: yv(p), cs });
             }
         }
-        let mut out = Vec::new();
         if pts.is_empty() {
-            return out;
+            return;
         }
         // LineSplineMath.SeedFirstSegment(data, Current, sc), target Next
         let seed = |target: &SplinePoint, current: &SplinePoint| {
@@ -1402,7 +1448,7 @@ impl Series {
         };
         if pts.len() == 1 {
             out.push(seed(&pts[0], &pts[0]));
-            return out;
+            return;
         }
         // (previous, current, next, afterNext)
         let mut s = [0usize, 0, 0, 1];
@@ -1421,15 +1467,14 @@ impl Series {
             s[3] = k;
         };
         for k in 2..pts.len() {
-            emit(&s, first, &mut out);
+            emit(&s, first, out);
             first = false;
             go_next(&mut s, k);
         }
-        emit(&s, false, &mut out);
+        emit(&s, false, out);
         let next = s[2];
         go_next(&mut s, next);
-        emit(&s, false, &mut out);
-        out
+        emit(&s, false, out);
     }
 
     pub fn invalidate_line(
@@ -1455,16 +1500,19 @@ impl Series {
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
-        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let LineScratch { fetched, runs, points: spline_points, highs, .. } = &mut scratch;
+        self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
+        let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
         let mut segment_i = 0usize;
-        for segment in segments.iter() {
+        for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
-            for data in Self::spline(&mut st.scene.points, segment, self.line_smoothness, &cs) {
+            Self::spline(&mut st.scene.points, segment, self.line_smoothness, &cs, spline_points, highs);
+            for data in highs.iter() {
                 if !has_paths {
                     has_paths = true;
                     let (fv, sv) =
@@ -1573,6 +1621,7 @@ impl Series {
                 v.trim_tail(&mut st.scene);
             }
         }
+        self.scratch = scratch;
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
     }
@@ -1755,17 +1804,20 @@ impl Series {
         let no_stack = |_: &mut Point| 0.0;
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
-        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let LineScratch { fetched, runs, points: spline_points, highs, lows } = &mut scratch;
+        self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
+        let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
         let mut segment_i = 0usize;
-        for segment in segments.iter() {
+        for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
             let mut vectors: Option<[VectorManager; 4]> = None;
             let points = &mut st.scene.points;
-            let highs = Self::spline_of(points, segment, self.line_smoothness, &no_stack, |p: &Point| p.y);
-            let lows = Self::spline_of(points, segment, self.line_smoothness, &no_stack, |p: &Point| p.w);
+            let smoothness = self.line_smoothness;
+            Self::spline_of(points, segment, smoothness, &no_stack, |p: &Point| p.y, spline_points, highs);
+            Self::spline_of(points, segment, smoothness, &no_stack, |p: &Point| p.w, spline_points, lows);
             for (high, low) in highs.iter().zip(lows.iter()) {
                 if !has_paths {
                     has_paths = true;
@@ -1911,6 +1963,7 @@ impl Series {
             }
         }
         self.cleanup_orphan_range_paths(&mut st.scene, segment_i);
+        self.scratch = scratch;
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
     }
 
@@ -2058,11 +2111,13 @@ impl Series {
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
-        let fetched = self.fetch(&mut st.scene.points, st.scene.time.now_ticks());
-        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let LineScratch { fetched, runs, .. } = &mut scratch;
+        self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
+        let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
         let mut segment_i = 0usize;
-        for segment in segments.iter() {
+        for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
             let mut stroke_vector: Option<VectorManager> = None;
@@ -2174,6 +2229,7 @@ impl Series {
                 v.trim_tail(&mut st.scene);
             }
         }
+        self.scratch = scratch;
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
     }
@@ -2244,7 +2300,9 @@ impl Series {
         let sc = &mut st.scene;
         let rx = self.rx as f32;
         let ry = self.ry as f32;
-        for pid in self.fetch(&mut sc.points, sc.time.now_ticks()) {
+        let mut fetched = std::mem::take(&mut self.scratch.fetched);
+        self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
+        for &pid in fetched.iter() {
             let point = &mut sc.points[pid];
             let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
             if point.empty || !self.is_visible {
@@ -2450,6 +2508,7 @@ impl Series {
             }
             self.on_point_measured(sc, pid);
         }
+        self.scratch.fetched = fetched;
         self.collect_points(sc, cleanup, &primary_scale, &secondary_scale);
     }
 
@@ -2581,7 +2640,9 @@ impl Series {
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         self.initialize_fill_and_stroke(st, actual_zindex);
         let sc = &mut st.scene;
-        for pid in self.fetch(&mut sc.points, sc.time.now_ticks()) {
+        let mut fetched = std::mem::take(&mut self.scratch.fetched);
+        self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
+        for &pid in fetched.iter() {
             let point = &mut sc.points[pid];
             let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
             if point.empty || !self.is_visible {
@@ -2644,6 +2705,7 @@ impl Series {
             cleanup.clean(point);
             self.on_point_measured(sc, pid);
         }
+        self.scratch.fetched = fetched;
         self.collect_points(sc, cleanup, &y_scale, &x_scale);
     }
 

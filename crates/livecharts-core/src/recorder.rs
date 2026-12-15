@@ -459,6 +459,25 @@ impl Recorder {
         id
     }
 
+    /// A path written in place (no command buffer): `begin_path`, its commands with `path_commands`, then
+    /// `end_path` with what `begin_path` returned. The floats are those `path` writes.
+    pub fn begin_path(&mut self) -> usize {
+        self.add(&[op::PATH, self.next_id as f32, 0.0, 0.0]);
+        self.next_id += 1;
+        self.data.len()
+    }
+
+    #[inline]
+    pub fn path_commands(&mut self, commands: &[f32]) {
+        self.data.extend_from_slice(commands);
+    }
+
+    /// Ends a path `begin_path` started; returns its id.
+    pub fn end_path(&mut self, start: usize) -> u32 {
+        self.data[start - 1] = (self.data.len() - start) as f32;
+        self.data[start - 3] as u32
+    }
+
     /// A path that never changes (StarGeometry's static SKPath): written once per frame.
     pub fn static_path(&mut self, key: u32, commands: &[f32]) -> u32 {
         if let Some(&id) = self.static_paths.get(&key) {
