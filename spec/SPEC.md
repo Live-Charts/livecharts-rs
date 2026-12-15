@@ -82,6 +82,34 @@ Lambdas become strings:
 `"pointStyle": {"fill": "{model.color}", "rotation": "=model.angle"}` = a PointMeasured callback that sets
 properties on `point.Context.Visual` (color strings become cached solid paints, `"null"` clears).
 
+## 4a. Formatting and logic: three tiers (decided)
+
+Labels, tooltips and computed values come from three tiers, and there is no fourth one. Every engine (the C# oracle,
+the Rust engine, any later one) implements the first two the same way, and the conformance tests check that.
+
+1. **Templates** (`"{value}/{stacked.total}\n{stacked.share:P2}"`). Pure data, portable. They are the default for
+   agents and for most charts. The format codes are a **spec-defined subset**, not "whatever .NET does":
+   - numbers: `N[d]` (group separators, `d` decimals, default 2), `F[d]` (fixed point), `P[d]` (percent: the value
+     times 100, then `" %"`), `C[d]` (currency, the culture's symbol), `D[d]` (integers, zero-padded to `d` digits);
+   - simple custom numeric patterns: `0`, `#`, `.`, `,` (grouping), `%`, and quoted literal text
+     (`"0.##"`, `"#,##0.00"`, `"######0.#######"`, the default labeler);
+   - a fixed list of date and time patterns (`yyyy`, `yy`, `MM`, `MMM`, `MMMM`, `dd`, `ddd`, `dddd`, `HH`, `hh`,
+     `mm`, `ss`, `tt`, the separators, and the standard `d`, `t`, `g`), and `TimeSpan` patterns (`c`, `hh\:mm\:ss`).
+   Numbers round as .NET does (the exact decimal value of the double, rounded half away from zero at the requested
+   digit). The list is final when step 3 of PLAN.md lands. That step adds a formatting conformance table (values
+   crossed with codes, references from .NET), and an engine that differs from it fails. A code outside the subset is
+   a load error, never a silent fallback.
+2. **Expressions** (`=…`, section 4), **frozen**: the operators, `? :` and the fixed function list above. Never loops,
+   variables or user-defined functions. The rule: if it does not fit in a one-line formula, it is a host function.
+3. **Host functions** (`"@name"`), new. The spec names a function that the host registers in its own language (JS,
+   Python, Rust, C#). The engine calls it per label or point with the point's data. A spec that uses `@name` needs a
+   host that supplies it, and loading it in a host that does not fails with an error that names the function.
+   **Not implemented yet.** It is designed in the spec pull requests: the registration API per binding, the argument
+   shape (the same names as templates: `value`, `index`, `model`, ...), and the C API callback (`lvc.h`).
+
+Culture: invariant by default. A spec-level `"culture"` setting, with the culture data delegated to the platform
+(browser `Intl`, the OS) so that the engines carry no locale tables, is **proposed, not decided**.
+
 ## 5. Test-only block (ignored by real hosts)
 
 `"test": {"inject": true}` — samples with unseeded random / date-dependent data: the harness copies the values
