@@ -758,8 +758,7 @@ impl Ctx<'_> {
     }
 
     fn skia_state(&mut self) -> PaintState {
-        let p = self.active_skia.clone().unwrap();
-        p.state(self.rec)
+        self.active_skia.as_ref().unwrap().state(self.rec)
     }
 
     fn draw(&mut self, g: &Rc<Geom>) {
@@ -1124,22 +1123,21 @@ fn rotation_degrees(degrees: f32, px: f32, py: f32) -> [f32; 9] {
 /// BuildTransform: translate, then rotate about the transform origin (scale and skew are not ported: no spec
 /// of the ported steps sets them).
 fn build_transform(g: &Geom) -> [f32; 9] {
-    let (mw, mh) = g.measure();
-    let o = g.origin.get(&g.valid);
-    let p = (g.x(), g.y());
-    let origin = (p.0 + mw * o.x, p.1 + mh * o.y);
     let mut m = IDENTITY;
     let t = g.translate.get(&g.valid);
     if t.x != 0.0 || t.y != 0.0 {
-        let tm = [1.0, 0.0, t.x, 0.0, 1.0, t.y, 0.0, 0.0, 1.0];
-        m = concat(&m, &tm);
+        // concat(IDENTITY, translation) takes the scale/translate fast path: 1 * t + 0
+        m[2] = t.x + 0.0;
+        m[5] = t.y + 0.0;
     }
     let r = g.rotate.get(&g.valid);
     if r.abs() > 0.0 {
+        // the transform origin needs the measured size only when there is a rotation
+        let (mw, mh) = g.measure();
+        let o = g.origin.get(&g.valid);
+        let origin = (g.x() + mw * o.x, g.y() + mh * o.y);
         m = concat(&m, &rotation_degrees(r, origin.0, origin.1));
     }
-    let _s = g.scale.get(&g.valid);
-    let _k = g.skew.get(&g.valid);
     m
 }
 
