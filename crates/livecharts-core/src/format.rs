@@ -11,14 +11,65 @@
 
 /// 15 significant digits of |v| (no trailing zeros) and the decimal exponent of the first digit.
 fn digits15(v: f64) -> (Vec<u8>, i32) {
-    let s = format!("{:.14e}", v.abs());
-    let (mant, exp) = s.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
-    let mut d: Vec<u8> = mant.bytes().filter(|c| c.is_ascii_digit()).map(|c| c - b'0').collect();
-    while d.len() > 1 && *d.last().unwrap() == 0 {
-        d.pop();
+    let (d, exp) = Digits::of(v);
+    (d.as_slice().to_vec(), exp)
+}
+
+/// Decimal digits on the stack: 15 significant digits and a carry.
+struct Digits {
+    d: [u8; 16],
+    len: usize,
+}
+
+/// A small text written on the stack (a float's "{:.14e}").
+struct StackText {
+    b: [u8; 32],
+    len: usize,
+}
+
+impl std::fmt::Write for StackText {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.b.len() {
+            return Err(std::fmt::Error);
+        }
+        self.b[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
     }
-    (d, exp)
+}
+
+impl Digits {
+    /// [`digits15`], without allocating.
+    fn of(v: f64) -> (Digits, i32) {
+        use std::fmt::Write;
+        let mut s = StackText { b: [0; 32], len: 0 };
+        write!(s, "{:.14e}", v.abs()).expect("an exponent form fits in 32 bytes");
+        let s = std::str::from_utf8(&s.b[..s.len]).unwrap();
+        let (mant, exp) = s.split_once('e').unwrap();
+        let exp: i32 = exp.parse().unwrap();
+        let mut d = Digits { d: [0; 16], len: 0 };
+        for c in mant.bytes().filter(|c| c.is_ascii_digit()) {
+            d.push(c - b'0');
+        }
+        while d.len > 1 && d.d[d.len - 1] == 0 {
+            d.len -= 1;
+        }
+        (d, exp)
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.d[..self.len]
+    }
+
+    fn push(&mut self, x: u8) {
+        self.d[self.len] = x;
+        self.len += 1;
+    }
+
+    fn get(&self, k: usize) -> Option<u8> {
+        self.as_slice().get(k).copied()
+    }
 }
 
 /// value.ToString("######0.#######" + suffix).
@@ -35,50 +86,53 @@ pub fn custom_7(value: f64) -> String {
             "-∞".into()
         };
     }
-    let (mut d, mut exp) = digits15(value);
+    let (mut d, mut exp) = Digits::of(value);
     // the digit at index k has weight 10^(exp - k); keep the digits with weight >= 10^-7
     let keep = exp + 1 + 7;
-    if keep < d.len() as i32 {
+    if keep < d.len as i32 {
         if keep < 0 {
-            d.clear();
+            d.len = 0;
         } else {
-            let round_up = d[keep as usize] >= 5;
-            d.truncate(keep as usize);
+            let round_up = d.d[keep as usize] >= 5;
+            d.len = keep as usize;
             if round_up {
                 // carry
-                let mut i = d.len();
+                let mut i = d.len;
                 loop {
                     if i == 0 {
-                        d.insert(0, 1);
+                        // insert(0, 1)
+                        d.d.copy_within(0..d.len, 1);
+                        d.d[0] = 1;
+                        d.len += 1;
                         exp += 1;
                         break;
                     }
                     i -= 1;
-                    if d[i] == 9 {
-                        d[i] = 0;
+                    if d.d[i] == 9 {
+                        d.d[i] = 0;
                     } else {
-                        d[i] += 1;
+                        d.d[i] += 1;
                         break;
                     }
                 }
-                if keep == 0 && d.is_empty() {
+                if keep == 0 && d.len == 0 {
                     d.push(1);
                     exp += 1;
                 }
             }
         }
-        while d.len() > 1 && *d.last().unwrap() == 0 {
-            d.pop();
+        while d.len > 1 && d.d[d.len - 1] == 0 {
+            d.len -= 1;
         }
-        if d.iter().all(|&x| x == 0) {
-            d.clear();
+        if d.as_slice().iter().all(|&x| x == 0) {
+            d.len = 0;
         }
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(24);
     if value < 0.0 {
         out.push('-');
     }
-    if d.is_empty() {
+    if d.len == 0 {
         out.push('0');
         return out;
     }
@@ -87,21 +141,21 @@ pub fn custom_7(value: f64) -> String {
         out.push('0');
     } else {
         for k in 0..=exp {
-            let digit = d.get(k as usize).copied().unwrap_or(0);
+            let digit = d.get(k as usize).unwrap_or(0);
             out.push((b'0' + digit) as char);
         }
     }
     // fraction
-    let mut frac = String::new();
+    let mut frac = [b'0'; 7];
     let first_frac = exp + 1; // index of the first fractional digit
-    for k in first_frac..(first_frac + 7) {
-        let digit = if k < 0 { 0 } else { d.get(k as usize).copied().unwrap_or(0) };
-        frac.push((b'0' + digit) as char);
+    for (f, k) in frac.iter_mut().zip(first_frac..(first_frac + 7)) {
+        let digit = if k < 0 { 0 } else { d.get(k as usize).unwrap_or(0) };
+        *f = b'0' + digit;
     }
-    let frac = frac.trim_end_matches('0');
-    if !frac.is_empty() {
+    let n = frac.iter().rposition(|&c| c != b'0').map_or(0, |i| i + 1);
+    if n > 0 {
         out.push('.');
-        out.push_str(frac);
+        out.push_str(std::str::from_utf8(&frac[..n]).unwrap());
     }
     out
 }
