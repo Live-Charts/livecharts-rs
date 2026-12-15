@@ -20,6 +20,7 @@
 )]
 
 pub mod axis;
+pub mod behaviors;
 pub mod chart;
 pub mod drawing;
 pub mod elements;
@@ -173,6 +174,36 @@ pub mod api {
     /// [`Engine::pointer`].
     pub fn pointer(h: usize, kind: i32, x: f32, y: f32, value: f32) -> Result<(), Error> {
         with(|e| e.pointer(h, kind, x, y, value))?
+    }
+
+    /// [`Engine::apply_result`].
+    pub fn apply_result(doc: usize, json: &str) -> Result<json::Json, Error> {
+        with(|e| e.apply_result(doc, json))?
+    }
+
+    /// [`Engine::hover`].
+    pub fn hover(h: usize, x: f32, y: f32) -> Result<(), Error> {
+        with(|e| e.hover(h, x, y))?
+    }
+
+    /// [`Engine::pointer_event`].
+    pub fn pointer_event(h: usize, kind: &str, x: f32, y: f32, pressed: bool) -> Result<(), Error> {
+        with(|e| e.pointer_event(h, kind, x, y, pressed))?
+    }
+
+    /// [`Engine::detach`].
+    pub fn detach(h: usize) -> Result<(), Error> {
+        with(|e| e.detach(h))?
+    }
+
+    /// [`Engine::attach`].
+    pub fn attach(h: usize) -> Result<(), Error> {
+        with(|e| e.attach(h))?
+    }
+
+    /// [`Engine::events`].
+    pub fn events(doc: usize) -> Result<Vec<String>, Error> {
+        with(|e| e.events(doc))?
     }
 
     /// [`Engine::remove`].

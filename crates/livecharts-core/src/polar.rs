@@ -38,11 +38,11 @@ pub enum PolarOrientation {
 }
 
 /// An element of the chart's visuals collector (Chart._everMeasuredElements): a polar axis by its uid, a series
-/// by its id.
+/// by its uid (not its id: a new series collection restarts the ids).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Element {
     Axis(u32),
-    Series(i32),
+    Series(u32),
 }
 
 /// PolarChartEngine's own state: its axes, the view's polar properties and the visuals collector.
@@ -61,6 +61,8 @@ pub struct PolarView {
     pub ever_measured: NetMap<Element, ()>,
     /// The next axis' uid.
     pub next_axis_uid: u32,
+    /// The next series' uid (from 1; a series' 0 is unassigned).
+    pub next_series_uid: u32,
 }
 
 impl Default for PolarView {
@@ -77,6 +79,7 @@ impl Default for PolarView {
             initial_rotation: -90.0,
             ever_measured: NetMap::new(),
             next_axis_uid: 0,
+            next_series_uid: 1,
         }
     }
 }

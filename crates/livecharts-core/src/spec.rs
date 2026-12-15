@@ -1781,8 +1781,14 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             | "resources" => {}
             // host layout (HostEngine: accepted and ignored)
             "margin" => {}
-            // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
-            "zoomMode" => {}
+            // the behaviors (the document reads them, Behaviors::from_spec): a chart's "on"; the root's "state" and
+            // "watch" (a single chart is the root)
+            "on" | "state" | "watch" => {}
+            // zooming and panning: the pointer handlers read it (panning and zooming are step 12)
+            "zoomMode" => {
+                let m = x.as_str().ok_or("'zoomMode' must be a string")?;
+                c.zoom_mode = crate::chart::zoom_mode(m).ok_or_else(|| format!("'{m}' is not a zoomMode"))?;
+            }
             "legendPosition"
             | "legendTextPaint"
             | "legendTextSize"
@@ -2018,7 +2024,12 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         Some(Json::Arr(a)) => a.iter().collect(),
         _ => vec![&root],
     };
-    let mut doc = Document { charts: Vec::new(), ids: Vec::new() };
+    let mut doc = Document {
+        charts: Vec::new(),
+        ids: Vec::new(),
+        outbox: Default::default(),
+        behaviors: crate::behaviors::Behaviors::from_spec(&root)?,
+    };
     let mut charts = Vec::new();
     let mut resources: Vec<(String, Json)> = match root.get("resources") {
         Some(r) => obj(r)?.clone(),
@@ -2076,28 +2087,9 @@ fn reindex(e: &mut Engine, d: usize, h: usize) {
     }
 }
 
-pub fn apply(e: &mut Engine, d: usize, text: &str) -> R<()> {
-    if e.documents.get(d).is_none() {
-        return Err(format!("no document {d}"));
-    }
-    let op = json::parse(text)?;
-    match &op {
-        Json::Arr(a) => {
-            for o in a {
-                apply_one(e, d, o)?;
-            }
-            Ok(())
-        }
-        _ => apply_one(e, d, &op),
-    }
-}
-
-fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
-    if let Some(c) = op.get("if") {
-        if matches!(c, Json::Bool(false) | Json::Null) {
-            return Ok(());
-        }
-    }
+/// One operation of the update API (Runtime.ApplyOne; the engine handles "if" and "state" first): its result
+/// (a command's), or null.
+pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
     let now = e.time.now_ticks();
     let name = op.get("op").and_then(|x| x.as_str()).ok_or("an operation needs \"op\"")?;
     let target = op.get("target").and_then(|x| x.as_str()).ok_or("the Rust slice needs a \"target\"")?;
@@ -2136,7 +2128,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         let a = if matches!(t, Target::XAxis(_)) { &mut view.x_axes[ai] } else { &mut view.y_axes[ai] };
         axis_prop(&mut chart.st.scene, a, path, v, fx)?;
         chart.pending = true; // a property changed -> Update
-        return Ok(());
+        return Ok(Json::Null);
     }
     match (name, si) {
         ("append" | "insert" | "remove" | "replace" | "clear", Some(si)) => {
@@ -2179,7 +2171,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 _ => s.values.clear(),
             }
             chart.pending = true; // the collection changed -> Update
-            Ok(())
+            Ok(Json::Null)
         }
         ("set", Some(si))
             if chart.series[si].pie_props().is_some_and(|p| p.ring.is_some())
@@ -2191,19 +2183,39 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             let ring = s.pie().ring.unwrap();
             s.entities[ring].model = Model::Value(Some(v));
             chart.pending = true;
-            Ok(())
+            Ok(Json::Null)
         }
         ("update", Some(si)) => {
             // Runtime.Update: the fields of the item at the index change in place
             let s = &mut chart.series[si];
-            if op.get("key").is_some() {
-                return Err("'update' by key is not in the Rust port yet".into());
-            }
-            let i = index(s.values.len())?;
-            let Some(Item::Entity(e)) = s.values.get(i) else {
-                return Err("'update' needs an entity item (a model, not a number)".into());
+            let e = match op.get("key") {
+                Some(k) => {
+                    // the first SpecModel whose key field reads as the same text (ToString)
+                    let key = s.key.clone().ok_or("update by key needs a series with \"key\"")?;
+                    let want = crate::expr::json_val(Some(k))?.text();
+                    s.values
+                        .iter()
+                        .find_map(|it| match it {
+                            Item::Entity(e) => match &s.entities[*e].model {
+                                Model::Object(fs) => {
+                                    let v = fs.iter().find(|(f, _)| *f == key).map(|(_, v)| v);
+                                    let text = crate::expr::json_val(v).ok().and_then(|v| v.text());
+                                    (text == want).then_some(*e)
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .ok_or_else(|| format!("no item with {key} = {}", want.unwrap_or_default()))?
+                }
+                None => {
+                    let i = index(s.values.len())?;
+                    let Some(Item::Entity(e)) = s.values.get(i) else {
+                        return Err("'update' needs an entity item (a model, not a number)".into());
+                    };
+                    *e
+                }
             };
-            let e = *e;
             let fields = op.get("fields").ok_or("'fields' is required")?;
             for (f, x) in obj(fields)? {
                 match &mut s.entities[e].model {
@@ -2216,7 +2228,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 }
             }
             chart.pending = true; // the entity changed -> Update
-            Ok(())
+            Ok(Json::Null)
         }
         ("set", Some(si)) => {
             let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
@@ -2265,14 +2277,84 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 }
             }
             chart.pending = true;
-            Ok(())
+            Ok(Json::Null)
+        }
+        ("set", None) if t == Target::Chart && op.get("path").and_then(|x| x.as_str()) == Some("series") => {
+            // a new series collection: the old instances leave (the visuals collector removes them on the next
+            // measure), the new ones are added
+            let mut new = Vec::new();
+            for v in op.get("value").and_then(|x| x.as_arr()).ok_or("'series' must be an array")? {
+                let s = series_from(&mut chart.st.scene, v, &chart.defaults, fx)?;
+                check_series_kind(chart, &s)?;
+                new.push(s);
+            }
+            let old = std::mem::replace(&mut chart.series, new);
+            chart.removed_series.extend(old);
+            // the view's Series property changed: CoreChart.ResetNextSeriesId (themed colors restart)
+            chart.reset_next_series_id();
+            assign_gauge_slots(chart);
+            chart.pending = true;
+            reindex(e, d, h);
+            Ok(Json::Null)
         }
         ("set", None) if t == Target::Chart => {
             let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
             let v = op.get("value").ok_or("'value' is required")?;
             chart_prop(chart, path, v)?;
             chart.pending = true; // a property changed -> Update
-            Ok(())
+            Ok(Json::Null)
+        }
+        ("style", Some(si)) => {
+            // Runtime.Style: properties of one point's drawn visual (null restores the series' paint)
+            let i = num(op.get("index").ok_or("'index' is required")?, "index")? as i32;
+            let set = op.get("set").ok_or("'set' is required")?;
+            let s = &mut chart.series[si];
+            let sc = &mut chart.st.scene;
+            let point = s
+                .fetch(&mut sc.points, now)
+                .into_iter()
+                .find(|&p| sc.points[p].entity_index == i)
+                .ok_or_else(|| format!("the series has no point {i}"))?;
+            let visual = sc.points[point].visual.ok_or_else(|| format!("point {i} has no visual yet"))?;
+            for (k, x) in obj(set)? {
+                if k.eq_ignore_ascii_case("fill") {
+                    let p = paint_value(sc, x, crate::drawing::STYLE_FILL)?;
+                    sc.set_fill(visual, p);
+                } else if k.eq_ignore_ascii_case("stroke") {
+                    let p = paint_value(sc, x, crate::drawing::STYLE_STROKE)?;
+                    sc.set_stroke(visual, p);
+                } else {
+                    return Err(format!("'style' of '{k}' is not in the Rust port yet (fill, stroke)"));
+                }
+            }
+            chart.st.canvas.invalidate();
+            Ok(Json::Null)
+        }
+        ("command", None) if t == Target::Chart => {
+            // Runtime.Command: a fixed list
+            let cmd = op.get("name").and_then(|x| x.as_str()).ok_or("'name' is required")?;
+            let args = op.get("args");
+            let arg = |k: &str, d: f64| -> R<f64> { args.and_then(|a| a.get(k)).map(|x| num(x, k)).unwrap_or(Ok(d)) };
+            match cmd {
+                "pixelsToData" | "dataToPixels" => {
+                    if !matches!(chart.kind, crate::chart::ChartKind::Cartesian(_)) {
+                        return Err(format!("{cmd}: the target is not a cartesian chart"));
+                    }
+                    let p = args.and_then(|a| a.get("point")).and_then(|p| p.as_arr()).ok_or("'point' is required")?;
+                    let (x, y) =
+                        (num(p.first().ok_or("'point' needs x")?, "x")?, num(p.get(1).ok_or("'point' needs y")?, "y")?);
+                    let (xi, yi) = (arg("xAxis", 0.0)? as usize, arg("yAxis", 0.0)? as usize);
+                    let r = if cmd == "pixelsToData" {
+                        chart.pixels_to_data(x, y, xi, yi)
+                    } else {
+                        chart.data_to_pixels(x, y, xi, yi)
+                    };
+                    let (a, b) = r.ok_or("the chart has no axes yet (measure it first)")?;
+                    Ok(Json::Arr(vec![Json::Num(a), Json::Num(b)]))
+                }
+                "rotateTo" => Err("rotateTo: the target is not a map (maps are step 10)".into()),
+                _ => Err(format!("unknown command '{cmd}' (rotateTo, pixelsToData, dataToPixels)")),
+            }
         }
         ("addSeries", None) if t == Target::Chart => {
             let s =
@@ -2291,7 +2373,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             assign_gauge_slots(chart);
             chart.pending = true;
             reindex(e, d, h);
-            Ok(())
+            Ok(Json::Null)
         }
         ("removeSeries", None) if t == Target::Chart => {
             let which = op.get("series").ok_or("'series' is required")?;
@@ -2316,7 +2398,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             assign_gauge_slots(chart);
             chart.pending = true;
             reindex(e, d, h);
-            Ok(())
+            Ok(Json::Null)
         }
         _ => Err(format!("operation '{name}' on '{target}' is not in the Rust slice")),
     }

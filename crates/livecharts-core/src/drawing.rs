@@ -1842,6 +1842,20 @@ impl MotionCanvas {
         self.valid = false;
     }
 
+    /// CoreMotionCanvas.Dispose (Clean): each paint task forgets its geometries on this canvas (ReleaseCanvas), the
+    /// zones are new (no tasks, no clips), and the canvas is valid (no frame until something invalidates it).
+    pub fn dispose(&mut self, sc: &mut Scene) {
+        for z in self.zones.iter() {
+            for (&p, _) in z.tasks.iter() {
+                if let Some(paint) = sc.paints.get_mut(p) {
+                    paint.release_canvas();
+                }
+            }
+        }
+        self.zones = Default::default();
+        self.valid = true;
+    }
+
     /// The paints the canvas draws (the collector's roots).
     pub fn trace(&self, m: &mut Marker) {
         for z in self.zones.iter() {
