@@ -7,8 +7,10 @@ name: CI
 # The Rust engine: build, test, clippy, rustfmt and the wasm build; the conformance runner against the references
 # (any suite outside conformance/expected-unsupported.tsv that does not pass fails CI) and the formatting table
 # (conformance/formatting.tsv, which the oracle regenerates: any row that differs fails CI); the benchmark of the Rust
-# engine (this branch and the pull request's base) and of LiveCharts (.NET JIT and NativeAOT); and the report: three
-# tables posted as a pull-request comment and as the run's summary.
+# engine (this branch and the pull request's base) and of LiveCharts (.NET JIT and NativeAOT); the leak test (charts
+# created, updated and removed repeatedly: any case outside conformance/expected-leaks.tsv whose heap does not return
+# to its baseline fails CI) and the ownership counts; and the report: four tables posted as a pull-request comment and
+# as the run's summary.
 
 on:
   push:
@@ -164,6 +166,18 @@ jobs:
             --expected conformance/expected-unsupported.tsv --formats conformance/formatting.tsv \
             | tee artifacts/report/conformance.txt
 
+      - name: Leak test (charts created, updated and removed; the heap returns to its baseline)
+        run: |
+          set -o pipefail
+          ./target/bench-native/conformance leak --references artifacts/references --passing artifacts/report/head.json \
+            --cycles 4 --expected conformance/expected-leaks.tsv --out artifacts/report/leak-head.json \
+            | tee artifacts/report/leak.txt
+
+      - name: Ownership counts (Rc, RefCell, Cell, ... in the engine's sources)
+        run: |
+          ./target/bench-native/conformance ownership crates/livecharts-core/src crates/livecharts-wasm/src \
+            --out artifacts/report/ownership-head.json
+
       - name: Wasm size
         run: |
           ./target/bench-native/conformance size --wasm target/wasm32-unknown-unknown/release/livecharts_wasm.wasm \
@@ -186,6 +200,11 @@ jobs:
             --out artifacts/report/base.json > artifacts/report/conformance-base.txt || true
           ./target/bench-native/conformance size --wasm ../base/target/wasm32-unknown-unknown/release/livecharts_wasm.wasm \
             --glue ../base/crates/livecharts-wasm/web/lvc-rust-glue.js --out artifacts/report/size-base.json
+          ./target/bench-native/conformance ownership ../base/crates/livecharts-core/src ../base/crates/livecharts-wasm/src \
+            --out artifacts/report/ownership-base.json
+          # the base's leak test, when it has one (its own list decides nothing here: the report shows the numbers)
+          ../base/target/bench-native/conformance leak --references artifacts/references --corpus corpus \
+            --passing artifacts/report/base.json --cycles 4 --out artifacts/report/leak-base.json > /dev/null || true
           echo "engine=true" >> "$GITHUB_OUTPUT"
 
       - name: Benchmark (Rust, this branch and the base, alternating)
@@ -290,7 +309,9 @@ jobs:
           artifacts/conformance/bin/conformance report --head $r/head.json $(opt --base $r/base.json) \
             $(opt --dotnet artifacts/dotnet-bench/dotnet-jit.json) $(opt --dotnet-aot artifacts/dotnet-bench/dotnet-aot.json) \
             $(opt --rust-head $r/rust-head.json) $(opt --rust-base $r/rust-base.json) \
-            $(opt --size-head $r/size-head.json) $(opt --size-base $r/size-base.json) --out report.md > /dev/null
+            $(opt --size-head $r/size-head.json) $(opt --size-base $r/size-base.json) \
+            $(opt --ownership-head $r/ownership-head.json) $(opt --ownership-base $r/ownership-base.json) \
+            $(opt --leak-head $r/leak-head.json) $(opt --leak-base $r/leak-base.json) --out report.md > /dev/null
           {
             echo "<!-- livecharts-rs-report -->"
             echo "## Conformance, performance and size"

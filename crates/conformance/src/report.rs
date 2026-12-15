@@ -28,6 +28,10 @@ pub struct Inputs {
     pub rust_base: Option<Value>,
     pub size_head: Option<Value>,
     pub size_base: Option<Value>,
+    pub ownership_head: Option<Value>,
+    pub ownership_base: Option<Value>,
+    pub leak_head: Option<Value>,
+    pub leak_base: Option<Value>,
 }
 
 pub struct Report {
@@ -432,7 +436,72 @@ pub fn build(i: &Inputs) -> Report {
          after a full collection); Rust memory is the heap (a counting allocator).\n"
     );
     let _ = writeln!(md, "<details><summary>Per spec</summary>\n\n{detail}\n</details>\n");
+    ownership_and_leaks(&mut md, i);
     Report { markdown: md, regressions }
+}
+
+/// (cases, returning to the baseline, leaking, bytes over the baseline after the last cycle, summed)
+fn leak_summary(v: &Value) -> (usize, usize, usize, i64) {
+    let mut c = (0, 0, 0, 0);
+    for (_, s) in v["specs"].as_object().into_iter().flatten() {
+        c.0 += 1;
+        if !s["error"].is_null() {
+            continue;
+        }
+        let growth: Vec<i64> = s["growthBytes"].as_array().into_iter().flatten().filter_map(|g| g.as_i64()).collect();
+        if growth.iter().all(|&g| g == 0) {
+            c.1 += 1;
+        } else {
+            c.2 += 1;
+            c.3 += growth.last().copied().unwrap_or(0);
+        }
+    }
+    c
+}
+
+/// The fourth table: shared ownership in the engine's sources (PLAN.md step 4b) and the leak test.
+fn ownership_and_leaks(md: &mut String, i: &Inputs) {
+    if i.ownership_head.is_none() && i.leak_head.is_none() {
+        return;
+    }
+    let _ = writeln!(md, "### Ownership and leaks\n");
+    let _ = writeln!(md, "| | Rust base | Rust head | change |\n|---|---:|---:|---:|");
+    for k in crate::ownership::KINDS {
+        let get = |v: Option<&Value>| v.and_then(|v| v["total"][k].as_i64());
+        let (b, h) = (get(i.ownership_base.as_ref()), get(i.ownership_head.as_ref()));
+        let label = if k == "thread_local" { "`thread_local!` blocks".to_string() } else { format!("`{k}` uses") };
+        let show = |x: Option<i64>| x.map(|x| x.to_string()).unwrap_or_else(|| "n/a".into());
+        let change = match (b, h) {
+            (Some(b), Some(h)) => signed(h - b),
+            _ => String::new(),
+        };
+        let _ = writeln!(md, "| {label} | {} | {} | {change} |", show(b), show(h));
+    }
+    let base = i.leak_base.as_ref().map(leak_summary);
+    let head = i.leak_head.as_ref().map(leak_summary);
+    let show = |x: Option<(usize, usize, usize, i64)>, f: &dyn Fn((usize, usize, usize, i64)) -> String| {
+        x.map(f).unwrap_or_else(|| "n/a".into())
+    };
+    let cycles = i.leak_head.as_ref().and_then(|v| v["cycles"].as_u64()).unwrap_or(0);
+    let _ = writeln!(
+        md,
+        "| leak test: cases that return to the baseline | {} | {} | |",
+        show(base, &|c| format!("{} of {}", c.1, c.0)),
+        show(head, &|c| format!("{} of {}", c.1, c.0))
+    );
+    let _ = writeln!(
+        md,
+        "| leak test: bytes left after {cycles} cycles, sum over the leaking cases | {} | {} | |",
+        show(base, &|c| bytes(c.3 as f64)),
+        show(head, &|c| bytes(c.3 as f64))
+    );
+    let _ = writeln!(
+        md,
+        "\nThe counts are identifier uses in the engine's sources (crates/livecharts-core, crates/livecharts-wasm), \
+         outside comments, strings and tests. The leak test (`conformance leak`) loads, updates and removes each \
+         benchmarked spec repeatedly on one engine, and keeps three charts alive while their data, series and pointer \
+         change; a case passes when the live heap returns to its baseline, byte for byte, after every cycle.\n"
+    );
 }
 
 #[cfg(test)]

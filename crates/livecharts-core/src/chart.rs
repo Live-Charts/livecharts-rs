@@ -611,6 +611,8 @@ impl Chart {
         for mut s in removed {
             let (xa, ya) = (self.x_axes.get(s.scales_x_at), self.y_axes.get(s.scales_y_at));
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
+            // _everMeasuredElements.Remove(visual)
+            self.drawn_series.retain(|&id| id != s.series_id);
         }
 
         if self.is_tooltip_open {

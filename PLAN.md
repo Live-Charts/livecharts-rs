@@ -171,6 +171,21 @@ It also absorbs three safety items:
 
 Steps 5 to 13 are then ported onto the new architecture, still checked float for float against the oracle.
 
+Delivery: one stacked pull request per subsystem, each keeping every suite that passed before it.
+- **4b1, the measurements first.** The leak test (`conformance leak`, conformance/README.md) and the ownership counts
+  (`conformance ownership`), both in CI and in the report's fourth table, so every later pull request shows that it
+  reduces or keeps memory. Baseline after step 4 (core + wasm): 274 `Rc`, 80 `RefCell`, 113 `Cell`, 1 `Weak`,
+  13 `thread_local!` blocks; every benchmarked spec leaks when its document is removed (`Rc` cycles between paints
+  and their geometries, and a table slot per load), listed in conformance/expected-leaks.tsv; the long-lived charts
+  (data, series and pointer streams) return to their baseline once the chart forgets removed series.
+- **4b2, the drawing layer.** Geometries, paints and segments in arenas addressed by ids.
+- **4b3, series, points and visuals.**
+- **4b4, charts and axes, and the engine as a value.** The thread-local engine and its `RefCell` become an explicit
+  `Engine`, with a thin global only at the FFI edge.
+- **4b5, motion and the clock.** One clock read per frame; the bounded easing table.
+- **4b6, allocations and speed.** Buffer reuse; the step-4a regression.
+- **4b7, the panic boundary, then ARCHITECTURE.md.**
+
 ### 5. Pies and gauges
 
 `PieChart` and `PieSeries`: doughnuts, push-out, nested pies, the nightingale rose, outer labels, radial gradients,
