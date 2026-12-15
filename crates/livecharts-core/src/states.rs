@@ -73,7 +73,7 @@ fn get(g: &Geom, p: Prop) -> Value {
         Prop::Opacity => Value::F32(g.opacity.to_value()),
         Prop::ScaleTransform => Value::Pt(g.scale.to_value()),
         Prop::TextSize => Value::F32(g.text_size.to_value()),
-        Prop::DropShadow => Value::Shadow(g.drop_shadow.to_value()),
+        Prop::DropShadow => Value::Shadow(g.drop_shadow_target()),
         Prop::Fill => Value::Paint(g.fill.borrow().clone()),
         Prop::Stroke => Value::Paint(g.stroke.borrow().clone()),
         Prop::Paint => Value::Paint(g.with_label(|l| l.paint.clone())),
@@ -85,7 +85,7 @@ fn set(g: &Geom, p: Prop, v: &Value) {
         (Prop::Opacity, Value::F32(x)) => g.set_opacity(*x),
         (Prop::ScaleTransform, Value::Pt(x)) => g.set_scale(*x),
         (Prop::TextSize, Value::F32(x)) => g.set_text_size(*x),
-        (Prop::DropShadow, Value::Shadow(x)) => g.drop_shadow.set(*x, &g.valid),
+        (Prop::DropShadow, Value::Shadow(x)) => g.set_drop_shadow(*x),
         (Prop::Fill | Prop::Paint, Value::Paint(x)) => g.set_fill(x.clone()),
         (Prop::Stroke, Value::Paint(x)) => g.set_stroke(x.clone()),
         _ => {}

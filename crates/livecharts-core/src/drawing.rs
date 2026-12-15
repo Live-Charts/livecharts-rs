@@ -190,8 +190,10 @@ pub struct Geom {
     pub skew: Motion<Pt>,
     pub border_radius: Motion<Pt>,
     pub padding: Motion<Padding>,
-    /// IDrawnElement.DropShadow (a motion property of geometries and labels).
-    pub drop_shadow: Motion<Option<Shadow>>,
+    /// IDrawnElement.DropShadow (a motion property of geometries and labels), created when it is first set: until
+    /// then it is null and keeps only its transition (few elements ever have a shadow).
+    drop_shadow: RefCell<Option<Box<Motion<Option<Shadow>>>>>,
+    drop_shadow_anim: Cell<Option<Anim>>,
     pub label: RefCell<Option<LabelState>>,
     pub commands: RefCell<Vec<Rc<Segment>>>,
     /// IBandVectorGeometry.LowCommands.
@@ -240,7 +242,8 @@ impl Geom {
             skew: Motion::new(Pt::new(1.0, 1.0)),
             border_radius: Motion::new(Pt::new(8.0, 8.0)),
             padding: Motion::new(Padding::all(0.0)),
-            drop_shadow: Motion::new(None),
+            drop_shadow: RefCell::new(None),
+            drop_shadow_anim: Cell::new(None),
             label: RefCell::new(if label {
                 Some(LabelState {
                     text: String::new(),
@@ -513,7 +516,10 @@ impl Geom {
             m.set_anim(a);
         }
         self.padding.set_anim(a);
-        self.drop_shadow.set_anim(a);
+        self.drop_shadow_anim.set(a);
+        if let Some(m) = self.drop_shadow.borrow().as_ref() {
+            m.set_anim(a);
+        }
     }
 
     /// CompleteTransition(null) (a vector geometry completes its segments too).
@@ -530,7 +536,9 @@ impl Geom {
             m.finish();
         }
         self.padding.finish();
-        self.drop_shadow.finish();
+        if let Some(m) = self.drop_shadow.borrow().as_ref() {
+            m.finish();
+        }
     }
 
     /// Animatable.Animate(animation) = SetTransition + CompleteTransition, every property.
@@ -553,6 +561,27 @@ impl Geom {
             m.set_anim(Some(a));
             m.finish();
         }
+    }
+
+    /// DropShadow's getter.
+    pub fn drop_shadow(&self) -> Option<Shadow> {
+        self.drop_shadow.borrow().as_ref().and_then(|m| m.get(&self.valid))
+    }
+
+    /// DropShadow's motion target (ToValue).
+    pub fn drop_shadow_target(&self) -> Option<Shadow> {
+        self.drop_shadow.borrow().as_ref().and_then(|m| m.to_value())
+    }
+
+    /// DropShadow's setter (the motion starts from null, with the element's transition).
+    pub fn set_drop_shadow(&self, v: Option<Shadow>) {
+        let mut m = self.drop_shadow.borrow_mut();
+        let m = m.get_or_insert_with(|| {
+            let m = Motion::new(None);
+            m.set_anim(self.drop_shadow_anim.get());
+            Box::new(m)
+        });
+        m.set(v, &self.valid);
     }
 
     /// IDrawnElement.StrokeThickness: a motion property of geometries, a constant 1 for labels.
@@ -1495,7 +1524,7 @@ impl Ctx<'_> {
     fn draw_element(&mut self, g: &Rc<Geom>, opacity: f32) {
         let has_geometry_opacity = self.active_paint.is_some() && opacity < 1.0;
         // `DropShadow != LvcDropShadow.Empty` compares references: any shadow
-        let shadow = if self.active_paint.is_some() { g.drop_shadow.get(&g.valid) } else { None };
+        let shadow = if self.active_paint.is_some() { g.drop_shadow() } else { None };
         if has_geometry_opacity {
             self.active_paint.as_ref().unwrap().apply_opacity_mask(opacity);
         }

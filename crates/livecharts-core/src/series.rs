@@ -145,7 +145,7 @@ pub struct Point {
     /// ChartPoint.HoverKey: (primary, secondary) when the pointer entered it.
     pub hover_key: Cell<(f64, f64)>,
     /// ChartPoint.StackedValue (set when the stack of a stacked point is read).
-    pub stacked: Cell<Option<StackedValue>>,
+    pub stacked: RefCell<Option<Box<StackedValue>>>,
     pub is_entity: bool,
 }
 
@@ -166,7 +166,7 @@ impl Point {
             segment_low: RefCell::new(None),
             hover_area: Cell::new(None),
             hover_key: Cell::new((0.0, 0.0)),
-            stacked: Cell::new(None),
+            stacked: RefCell::new(None),
             is_entity,
         })
     }
@@ -187,7 +187,7 @@ impl Point {
             segment_low: RefCell::new(None),
             hover_area: Cell::new(None),
             hover_key: Cell::new((0.0, 0.0)),
-            stacked: Cell::new(None),
+            stacked: RefCell::new(None),
             is_entity: false,
         })
     }
@@ -343,7 +343,12 @@ impl Stacker {
         v.total = t;
         v.negative_total = nt;
         v.is_negative = p.y.get() < 0.0;
-        p.stacked.set(Some(v));
+        // a reference in C# (a new object each time): one box per point here, reused
+        let mut stacked = p.stacked.borrow_mut();
+        match stacked.as_deref_mut() {
+            Some(s) => *s = v,
+            None => *stacked = Some(Box::new(v)),
+        }
         v
     }
 }
@@ -2321,11 +2326,12 @@ impl Series {
             "series" => self.name.as_deref().map(Val::str).unwrap_or(Val::Null),
             "model" => return self.model_member(point, member),
             "stacked" => {
-                return match (point.stacked.get(), member) {
+                let stacked = point.stacked.borrow().as_deref().copied();
+                return match (stacked, member) {
                     (None, _) => Ok(Val::Null),
                     (Some(sv), Some(m)) => sv.member(m),
                     (Some(_), None) => Err("'stacked' is an object".into()),
-                }
+                };
             }
             _ => return Err(format!("the name '{head}' is not in the Rust port yet")),
         };
