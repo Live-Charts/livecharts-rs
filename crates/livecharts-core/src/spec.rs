@@ -2427,7 +2427,10 @@ fn register_visuals(doc: &mut Document, h: usize, visuals: &[crate::visual::Visu
 fn reindex(e: &mut Engine, d: usize, h: usize) {
     let c = e.charts.get(h).unwrap();
     let doc = e.documents.get_mut(d).unwrap();
-    doc.ids.retain(|(_, ch, t)| !(*ch == h && matches!(t, Target::Series(_) | Target::MapSeries(_))));
+    doc.ids.retain(|(_, ch, t)| {
+        !(*ch == h && matches!(t, Target::Series(_) | Target::MapSeries(_) | Target::Visual(_) | Target::Element(_)))
+    });
+    register_visuals(doc, h, &c.visuals);
     for (si, s) in c.series.iter().enumerate() {
         if let Some(id) = &s.spec_id {
             doc.ids.push((id.clone(), h, Target::Series(si)));
@@ -2742,6 +2745,18 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             // the view's Series property changed: CoreChart.ResetNextSeriesId (themed colors restart)
             chart.reset_next_series_id();
             assign_gauge_slots(chart);
+            chart.pending = true;
+            reindex(e, d, h);
+            Ok(Json::Null)
+        }
+        ("set", None) if t == Target::Chart && op.get("path").and_then(|x| x.as_str()) == Some("visualElements") => {
+            // a new visual elements collection: the old ones leave the canvas in the next CollectVisuals
+            let mut new = Vec::new();
+            for g in op.get("value").and_then(|x| x.as_arr()).ok_or("'visualElements' must be an array")? {
+                new.push(visual_from(chart, g, fx)?);
+            }
+            let old = std::mem::replace(&mut chart.visuals, new);
+            chart.removed_visuals.extend(old);
             chart.pending = true;
             reindex(e, d, h);
             Ok(Json::Null)
