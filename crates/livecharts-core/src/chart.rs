@@ -240,6 +240,10 @@ pub enum ChartKind {
     Cartesian(CartesianView),
     Pie(crate::pie::PieView),
     Polar(crate::polar::PolarView),
+    /// TreemapChartEngine (no state of its own: the series keep their parts of the draw margin).
+    Treemap,
+    /// SankeyChartEngine.
+    Sankey,
 }
 
 impl Default for ChartKind {
@@ -441,6 +445,8 @@ impl Chart {
             ChartKind::Cartesian(v) => self.measure_cartesian(v),
             ChartKind::Pie(v) => self.measure_pie(v),
             ChartKind::Polar(v) => self.measure_polar(v),
+            ChartKind::Treemap => self.measure_hierarchy(true),
+            ChartKind::Sankey => self.measure_hierarchy(false),
         };
         self.kind = kind;
         drawn
@@ -751,7 +757,9 @@ impl Chart {
                 SeriesKind::Financial => s.invalidate_financial(&mut self.st, xa, ya, first, self.tooltip_position),
                 SeriesKind::BoxPlot => s.invalidate_box(&mut self.st, &ctx, i, xa, ya, first, self.tooltip_position),
                 SeriesKind::Heat => s.invalidate_heat(&mut self.st, xa, ya, first),
-                SeriesKind::Pie | SeriesKind::PolarLine => unreachable!("a pie or polar series in a cartesian chart"),
+                SeriesKind::Pie | SeriesKind::PolarLine | SeriesKind::Treemap | SeriesKind::Sankey => {
+                    unreachable!("a pie, polar, treemap or sankey series in a cartesian chart")
+                }
             }
             s.remove_old_paints(&mut self.st);
             if !self.drawn_series.contains(&id) {
@@ -881,6 +889,73 @@ impl Chart {
             }
         }
 
+        // CollectVisuals: series no longer in the chart
+        let removed = std::mem::take(&mut self.removed_series);
+        for mut s in removed {
+            s.soft_delete_or_dispose(&mut self.st, None, None);
+            self.forget_drawn(s.series_id);
+        }
+        true
+    }
+
+    /// TreemapChartEngine.Measure and SankeyChartEngine.Measure; false when the draw margin is empty (nothing is
+    /// drawn). A treemap first shares the draw margin among its visible series by their totals.
+    fn measure_hierarchy(&mut self, treemap: bool) -> bool {
+        self.measures += 1; // Measuring
+        self.st.control_size = (self.width, self.height);
+        // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
+        self.st.animation = Anim::new(800, Easing::ExponentialOut);
+        for s in self.series.iter_mut() {
+            if s.series_id == -1 {
+                s.series_id = self.next_series_id;
+                self.next_series_id += 1;
+            }
+            if !s.themed {
+                s.apply_theme(&mut self.st.scene);
+                s.themed = true;
+            }
+        }
+        let mut m = Padding::all(0.0);
+        let (mut ts, mut bs, mut ls, mut rs) = (0f32, 0f32, 0f32, 0f32);
+        if let Some(t) = self.title.as_mut() {
+            t.apply_theme(&mut self.st.scene);
+            let size = t.hit_box_size(&mut self.st.scene);
+            m.t = size.1;
+            ts = size.1;
+            self.title_height = size.1;
+        }
+        self.draw_legend(&mut ts, &mut bs, &mut ls, &mut rs);
+        m.t = ts;
+        m.b = bs;
+        m.l = ls;
+        m.r = rs;
+        self.set_draw_margin(m);
+        if self.st.draw_margin_size.0 <= 0.0 || self.st.draw_margin_size.1 <= 0.0 {
+            return false; // HidePlotZones (not ported: the slice never gets here at 900x600)
+        }
+        // ResetPlotZoneClips: a treemap or a sankey does not clip
+        for z in [ZONE_DRAW_MARGIN, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR] {
+            self.st.canvas.zones[z].clip = None;
+        }
+        self.add_title_to_chart();
+        if treemap {
+            let (l, s) = (self.st.draw_margin_location, self.st.draw_margin_size);
+            crate::treemap::partition(&mut self.series, crate::treemap::Rect { x: l.0, y: l.1, w: s.0, h: s.1 });
+        }
+        // series: AddVisual (Invalidate) and mark drawn, the invisible ones too
+        for i in 0..self.series.len() {
+            let id = self.series[i].series_id;
+            let s = &mut self.series[i];
+            if treemap {
+                s.invalidate_treemap(&mut self.st);
+            } else {
+                s.invalidate_sankey(&mut self.st);
+            }
+            s.remove_old_paints(&mut self.st);
+            if !self.drawn_series.contains(&id) {
+                self.drawn_series.push(id);
+            }
+        }
         // CollectVisuals: series no longer in the chart
         let removed = std::mem::take(&mut self.removed_series);
         for mut s in removed {
@@ -1369,7 +1444,7 @@ impl Chart {
                 ("index".into(), Json::Num(p.entity_index as f64)),
                 ("value".into(), num(p.y)),
                 ("secondary".into(), num(p.x)),
-                ("model".into(), s.map(|s| s.model_json(p.entity_index)).unwrap_or(Json::Null)),
+                ("model".into(), s.map(|s| s.point_model_json(pid, p.entity_index)).unwrap_or(Json::Null)),
             ]));
         }
         Json::Arr(out)
@@ -1476,7 +1551,7 @@ impl Chart {
                 }
                 self.crosshair_ready = false;
             }
-            ChartKind::Pie(_) => {}
+            ChartKind::Pie(_) | ChartKind::Treemap | ChartKind::Sankey => {}
             ChartKind::Polar(v) => v.ever_measured.clear(),
         }
         self.st.canvas.dispose(&mut self.st.scene);
@@ -1577,7 +1652,8 @@ impl Chart {
 
     /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
     fn find_hovered_points(&mut self) -> Vec<(usize, PointId)> {
-        if self.is_polar() {
+        // PolarChartEngine, TreemapChartEngine and SankeyChartEngine.FindHoveredPointsBy: CompareAll
+        if matches!(self.kind, ChartKind::Polar(_) | ChartKind::Treemap | ChartKind::Sankey) {
             // PolarChartEngine.FindHoveredPointsBy: the visible, hoverable series, CompareAll
             let pointer = self.pointer_position;
             let now = self.st.scene.time.now_ticks();
@@ -1647,7 +1723,7 @@ impl Chart {
             let p = &self.st.scene.points[pid];
             // the title is read until a row shows
             let secondary = if titled { None } else { Some(self.secondary_tooltip_text(s, p)) };
-            let primary = self.primary_tooltip_text(s, p);
+            let primary = self.primary_tooltip_text(s, p, pid);
             if primary != IGNORE_TOOLTIP_LABEL {
                 titled = true;
             }
@@ -1671,10 +1747,13 @@ impl Chart {
 
     /// GetPrimaryToolTipText: the YToolTipLabelFormatter, or the Y axis' labeler (a range: "{low} → {high}"; a
     /// range row reads its X axis).
-    fn primary_tooltip_text(&self, s: &Series, p: &Point) -> String {
+    fn primary_tooltip_text(&self, s: &Series, p: &Point, pid: PointId) -> String {
         let now = self.st.scene.time.now_ticks();
         if s.kind == SeriesKind::Pie {
             return s.pie_tooltip_text(p, now);
+        }
+        if matches!(s.kind, SeriesKind::Treemap | SeriesKind::Sankey) {
+            return s.node_tooltip_text(pid, &self.st.scene);
         }
         if s.kind == SeriesKind::PolarLine {
             // CorePolarLineSeries.GetPrimaryToolTipText: the RadiusToolTipLabelFormatter, or the radius axis' labels
@@ -1714,7 +1793,7 @@ impl Chart {
     /// default labeler; a range row reads its Y axis' named labels).
     fn secondary_tooltip_text(&self, s: &Series, p: &Point) -> String {
         let now = self.st.scene.time.now_ticks();
-        if s.kind == SeriesKind::Pie {
+        if matches!(s.kind, SeriesKind::Pie | SeriesKind::Treemap | SeriesKind::Sankey) {
             return IGNORE_TOOLTIP_LABEL.to_string();
         }
         if s.kind == SeriesKind::PolarLine {
@@ -1823,7 +1902,7 @@ impl Chart {
                     f.trace(m);
                 }
             }
-            ChartKind::Pie(_) => {}
+            ChartKind::Pie(_) | ChartKind::Treemap | ChartKind::Sankey => {}
             ChartKind::Polar(v) => v.trace(m),
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {

@@ -750,6 +750,8 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("errorValue") => Ok(ModelKind::ErrorValue),
             Some("errorPoint") => Ok(ModelKind::ErrorPoint),
             Some("errorDateTimePoint") => Ok(ModelKind::ErrorDateTimePoint),
+            Some("treemapNode") => Ok(ModelKind::TreemapNode),
+            Some("sankeyNode") => Ok(ModelKind::SankeyNode),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
         };
@@ -817,6 +819,10 @@ fn field<'a>(o: &'a [(String, Json)], name: &str) -> Option<&'a Json> {
 
 /// Data.Item: a value of the series model (an entity joins the series' `entities`).
 fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
+    if model == ModelKind::TreemapNode && !x.is_null() {
+        let n = tree_node(entities, x)?;
+        return Ok(Item::Entity(entities.add(Entity::new(Model::Treemap(Box::new(n))))));
+    }
     let mut entity = |m: Model| Ok(Item::Entity(entities.add(Entity::new(m))));
     match model {
         ModelKind::Number => match x {
@@ -994,7 +1000,70 @@ fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
             };
             entity(Model::Point(Some(ticks as f64), opt_num(field(o, "value"), "value")?))
         }
+        ModelKind::TreemapNode => unreachable!("read above"),
+        ModelKind::SankeyNode => {
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("a SankeyNode is an object with a name".into()),
+            };
+            let mut name = None;
+            for (k, v) in o.iter() {
+                match k.as_str() {
+                    // Spec.SetProperties' meta keys
+                    "id" | "$comment" => {}
+                    _ if k.eq_ignore_ascii_case("name") => name = opt_text(v, "name")?,
+                    _ => return Err(format!("SankeyNode property '{k}' is not in the Rust port yet")),
+                }
+            }
+            entity(Model::Sankey(name))
+        }
     }
+}
+
+/// A string or null.
+fn opt_text(v: &Json, what: &str) -> R<Option<String>> {
+    match v {
+        Json::Null => Ok(None),
+        Json::Str(s) => Ok(Some(s.clone())),
+        _ => Err(format!("'{what}' must be a string")),
+    }
+}
+
+/// A TreemapNode (Spec.Convert: its Value, Name and Children; the children are nodes of the same series).
+fn tree_node(entities: &mut Arena<Entity>, x: &Json) -> R<crate::treemap::TreeNode> {
+    let o = match x {
+        Json::Obj(o) => o,
+        _ => return Err("a TreemapNode is an object with value, name and children".into()),
+    };
+    let mut n = crate::treemap::TreeNode { value: 0.0, name: None, children: None };
+    for (k, v) in o.iter() {
+        match k.to_ascii_lowercase().as_str() {
+            "id" | "$comment" => {}
+            "value" => n.value = num(v, "value")?,
+            "name" => n.name = opt_text(v, "name")?,
+            "children" => {
+                n.children = match v {
+                    Json::Null => None,
+                    Json::Arr(a) => {
+                        let mut c = Vec::with_capacity(a.len());
+                        for i in a {
+                            c.push(match i {
+                                Json::Null => None,
+                                _ => {
+                                    let child = tree_node(entities, i)?;
+                                    Some(entities.add(Entity::new(Model::Treemap(Box::new(child)))))
+                                }
+                            });
+                        }
+                        Some(c)
+                    }
+                    _ => return Err("'children' must be an array of nodes".into()),
+                }
+            }
+            _ => return Err(format!("TreemapNode property '{k}' is not in the Rust port yet")),
+        }
+    }
+    Ok(n)
 }
 
 /// Runtime.SetKeyed: a "set" of the values of a keyed series reuses the item with the same key (its fields
@@ -1121,7 +1190,7 @@ fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 22] = [
+const DEFAULT_KEYS: [&str; 24] = [
     "series",
     "line",
     "stepLine",
@@ -1144,6 +1213,8 @@ const DEFAULT_KEYS: [&str; 22] = [
     "ohlc",
     "box",
     "heat",
+    "treemap",
+    "sankey",
 ];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
@@ -1175,8 +1246,24 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
         } else {
             s.values = vec![Item::Entity(s.entities.add(Entity::new(Model::Value(Some(0.0)))))];
         }
+    } else if s.kind == SeriesKind::Sankey {
+        // Ext.Hierarchy: SankeySeries<SankeyNode> (its values are SankeyNodes)
+        s.model = ModelKind::SankeyNode;
+        for key in ["geometry", "dataLabel"] {
+            if v.get(key).is_some() {
+                return Err(format!("'sankey' does not take \"{key}\""));
+            }
+        }
     } else {
         s.model = model_of(v)?;
+        let treemap = s.kind == SeriesKind::Treemap;
+        if treemap != (s.model == ModelKind::TreemapNode) || s.model == ModelKind::SankeyNode {
+            return Err(format!(
+                "a '{type_name}' series of {:?} values is not in the Rust port yet (a treemap takes \"modelType\": \
+                 \"treemapNode\")",
+                s.model
+            ));
+        }
     }
     for key in ["series", type_name] {
         if let Some((_, d)) = defaults.iter().find(|(k, _)| k == key) {
@@ -1192,7 +1279,9 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     } else if s.model == ModelKind::Object {
         s.mapping = Some(Mapping::default_object());
     }
-    if let Some(vals) = v.get("values").filter(|_| !gauge) {
+    if s.kind == SeriesKind::Sankey {
+        sankey_from(&mut s, v)?;
+    } else if let Some(vals) = v.get("values").filter(|_| !gauge) {
         s.values = values_from(&mut s.entities, vals, s.model)?;
     }
     check_mapping(&s, sc.time.now_ticks())?;
@@ -1203,6 +1292,54 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
         s.spec_states = Some(visual_states_from(sc, vs)?);
     }
     Ok(s)
+}
+
+/// Ext.Hierarchy's sankey factory: the nodes from "values" (a node is named by its "id", else by its name), the
+/// links from "links" ({"source", "target", "weight"}, naming their nodes).
+fn sankey_from(s: &mut Series, v: &Json) -> R<()> {
+    let mut by_key: Vec<(String, EntityId)> = Vec::new();
+    s.values.clear();
+    if let Some(vals) = v.get("values") {
+        for n in vals.as_arr().ok_or("'values' must be an array")? {
+            let Item::Entity(e) = item(&mut s.entities, n, ModelKind::SankeyNode)? else {
+                return Err("a sankey node cannot be null".into());
+            };
+            let key = match n.get("id") {
+                Some(id) => id.as_str().ok_or("a node's 'id' must be a string")?.to_string(),
+                None => match &s.entities[e].model {
+                    Model::Sankey(name) => name.clone().unwrap_or_default(),
+                    _ => unreachable!(),
+                },
+            };
+            if by_key.iter().any(|(k, _)| *k == key) {
+                return Err(format!("sankey: two nodes are named '{key}', give them an \"id\""));
+            }
+            by_key.push((key, e));
+            s.values.push(Item::Entity(e));
+        }
+    }
+    if let Some(links) = v.get("links") {
+        let mut out = Vec::new();
+        for (i, l) in links.as_arr().ok_or("'links' must be an array")?.iter().enumerate() {
+            let node = |end: &str| -> R<EntityId> {
+                let name = l.get(end).and_then(|x| x.as_str()).ok_or_else(|| format!("a link needs a '{end}' name"))?;
+                by_key
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, e)| *e)
+                    .ok_or_else(|| format!("sankey: no node '{name}' ({end})"))
+            };
+            let (source, target) = (node("source")?, node("target")?);
+            let weight = num(l.get("weight").ok_or("a link needs a 'weight'")?, "weight")?;
+            out.push(crate::sankey::Link { id: i as u32, source: Some(source), target: Some(target), weight });
+        }
+        let nodes: Vec<EntityId> = by_key.iter().map(|(_, e)| *e).collect();
+        if crate::sankey::has_cycle(&nodes, &out) {
+            return Err("sankey: the links make a cycle (SankeyLayout supports acyclic graphs only)".into());
+        }
+        s.sankey_mut().links = out;
+    }
+    Ok(())
 }
 
 /// The oracle's "visualStates" (Ext.VisualStates): named setters for the point visuals (or labels), set while
@@ -1306,6 +1443,12 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
             }
         };
         let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine | SeriesKind::PolarLine);
+        if matches!(kind, SeriesKind::Treemap | SeriesKind::Sankey)
+            && matches!(k.as_str(), "mapping" | "pointAnimation" | "visualStates" | "pointStyle")
+        {
+            // the oracle hooks them to PointMeasured, which these series never raise
+            return Err(format!("'{k}' on a {} series is not in the Rust port yet", s.type_name));
+        }
         let polar = kind == SeriesKind::PolarLine;
         let key: &'static str = match k.as_str() {
             "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" | "visualStates" => continue,
@@ -1492,10 +1635,76 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 s.ry = num(x, k)?;
                 "ry"
             }
+            "padding" if kind == SeriesKind::Treemap => {
+                s.treemap_mut().padding = num(x, k)?;
+                "padding"
+            }
+            "cornerRadius" if kind == SeriesKind::Treemap => {
+                s.treemap_mut().corner_radius = num(x, k)?;
+                "cornerRadius"
+            }
             "padding" => {
                 only(matches!(kind, SeriesKind::Column | SeriesKind::BoxPlot))?;
                 s.padding = num(x, k)?;
                 "padding"
+            }
+            "links" if kind == SeriesKind::Sankey => continue, // read by series_from
+            "nodeWidth" | "nodePadding" | "nodeCornerRadius" | "arcSpanDegrees" => {
+                only(kind == SeriesKind::Sankey)?;
+                let n = num(x, k)?;
+                let p = s.sankey_mut();
+                match k.as_str() {
+                    "nodeWidth" => {
+                        p.node_width = n;
+                        "nodeWidth"
+                    }
+                    "nodePadding" => {
+                        p.node_padding = n;
+                        "nodePadding"
+                    }
+                    "nodeCornerRadius" => {
+                        p.node_corner_radius = n;
+                        "nodeCornerRadius"
+                    }
+                    _ => {
+                        p.arc_span_degrees = n;
+                        "arcSpanDegrees"
+                    }
+                }
+            }
+            "layoutIterations" => {
+                only(kind == SeriesKind::Sankey)?;
+                s.sankey_mut().layout_iterations = num(x, k)? as i32;
+                "layoutIterations"
+            }
+            "nodeLabelPosition" => {
+                only(kind == SeriesKind::Sankey)?;
+                s.sankey_mut().label_position = x
+                    .as_str()
+                    .and_then(crate::sankey::LabelPosition::parse)
+                    .ok_or("'nodeLabelPosition' must be auto, inside or outside")?;
+                "nodeLabelPosition"
+            }
+            "layout" => {
+                only(kind == SeriesKind::Sankey)?;
+                match x.as_str().map(|l| l.to_ascii_lowercase()) {
+                    Some(l) if l == "vertical" => {}
+                    Some(l) if l == "bipartitearc" => {
+                        return Err("the sankey's BipartiteArc layout is not in the Rust port yet".into())
+                    }
+                    _ => return Err("'layout' must be vertical or bipartiteArc".into()),
+                }
+                "layout"
+            }
+            "linkFill" => {
+                only(kind == SeriesKind::Sankey)?;
+                let p = paint(sc, x, crate::drawing::STYLE_FILL, k)?;
+                if p.is_none() {
+                    // the ribbons then take a clone of the fill (Paint.CloneTask)
+                    return Err("'linkFill': null is not in the Rust port yet".into());
+                }
+                s.sankey_mut().link_fill = p;
+                "linkFill"
             }
             "maxBarWidth" => {
                 only(matches!(kind, SeriesKind::Column | SeriesKind::BoxPlot | SeriesKind::Financial))?;
@@ -1532,12 +1741,26 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "scalesYAt"
             }
             "showDataLabels" => {
-                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie | SeriesKind::PolarLine))?;
+                only(matches!(
+                    kind,
+                    SeriesKind::Column
+                        | SeriesKind::Pie
+                        | SeriesKind::PolarLine
+                        | SeriesKind::Treemap
+                        | SeriesKind::Sankey
+                ))?;
                 s.show_data_labels = boolean(x, k)?;
                 "showDataLabels"
             }
             "dataLabelsPaint" => {
-                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie | SeriesKind::PolarLine))?;
+                only(matches!(
+                    kind,
+                    SeriesKind::Column
+                        | SeriesKind::Pie
+                        | SeriesKind::PolarLine
+                        | SeriesKind::Treemap
+                        | SeriesKind::Sankey
+                ))?;
                 // the setter: a paint shows the labels
                 s.data_labels_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
                 s.show_data_labels = s.data_labels_paint.is_some();
@@ -1753,13 +1976,16 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
 
 fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> {
     let (host, fx) = (&e.host, &e.functions);
-    let (is_pie, is_polar) = match v.get("chart").and_then(|t| t.as_str()) {
-        None | Some("cartesian") => (false, false),
+    let chart_type = v.get("chart").and_then(|t| t.as_str());
+    let (is_pie, is_polar) = match chart_type {
+        None | Some("cartesian") | Some("treemap") | Some("sankey") => (false, false),
         Some("pie") => (true, false),
         Some("polar") => (false, true),
-        Some(t) => return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie, polar)")),
+        Some(t) => {
+            return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie, polar, treemap, sankey)"))
+        }
     };
-    let is_cartesian = !is_pie && !is_polar;
+    let is_cartesian = !is_pie && !is_polar && matches!(chart_type, None | Some("cartesian"));
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations, host.clone());
     if is_pie {
@@ -1767,6 +1993,11 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
     }
     if is_polar {
         c.kind = crate::chart::ChartKind::Polar(crate::polar::PolarView::default());
+    }
+    match chart_type {
+        Some("treemap") => c.kind = crate::chart::ChartKind::Treemap,
+        Some("sankey") => c.kind = crate::chart::ChartKind::Sankey,
+        _ => {}
     }
     c.st.scene.set_time(e.time);
     if let Some(d) = v.get("defaults") {
@@ -1837,7 +2068,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 c.legend.template = Some(t);
             }
             "sections" | "drawMarginFrame" | "xAxes" | "yAxes" if !is_cartesian => {
-                return Err(format!("'{k}' is not a {} chart property", if is_pie { "pie" } else { "polar" }))
+                return Err(format!("'{k}' is not a {} chart property", chart_type.unwrap_or("cartesian")))
             }
             "angleAxes" | "radiusAxes" => {
                 let crate::chart::ChartKind::Polar(view) = &mut c.kind else {
@@ -1902,15 +2133,16 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
 
 /// A pie chart takes pie series only (PieChart.Series is IEnumerable<IPieSeries>), a cartesian chart no pie series.
 fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
-    let chart = if c.is_pie() {
-        SeriesKind::Pie
-    } else if c.is_polar() {
-        SeriesKind::PolarLine
-    } else {
-        SeriesKind::Line
+    // TreemapChartEngine casts every series to ITreemapSeries; a sankey series' Invalidate casts the chart
+    let chart = match c.kind {
+        crate::chart::ChartKind::Pie(_) => SeriesKind::Pie,
+        crate::chart::ChartKind::Polar(_) => SeriesKind::PolarLine,
+        crate::chart::ChartKind::Treemap => SeriesKind::Treemap,
+        crate::chart::ChartKind::Sankey => SeriesKind::Sankey,
+        crate::chart::ChartKind::Cartesian(_) => SeriesKind::Line,
     };
     let series = match s.kind {
-        SeriesKind::Pie | SeriesKind::PolarLine => s.kind,
+        SeriesKind::Pie | SeriesKind::PolarLine | SeriesKind::Treemap | SeriesKind::Sankey => s.kind,
         _ => SeriesKind::Line,
     };
     if chart == series {
@@ -1919,6 +2151,8 @@ fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
     let name = match chart {
         SeriesKind::Pie => "pie",
         SeriesKind::PolarLine => "polar",
+        SeriesKind::Treemap => "treemap",
+        SeriesKind::Sankey => "sankey",
         _ => "cartesian",
     };
     Err(format!("a {name} chart cannot take a '{}' series", s.type_name))
@@ -2170,7 +2404,11 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                 }
                 _ => s.values.clear(),
             }
-            chart.pending = true; // the collection changed -> Update
+            // the collection changed -> Update; a sankey's values are a List<SankeyNode> (Ext.Hierarchy), which
+            // tells nobody
+            if s.kind != SeriesKind::Sankey {
+                chart.pending = true;
+            }
             Ok(Json::Null)
         }
         ("set", Some(si))
@@ -2217,6 +2455,40 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                 }
             };
             let fields = op.get("fields").ok_or("'fields' is required")?;
+            if matches!(s.entities[e].model, Model::Treemap(_) | Model::Sankey(_)) {
+                // a TreemapNode or a SankeyNode: plain objects, the chart is not told (it reads them when it
+                // measures again)
+                for (f, x) in obj(fields)? {
+                    let children = match (&s.entities[e].model, f.to_ascii_lowercase().as_str()) {
+                        (Model::Treemap(_), "children") => match x {
+                            Json::Null => Some(None),
+                            Json::Arr(a) => {
+                                let mut c = Vec::with_capacity(a.len());
+                                for i in a {
+                                    c.push(match i {
+                                        Json::Null => None,
+                                        _ => {
+                                            let n = tree_node(&mut s.entities, i)?;
+                                            Some(s.entities.add(Entity::new(Model::Treemap(Box::new(n)))))
+                                        }
+                                    });
+                                }
+                                Some(Some(c))
+                            }
+                            _ => return Err("'children' must be an array of nodes".into()),
+                        },
+                        _ => None,
+                    };
+                    match (&mut s.entities[e].model, f.to_ascii_lowercase().as_str()) {
+                        (Model::Treemap(n), "children") => n.children = children.unwrap(),
+                        (Model::Treemap(n), "value") => n.value = num(x, "value")?,
+                        (Model::Treemap(n), "name") => n.name = opt_text(x, "name")?,
+                        (Model::Sankey(n), "name") => *n = opt_text(x, "name")?,
+                        _ => return Err(format!("'update' of '{f}' is not in the Rust port yet")),
+                    }
+                }
+                return Ok(Json::Null);
+            }
             for (f, x) in obj(fields)? {
                 match &mut s.entities[e].model {
                     Model::Value(v) if f.eq_ignore_ascii_case("value") => *v = opt_num(Some(x), "value")?,
@@ -2258,6 +2530,23 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                     s.scatter_geometry_size = tmp.scatter_geometry_size;
                 }
                 "isVisible" => s.is_visible = tmp.is_visible,
+                "padding" if s.kind == SeriesKind::Treemap => s.treemap_mut().padding = tmp.treemap().padding,
+                "cornerRadius" if s.kind == SeriesKind::Treemap => {
+                    s.treemap_mut().corner_radius = tmp.treemap().corner_radius
+                }
+                "nodeWidth" if s.kind == SeriesKind::Sankey => s.sankey_mut().node_width = tmp.sankey().node_width,
+                "nodePadding" if s.kind == SeriesKind::Sankey => {
+                    s.sankey_mut().node_padding = tmp.sankey().node_padding
+                }
+                "nodeCornerRadius" if s.kind == SeriesKind::Sankey => {
+                    s.sankey_mut().node_corner_radius = tmp.sankey().node_corner_radius
+                }
+                "layoutIterations" if s.kind == SeriesKind::Sankey => {
+                    s.sankey_mut().layout_iterations = tmp.sankey().layout_iterations
+                }
+                "nodeLabelPosition" if s.kind == SeriesKind::Sankey => {
+                    s.sankey_mut().label_position = tmp.sankey().label_position
+                }
                 "rx" => s.rx = tmp.rx,
                 "ry" => s.ry = tmp.ry,
                 "padding" => s.padding = tmp.padding,

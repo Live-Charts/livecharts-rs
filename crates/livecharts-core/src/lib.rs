@@ -41,6 +41,7 @@ pub mod netsort;
 pub mod pie;
 pub mod polar;
 pub mod recorder;
+pub mod sankey;
 pub mod scene;
 pub mod section;
 pub mod series;
@@ -49,6 +50,7 @@ pub mod states;
 pub mod template;
 pub mod text;
 pub mod tooltip;
+pub mod treemap;
 
 pub use engine::{Document, Engine};
 
