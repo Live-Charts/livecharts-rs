@@ -44,6 +44,11 @@
     },
     lvc_js_now: () => performance.now(),
     lvc_js_has_family: (family, length) => (M.lvcText.hasFamily(str(family, length)) ? 1 : 0),
+    // DateTime.Now for the expressions' now(): the local time, in ms since 1970-01-01
+    lvc_js_local_now: () => {
+      const d = new Date();
+      return d.getTime() - d.getTimezoneOffset() * 60000;
+    },
   };
 
   // ActionThrottler: one timer per chart while one is waiting

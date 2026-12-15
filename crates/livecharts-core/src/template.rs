@@ -1,36 +1,16 @@
 //! Text templates (oracle/LiveChartsSpec/Templates.cs): formatters given as text instead of lambdas, such as an
-//! axis labeler "{value * 100}" or a date formatter "{value:MMMM dd}". A template is literal text with
-//! `{expression}` or `{expression:format}` parts (`{{` and `}}` are literal braces); a template that starts with
-//! '=' is one expression whose result is the text.
+//! axis labeler "{value * 100}" or a date formatter "{value:MMMM dd}" (SPEC.md 4a, the three tiers):
+//! - a template is literal text with `{expression}` or `{expression:format}` parts (`{{` and `}}` are literal
+//!   braces); the formats are the spec's subset (format.rs);
+//! - a template that starts with '=' is one expression (expr.rs) whose result is the text.
 //!
-//! This is the subset the ported axes use: the expression is numeric (expr.rs), or the bare `value` when the value
-//! is a date or a time span; the formats are those of format.rs (none, "N<n>", "C<n>" for numbers, the date and
-//! time span custom formats). Any other format is rejected when the spec is loaded (step 3).
+//! The checks C# would make only when a label is formatted are made when the spec loads: every name must be one the
+//! context gives (a labeler has `value`), and every format must be in the spec's subset.
 
-use crate::expr::{Expr, Val};
+use crate::expr::{self, Expr, Val};
 use crate::format;
 
 type R<T> = Result<T, String>;
-
-/// The value a template formats (Templates.Names(arg): "value" is the delegate's argument).
-#[derive(Clone, Copy, Debug)]
-pub enum Value {
-    Num(f64),
-    /// A DateTime, by its ticks (Kind Unspecified).
-    Date(i64),
-    /// A TimeSpan, by its ticks.
-    Span(i64),
-}
-
-impl Value {
-    /// Expr.Num: a date or a time span is its ticks.
-    fn num(self) -> f64 {
-        match self {
-            Value::Num(v) => v,
-            Value::Date(t) | Value::Span(t) => t as f64,
-        }
-    }
-}
 
 #[derive(Debug)]
 enum Part {
@@ -38,16 +18,26 @@ enum Part {
     Expr(Expr, Option<String>),
 }
 
-/// A compiled template.
-#[derive(Debug)]
-pub struct Template {
-    source: String,
-    parts: Vec<Part>,
+enum Body {
+    Parts(Vec<Part>),
     /// "=expression": the expression's value as text.
-    single: Option<Expr>,
+    Single(Expr),
 }
 
-/// The kind of value a template is given (to check its formats when it is loaded).
+/// A compiled template.
+pub struct Template {
+    source: String,
+    body: Body,
+}
+
+impl std::fmt::Debug for Template {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Template({:?})", self.source)
+    }
+}
+
+/// The kind of `value` a labeler template is given (a number, a DateTime or a TimeSpan), so its formats are checked
+/// for that kind when the spec loads.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Num,
@@ -55,133 +45,132 @@ pub enum Kind {
     Span,
 }
 
-fn sample(kind: Kind) -> Value {
-    match kind {
-        Kind::Num => Value::Num(1.5),
-        Kind::Date => Value::Date(737790 * format::TICKS_PER_DAY),
-        Kind::Span => Value::Span(15 * format::TICKS_PER_SECOND),
-    }
-}
-
 impl Template {
-    /// Templates.Build, then a trial evaluation with a value of `kind`, so a format this port does not have fails
-    /// when the spec is loaded.
+    /// A labeler's template: the only name is `value`, of `kind`.
     pub fn parse(t: &str, kind: Kind) -> R<Template> {
-        let template = if let Some(body) = t.strip_prefix('=') {
-            Template { source: t.into(), parts: Vec::new(), single: Some(Expr::parse(body)?) }
+        Template::parse_with(t, &["value"], Some(kind))
+    }
+
+    /// Templates.Build, with the names the context gives and the kind of `value` when it is known.
+    pub fn parse_with(t: &str, names: &[&str], value: Option<Kind>) -> R<Template> {
+        let body = if let Some(body) = t.strip_prefix('=') {
+            Body::Single(Expr::parse(body)?)
         } else {
-            let mut parts = Vec::new();
-            let mut text = String::new();
-            let b = t.as_bytes();
-            let mut i = 0;
-            while i < b.len() {
-                if b[i] == b'{' && b.get(i + 1) == Some(&b'{') {
-                    text.push('{');
-                    i += 2;
-                    continue;
-                }
-                if b[i] == b'}' && b.get(i + 1) == Some(&b'}') {
-                    text.push('}');
-                    i += 2;
-                    continue;
-                }
-                if b[i] != b'{' {
-                    let c = t[i..].chars().next().unwrap();
-                    text.push(c);
-                    i += c.len_utf8();
-                    continue;
-                }
-                if !text.is_empty() {
-                    parts.push(Part::Text(std::mem::take(&mut text)));
-                }
-                let (e, mut end) = Expr::parse_at(t, i + 1)?;
-                while end < b.len() && (b[end] as char).is_whitespace() {
-                    end += 1;
-                }
-                let mut fmt = None;
-                if end < b.len() && b[end] == b':' {
-                    let close = t[end..].find('}').map(|k| k + end).ok_or_else(|| format!("expected '}}' in '{t}'"))?;
-                    fmt = Some(t[end + 1..close].to_string());
-                    end = close;
-                }
-                if end >= b.len() || b[end] != b'}' {
-                    return Err(format!(
-                        "the template '{t}' needs more than numeric expressions (step 3, expressions)"
-                    ));
-                }
-                parts.push(Part::Expr(e, fmt));
-                i = end + 1;
-            }
-            if !text.is_empty() {
-                parts.push(Part::Text(text));
-            }
-            Template { source: t.into(), parts, single: None }
+            Body::Parts(parts(t)?)
         };
-        template.eval(sample(kind))?;
+        let template = Template { source: t.into(), body };
+        template.check(names, value)?;
         Ok(template)
+    }
+
+    /// The load-time checks: the names, and the formats (for `value`'s kind when the part formats `value` itself).
+    fn check(&self, names: &[&str], value: Option<Kind>) -> R<()> {
+        let mut unknown = None;
+        let mut visit = |h: &str, _m: Option<&str>| {
+            if unknown.is_none() && !names.contains(&h) {
+                unknown = Some(h.to_string());
+            }
+        };
+        match &self.body {
+            Body::Single(e) => e.visit_names(&mut visit),
+            Body::Parts(parts) => {
+                for p in parts {
+                    let Part::Expr(e, fmt) = p else { continue };
+                    e.visit_names(&mut visit);
+                    let Some(f) = fmt else { continue };
+                    match (e.is_value(), value) {
+                        (true, Some(Kind::Num)) => format::check_number_format(f)?,
+                        (true, Some(Kind::Date)) => format::check_date_format(f)?,
+                        (true, Some(Kind::Span)) => format::check_span_format(f)?,
+                        _ => expr::check_any_format(f)?,
+                    }
+                }
+            }
+        }
+        match unknown {
+            Some(h) => Err(format!("the name '{h}' in '{}' is not available here ({})", self.source, names.join(", "))),
+            None => Ok(()),
+        }
     }
 
     pub fn source(&self) -> &str {
         &self.source
     }
 
-    /// The template's text for a value (an error is what the C# delegate would throw).
-    pub fn eval(&self, value: Value) -> R<String> {
-        let names = |h: &str, m: Option<&str>| -> R<Val> {
-            match (h, m) {
-                ("value", None) => Ok(Val::Num(value.num())),
-                _ => Err(format!("the name '{h}' in a labeler template is step 3 (expressions)")),
-            }
-        };
-        if let Some(e) = &self.single {
-            // Convert.ToString(object, CurrentCulture): a bare value keeps its type
-            return if e.is_value() {
-                format_value(value, None)
-            } else {
-                format_value(Value::Num(e.eval(&names)?.num()), None)
-            };
-        }
-        let mut out = String::new();
-        for p in &self.parts {
-            match p {
-                Part::Text(t) => out.push_str(t),
-                Part::Expr(e, fmt) => {
-                    let v = if e.is_value() { value } else { Value::Num(e.eval(&names)?.num()) };
-                    out.push_str(&format_value(v, fmt.as_deref())?);
+    /// The template's text with `names(head, member)` resolving the names (an error is what the C# delegate would
+    /// throw).
+    pub fn eval(&self, names: &dyn Fn(&str, Option<&str>) -> R<Val>) -> R<String> {
+        match &self.body {
+            // Convert.ToString(object, CurrentCulture): null is ""
+            Body::Single(e) => Ok(e.eval(names)?.text().unwrap_or_default()),
+            Body::Parts(parts) => {
+                let mut out = String::new();
+                for p in parts {
+                    match p {
+                        Part::Text(t) => out.push_str(t),
+                        Part::Expr(e, fmt) => out.push_str(&e.eval(names)?.format(fmt.as_deref())?),
+                    }
                 }
+                Ok(out)
             }
         }
-        Ok(out)
+    }
+
+    /// A labeler's text: `value` is the delegate's argument.
+    pub fn eval_value(&self, value: Val) -> R<String> {
+        self.eval(&|h: &str, m: Option<&str>| match (h, m) {
+            ("value", None) => Ok(value.clone()),
+            _ => Err(format!("unknown name '{h}'")),
+        })
     }
 }
 
-/// IFormattable.ToString(format, CurrentCulture) for the value kinds this port has.
-fn format_value(v: Value, fmt: Option<&str>) -> R<String> {
-    match v {
-        Value::Num(x) => match fmt {
-            // "G" without a precision is the shortest round-trip too (.NET Core 3.0+)
-            None | Some("") | Some("R") | Some("r") | Some("G") | Some("g") => Ok(format::double_default(x)),
-            Some(f) => {
-                let (code, digits) = f.split_at(1);
-                let precision = if digits.is_empty() {
-                    None
-                } else {
-                    Some(
-                        digits
-                            .parse::<usize>()
-                            .map_err(|_| format!("the number format '{f}' is step 3 (formatting)"))?,
-                    )
-                };
-                match code {
-                    "N" | "n" => Ok(format::number(x, precision.unwrap_or(2))),
-                    "C" | "c" => Ok(format::currency(x, precision.unwrap_or(2))),
-                    _ => Err(format!("the number format '{f}' is step 3 (formatting)")),
-                }
-            }
-        },
-        Value::Date(t) => format::date_time(t, fmt.unwrap_or("")),
-        Value::Span(t) => format::time_span(t, fmt.unwrap_or("")),
+/// The parts of a template: literal text and `{expression[:format]}`.
+fn parts(t: &str) -> R<Vec<Part>> {
+    let c: Vec<char> = t.chars().collect();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '{' && c.get(i + 1) == Some(&'{') {
+            text.push('{');
+            i += 2;
+            continue;
+        }
+        if c[i] == '}' && c.get(i + 1) == Some(&'}') {
+            text.push('}');
+            i += 2;
+            continue;
+        }
+        if c[i] != '{' {
+            text.push(c[i]);
+            i += 1;
+            continue;
+        }
+        if !text.is_empty() {
+            parts.push(Part::Text(std::mem::take(&mut text)));
+        }
+        let (e, mut end) = Expr::parse_at(&c, i + 1)?;
+        while end < c.len() && c[end].is_whitespace() {
+            end += 1;
+        }
+        let mut fmt = None;
+        if end < c.len() && c[end] == ':' {
+            let close =
+                (end..c.len()).find(|&k| c[k] == '}').ok_or_else(|| format!("expected '}}' in template '{t}'"))?;
+            fmt = Some(c[end + 1..close].iter().collect());
+            end = close;
+        }
+        if end >= c.len() || c[end] != '}' {
+            return Err(format!("expected '}}' in template '{t}'"));
+        }
+        parts.push(Part::Expr(e, fmt));
+        i = end + 1;
     }
+    if !text.is_empty() {
+        parts.push(Part::Text(text));
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -190,15 +179,22 @@ mod tests {
     #[test]
     fn templates() {
         let t = Template::parse("This is \nA label {value * 100}", Kind::Num).unwrap();
-        assert_eq!(t.eval(Value::Num(2.0)).unwrap(), "This is \nA label 200");
+        assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "This is \nA label 200");
         let t = Template::parse("{value:C}", Kind::Num).unwrap();
-        assert_eq!(t.eval(Value::Num(150.0)).unwrap(), "¤150.00");
+        assert_eq!(t.eval_value(Val::Num(150.0)).unwrap(), "¤150.00");
         let t = Template::parse("{value:MMMM dd}", Kind::Date).unwrap();
-        assert_eq!(t.eval(Value::Date(737790 * format::TICKS_PER_DAY)).unwrap(), "January 01");
+        assert_eq!(t.eval_value(Val::Date(737790 * format::TICKS_PER_DAY)).unwrap(), "January 01");
         let t = Template::parse("{value:fff}ms", Kind::Span).unwrap();
-        assert_eq!(t.eval(Value::Span(20_000)).unwrap(), "002ms");
-        assert_eq!(Template::parse("{{a}} {value}", Kind::Num).unwrap().eval(Value::Num(0.5)).unwrap(), "{a} 0.5");
+        assert_eq!(t.eval_value(Val::Span(20_000)).unwrap(), "002ms");
+        assert_eq!(Template::parse("{{a}} {value}", Kind::Num).unwrap().eval_value(Val::Num(0.5)).unwrap(), "{a} 0.5");
+        let t = Template::parse("{value > 1 ? 'a' : 'b'}", Kind::Num).unwrap();
+        assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "a");
+        let t = Template::parse("=value > 1", Kind::Num).unwrap();
+        assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "True");
         assert!(Template::parse("{value:X2}", Kind::Num).is_err());
-        assert!(Template::parse("{value > 1 ? 'a' : 'b'}", Kind::Num).is_err());
+        assert!(Template::parse("{value:0;(0)}", Kind::Num).is_err());
+        assert!(Template::parse("{value:MMMM K}", Kind::Date).is_err());
+        assert!(Template::parse("{index}", Kind::Num).is_err());
+        assert!(Template::parse("{value:0.0", Kind::Num).is_err());
     }
 }

@@ -105,6 +105,12 @@ impl Host for TableHost {
             }
         }
     }
+
+    fn now_ticks(&self) -> i64 {
+        // the oracle's references never depend on the wall clock (oracle/skip.tsv): a suite that reads it fails
+        self.miss("now(): the wall clock".into());
+        0
+    }
 }
 
 /// A host that shares one table with the runner (the engine owns its host box; the runner reads the misses).
@@ -125,5 +131,8 @@ impl Host for Shared {
     }
     fn has_family(&self, family: &[u16]) -> bool {
         self.0.has_family(family)
+    }
+    fn now_ticks(&self) -> i64 {
+        self.0.now_ticks()
     }
 }

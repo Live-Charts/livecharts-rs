@@ -58,6 +58,7 @@ mod page {
         ) -> i32;
         pub fn lvc_js_now() -> f64;
         pub fn lvc_js_has_family(family: *const u16, length: i32) -> i32;
+        pub fn lvc_js_local_now() -> f64;
     }
 
     /// The page's text functions (the glue implements them with Module.lvcText: canvas measureText).
@@ -96,6 +97,11 @@ mod page {
         }
         fn has_family(&self, family: &[u16]) -> bool {
             unsafe { lvc_js_has_family(family.as_ptr(), family.len() as i32) != 0 }
+        }
+        fn now_ticks(&self) -> i64 {
+            // the page's local time in ms since 1970-01-01, as DateTime ticks (0001-01-01 is 62135596800000 ms before)
+            let ms = unsafe { lvc_js_local_now() };
+            (ms as i64 + 62_135_596_800_000) * 10_000
         }
     }
 }

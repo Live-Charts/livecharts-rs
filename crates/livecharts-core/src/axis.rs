@@ -6,10 +6,11 @@
 
 use crate::chart::{Bounds, ChartState};
 use crate::drawing::{Align, Geom, Kind, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR};
+use crate::expr::Val;
 use crate::format;
 use crate::motion::{Motion, Padding};
 use crate::netset::NetMap;
-use crate::template::{Template, Value};
+use crate::template::Template;
 use crate::text;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1255,7 +1256,7 @@ impl Labeler {
                     labels[index as usize].clone()
                 })
             }
-            Labeler::Template(t) => t.eval(Value::Num(v)),
+            Labeler::Template(t) => t.eval_value(Val::Num(v)),
             Labeler::Log(base) => Ok(format::number(base.powf(v), 2)),
             Labeler::DateTime(t) => {
                 // LiveCharts.AsDate: new DateTime((long)ticks), 0 when negative
@@ -1263,11 +1264,11 @@ impl Labeler {
                 if ticks > MAX_DATE_TICKS {
                     return Err("ticks out of the DateTime range".into());
                 }
-                t.eval(Value::Date(ticks))
+                t.eval_value(Val::Date(ticks))
             }
             Labeler::TimeSpan(t) => {
                 let ticks = if v < 0.0 { 0 } else { v as i64 };
-                t.eval(Value::Span(ticks))
+                t.eval_value(Val::Span(ticks))
             }
         }
     }
