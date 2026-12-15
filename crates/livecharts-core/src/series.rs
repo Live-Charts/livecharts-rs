@@ -1373,10 +1373,18 @@ impl Series {
     pub(crate) fn fetch_into(&mut self, points: &mut Arena<Point>, now: i64, out: &mut Vec<PointId>) {
         out.clear();
         out.reserve(self.values.len());
+        self.fetch_each(points, now, |_, p| out.push(p));
+    }
+
+    /// DataFactory.Fetch as C# enumerates it, lazily: `f` sees each point right after its coordinate is set. An item
+    /// that is twice in the values (the same object) is one point, seen twice, each time with that position's
+    /// coordinate (what the bounds count).
+    fn fetch_each(&mut self, points: &mut Arena<Point>, now: i64, mut f: impl FnMut(&Arena<Point>, PointId)) {
         for (index, item) in self.values.iter().enumerate() {
             match item {
                 Item::Plain(None) | Item::Null => {
-                    out.push(*self.empty_point.get_or_insert_with(|| points.add(Point::empty())));
+                    let e = *self.empty_point.get_or_insert_with(|| points.add(Point::empty()));
+                    f(points, e);
                 }
                 Item::Plain(Some(v)) => {
                     let next_id = &mut self.next_point_id;
@@ -1387,7 +1395,7 @@ impl Series {
                     let pm = &mut points[p];
                     pm.entity_index = index as i32;
                     pm.set_coordinate(Some(Coord::xyw(index as f64, *v, 0.0)));
-                    out.push(p);
+                    f(points, p);
                 }
                 Item::Entity(e) => {
                     let next_id = &mut self.next_point_id;
@@ -1443,7 +1451,7 @@ impl Series {
                     let pm = &mut points[p];
                     pm.entity_index = index as i32;
                     pm.set_coordinate(c);
-                    out.push(p);
+                    f(points, p);
                 }
             }
         }
@@ -1495,12 +1503,12 @@ impl Series {
         let mut previous: Option<(f64, f64)> = None;
         let key = self.stack_key();
         let mut stack = stack;
-        let mut fetched = std::mem::take(&mut self.scratch.fetched);
-        self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
-        for &p in fetched.iter() {
-            let p = &sc.points[p];
+        // lazily, as C# does: an object twice in the values counts at both of its positions
+        let now = sc.time.now_ticks();
+        self.fetch_each(&mut sc.points, now, |points, p| {
+            let p = &points[p];
             if p.empty {
-                continue;
+                return;
             }
             let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
             if let Some((ctx, pos)) = stack.as_mut() {
@@ -1538,8 +1546,7 @@ impl Series {
                 }
             }
             previous = Some((p.x, p.y));
-        }
-        self.scratch.fetched = fetched;
+        });
         b
     }
 
