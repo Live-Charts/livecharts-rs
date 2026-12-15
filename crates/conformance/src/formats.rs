@@ -144,7 +144,7 @@ pub fn check(path: &std::path::Path) -> Result<Summary, String> {
                     }
                 } else {
                     let heads: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-                    text(Template::parse_with(&what, &heads, None).and_then(|t| t.eval(&names)))
+                    text(Template::parse_with(&what, &heads, None, &Default::default()).and_then(|t| t.eval(&names)))
                 }
             }
             _ => return Err(format!("unknown row kind '{kind}'")),

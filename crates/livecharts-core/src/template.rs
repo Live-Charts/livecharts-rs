@@ -10,7 +10,7 @@
 
 use crate::expr::{self, Expr, Val};
 use crate::format;
-use crate::functions::{self, Args, HostFunction};
+use crate::functions::{Args, Functions, HostFunction};
 
 type R<T> = Result<T, String>;
 
@@ -51,14 +51,15 @@ pub enum Kind {
 
 impl Template {
     /// A labeler's template: the only name is `value`, of `kind`.
-    pub fn parse(t: &str, kind: Kind) -> R<Template> {
-        Template::parse_with(t, &["value"], Some(kind))
+    pub fn parse(t: &str, kind: Kind, functions: &Functions) -> R<Template> {
+        Template::parse_with(t, &["value"], Some(kind), functions)
     }
 
     /// Templates.Build, with the names the context gives and the kind of `value` when it is known.
-    pub fn parse_with(t: &str, names: &[&str], value: Option<Kind>) -> R<Template> {
+    /// A `"@name"` binds the function `functions` has under that name now.
+    pub fn parse_with(t: &str, names: &[&str], value: Option<Kind>, functions: &Functions) -> R<Template> {
         let body = if let Some(name) = t.strip_prefix('@') {
-            Body::Host(name.to_string(), functions::lookup(name)?)
+            Body::Host(name.to_string(), functions.lookup(name)?)
         } else if let Some(body) = t.strip_prefix('=') {
             Body::Single(Expr::parse(body)?)
         } else {
@@ -186,54 +187,62 @@ fn parts(t: &str) -> R<Vec<Part>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn templates() {
-        let t = Template::parse("This is \nA label {value * 100}", Kind::Num).unwrap();
+        let t = Template::parse("This is \nA label {value * 100}", Kind::Num, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "This is \nA label 200");
-        let t = Template::parse("{value:C}", Kind::Num).unwrap();
+        let t = Template::parse("{value:C}", Kind::Num, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Num(150.0)).unwrap(), "¤150.00");
-        let t = Template::parse("{value:MMMM dd}", Kind::Date).unwrap();
+        let t = Template::parse("{value:MMMM dd}", Kind::Date, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Date(737790 * format::TICKS_PER_DAY)).unwrap(), "January 01");
-        let t = Template::parse("{value:fff}ms", Kind::Span).unwrap();
+        let t = Template::parse("{value:fff}ms", Kind::Span, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Span(20_000)).unwrap(), "002ms");
-        assert_eq!(Template::parse("{{a}} {value}", Kind::Num).unwrap().eval_value(Val::Num(0.5)).unwrap(), "{a} 0.5");
-        let t = Template::parse("{value > 1 ? 'a' : 'b'}", Kind::Num).unwrap();
+        assert_eq!(
+            Template::parse("{{a}} {value}", Kind::Num, &Functions::default())
+                .unwrap()
+                .eval_value(Val::Num(0.5))
+                .unwrap(),
+            "{a} 0.5"
+        );
+        let t = Template::parse("{value > 1 ? 'a' : 'b'}", Kind::Num, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "a");
-        let t = Template::parse("=value > 1", Kind::Num).unwrap();
+        let t = Template::parse("=value > 1", Kind::Num, &Functions::default()).unwrap();
         assert_eq!(t.eval_value(Val::Num(2.0)).unwrap(), "True");
-        assert!(Template::parse("{value:X2}", Kind::Num).is_err());
-        assert!(Template::parse("{value:0;(0)}", Kind::Num).is_err());
-        assert!(Template::parse("{value:MMMM K}", Kind::Date).is_err());
-        assert!(Template::parse("{index}", Kind::Num).is_err());
-        assert!(Template::parse("{value:0.0", Kind::Num).is_err());
+        assert!(Template::parse("{value:X2}", Kind::Num, &Functions::default()).is_err());
+        assert!(Template::parse("{value:0;(0)}", Kind::Num, &Functions::default()).is_err());
+        assert!(Template::parse("{value:MMMM K}", Kind::Date, &Functions::default()).is_err());
+        assert!(Template::parse("{index}", Kind::Num, &Functions::default()).is_err());
+        assert!(Template::parse("{value:0.0", Kind::Num, &Functions::default()).is_err());
     }
 
     #[test]
     fn host_functions() {
+        let mut fx = Functions::default();
         // unregistered: the load fails and names the function
-        let e = Template::parse("@unregisteredLabel", Kind::Num).unwrap_err();
+        let e = Template::parse("@unregisteredLabel", Kind::Num, &fx).unwrap_err();
         assert!(e.contains("'@unregisteredLabel'"), "{e}");
 
-        functions::register_function("kilo", |a: &Args| {
+        fx.register("kilo", |a: &Args| {
             let v = a.get("value")?.num()?;
             Ok(Val::str(&format!("{} k", v / 1000.0)))
         })
         .unwrap();
-        functions::register_function("twice", |a: &Args| Ok(Val::Num(a.get("value")?.num()? * 2.0))).unwrap();
-        let k = Template::parse("@kilo", Kind::Num).unwrap();
+        fx.register("twice", |a: &Args| Ok(Val::Num(a.get("value")?.num()? * 2.0))).unwrap();
+        let k = Template::parse("@kilo", Kind::Num, &fx).unwrap();
         assert_eq!(k.eval_value(Val::Num(1500.0)).unwrap(), "1.5 k");
         // a number is formatted as an expression's result would be
-        let t = Template::parse("@twice", Kind::Num).unwrap();
+        let t = Template::parse("@twice", Kind::Num, &fx).unwrap();
         assert_eq!(t.eval_value(Val::Num(0.25)).unwrap(), "0.5");
         // a name the context does not have is the function's error
-        functions::register_function("bad", |a: &Args| a.get("index")).unwrap();
+        fx.register("bad", |a: &Args| a.get("index")).unwrap();
         // names: letters, digits and '_', not starting with a digit
-        assert!(functions::register_function("2x", |_: &Args| Ok(Val::Null)).is_err());
-        assert!(Template::parse("@kilo k", Kind::Num).unwrap_err().contains("not a host function name"));
-        assert!(Template::parse("@bad", Kind::Num).unwrap().eval_value(Val::Num(1.0)).is_err());
+        assert!(fx.register("2x", |_: &Args| Ok(Val::Null)).is_err());
+        assert!(Template::parse("@kilo k", Kind::Num, &fx).unwrap_err().contains("not a host function name"));
+        assert!(Template::parse("@bad", Kind::Num, &fx).unwrap().eval_value(Val::Num(1.0)).is_err());
         // a loaded template keeps the function it bound
-        assert!(functions::unregister_function("kilo"));
+        assert!(fx.unregister("kilo"));
         assert_eq!(k.eval_value(Val::Num(1.0)).unwrap(), "0.001 k");
-        assert!(Template::parse("@kilo", Kind::Num).is_err());
+        assert!(Template::parse("@kilo", Kind::Num, &fx).is_err());
     }
 }

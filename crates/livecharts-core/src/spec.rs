@@ -11,6 +11,7 @@ use crate::chart::{Chart, DrawMarginFrame, Title};
 use crate::drawing::DashEffect;
 use crate::expr::{Expr, Val};
 use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
+use crate::functions::Functions;
 use crate::json::{self, Json};
 use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
@@ -262,7 +263,7 @@ fn date_time(v: &Json, what: &str) -> R<i64> {
 }
 
 /// A template value: a string or {"template": "..."}.
-fn template_of(v: &Json, kind: template::Kind, what: &str) -> R<Rc<Template>> {
+fn template_of(v: &Json, kind: template::Kind, what: &str, fx: &Functions) -> R<Rc<Template>> {
     let text = match v {
         Json::Str(s) => s.as_str(),
         Json::Obj(_) => {
@@ -270,7 +271,7 @@ fn template_of(v: &Json, kind: template::Kind, what: &str) -> R<Rc<Template>> {
         }
         _ => return Err(format!("'{what}' must be a template")),
     };
-    Ok(Rc::new(Template::parse(text, kind)?))
+    Ok(Rc::new(Template::parse(text, kind, fx)?))
 }
 
 fn obj(v: &Json) -> R<&Vec<(String, Json)>> {
@@ -301,7 +302,7 @@ const SKIP: [&str; 3] = ["$comment", "test", "type"];
 
 /// An axis: "axis", or the scaled axes as the XAML classes build them (Ext.Axes.cs): "dateTimeAxis" (interval,
 /// dateFormatter), "timeSpanAxis" (interval, timeFormatter), "logarithmicAxis" (logBase).
-fn axis_from(sc: &mut Scene, v: &Json) -> R<Axis> {
+fn axis_from(sc: &mut Scene, v: &Json, fx: &Functions) -> R<Axis> {
     let mut a = Axis::new();
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("axis");
     match kind {
@@ -319,8 +320,8 @@ fn axis_from(sc: &mut Scene, v: &Json) -> R<Axis> {
                 ("timeFormatter", "{value:fff}ms", template::Kind::Span)
             };
             let formatter = match v.get(key) {
-                Some(f) => template_of(f, tk, key)?,
-                None => Rc::new(Template::parse(default, tk)?),
+                Some(f) => template_of(f, tk, key, fx)?,
+                None => Rc::new(Template::parse(default, tk, fx)?),
             };
             // DateTimeAxis / TimeSpanAxis: UnitWidth = MinStep = the interval's ticks
             a.unit_width = interval as f64;
@@ -350,14 +351,14 @@ fn axis_from(sc: &mut Scene, v: &Json) -> R<Axis> {
             a.spec_id = x.as_str().map(String::from);
             continue;
         }
-        axis_prop(sc, &mut a, k, x)?;
+        axis_prop(sc, &mut a, k, x, fx)?;
     }
     Ok(a)
 }
 
 /// An axis property (Axis.<name>); the paints are replaced through SetPaintProperty (the old one is removed from the
 /// canvas after the next measure).
-fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json) -> R<()> {
+fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json, fx: &Functions) -> R<()> {
     use crate::drawing::{STYLE_STROKE, STYLE_TEXT};
     let mut set_paint = |a: &mut Axis, which: fn(&mut Axis) -> &mut Option<PaintId>, style: u8| -> R<()> {
         let p = paint(sc, x, style, k)?;
@@ -377,8 +378,11 @@ fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json) -> R<()> {
             "labels"
         }
         "labeler" => {
-            a.labeler =
-                if x.is_null() { Labeler::Default } else { Labeler::Template(template_of(x, template::Kind::Num, k)?) };
+            a.labeler = if x.is_null() {
+                Labeler::Default
+            } else {
+                Labeler::Template(template_of(x, template::Kind::Num, k, fx)?)
+            };
             "labeler"
         }
         "name" => {
@@ -876,7 +880,7 @@ const DEFAULT_KEYS: [&str; 13] = [
 ];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
-fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)]) -> R<Series> {
+fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Functions) -> R<Series> {
     let type_name = v.get("type").and_then(|t| t.as_str()).ok_or("a series needs a \"type\"")?;
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
@@ -890,10 +894,10 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)]) -> R<Serie
             if let Some((k, _)) = obj(d)?.iter().find(|(k, _)| SERIES_KEYS.contains(&k.as_str())) {
                 return Err(format!("'{k}' in \"defaults\" is not in the Rust port yet"));
             }
-            series_props(sc, &mut s, d)?;
+            series_props(sc, &mut s, d, fx)?;
         }
     }
-    series_props(sc, &mut s, v)?;
+    series_props(sc, &mut s, v, fx)?;
     if let Some(m) = v.get("mapping") {
         s.mapping = Some(mapping_from(m)?);
     } else if s.model == ModelKind::Object {
@@ -1002,7 +1006,7 @@ fn check_mapping(s: &Series) -> R<()> {
     Ok(())
 }
 
-fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
+fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<()> {
     let kind = s.kind;
     for (k, x) in obj(v)? {
         let only = |ok: bool| -> R<()> {
@@ -1038,7 +1042,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => {
                 let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
                 let names = crate::series::POINT_NAMES;
-                let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
+                let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
                 if k.starts_with('y') {
                     s.y_tooltip_formatter = t;
                     "yToolTipLabelFormatter"
@@ -1192,7 +1196,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "dataLabelsFormatter" => {
                 let t = x.as_str().ok_or("'dataLabelsFormatter' must be a template")?;
                 let names = crate::series::POINT_NAMES;
-                s.data_labels_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
+                s.data_labels_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
                 "dataLabelsFormatter"
             }
             "pointStyle" => {
@@ -1203,7 +1207,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
                     }
                     let t = t.as_str().ok_or("a pointStyle entry must be a template")?;
                     let names = crate::series::POINT_NAMES;
-                    s.point_style.push((name.clone(), Template::parse_with(t, &names, None)?));
+                    s.point_style.push((name.clone(), Template::parse_with(t, &names, None, fx)?));
                 }
                 continue;
             }
@@ -1255,7 +1259,7 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
     Ok(t)
 }
 
-fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::host::Host>) -> R<Chart> {
+fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::host::Host>, fx: &Functions) -> R<Chart> {
     if let Some(t) = v.get("chart").and_then(|t| t.as_str()) {
         if t != "cartesian" {
             return Err(format!("chart type '{t}' is not in the Rust slice (cartesian)"));
@@ -1294,9 +1298,10 @@ fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::hos
                 for (lk, lv) in obj(x)? {
                     match lk.as_str() {
                         "type" | "$comment" => {}
-                        "layout" => t.layout = Some(crate::elements::ElementTemplate::parse(lv, &[])?),
+                        "layout" => t.layout = Some(crate::elements::ElementTemplate::parse(lv, &[], fx)?),
                         "item" => {
-                            t.item = Some(crate::elements::ElementTemplate::parse(lv, &["series", "visible", "index"])?)
+                            t.item =
+                                Some(crate::elements::ElementTemplate::parse(lv, &["series", "visible", "index"], fx)?)
                         }
                         _ => return Err(format!("legend property '{lk}' is not in the Rust port yet")),
                     }
@@ -1320,19 +1325,19 @@ fn chart_from(v: &Json, index: usize, animations: bool, host: &Rc<dyn crate::hos
             }
             "series" => {
                 for s in x.as_arr().ok_or("'series' must be an array")? {
-                    let s = series_from(&mut c.st.scene, s, &c.defaults)?;
+                    let s = series_from(&mut c.st.scene, s, &c.defaults, fx)?;
                     c.series.push(s);
                 }
             }
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
-                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?)?;
+                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
                     c.x_axes.push(a);
                 }
             }
             "yAxes" => {
                 for a in x.as_arr().ok_or("'yAxes' must be an array")? {
-                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?)?;
+                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
                     c.y_axes.push(a);
                 }
             }
@@ -1406,7 +1411,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             }
         }
         let entry = resolve(entry, &resources);
-        charts.push(chart_from(&entry, i, animations, &e.host)?);
+        charts.push(chart_from(&entry, i, animations, &e.host, &e.functions)?);
     }
     for mut c in charts {
         let h = e.charts.len();
@@ -1482,6 +1487,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         Target::Series(i) => Some(i),
         _ => None,
     };
+    let fx = &e.functions;
     let chart = e.charts[h].as_mut().ok_or("the chart was removed")?;
     let index = |len: usize| -> R<usize> {
         let i = match op.get("index") {
@@ -1498,7 +1504,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
         let v = op.get("value").ok_or("'value' is required")?;
         let a = if matches!(t, Target::XAxis(_)) { &mut chart.x_axes[ai] } else { &mut chart.y_axes[ai] };
-        axis_prop(&mut chart.st.scene, a, path, v)?;
+        axis_prop(&mut chart.st.scene, a, path, v, fx)?;
         chart.pending = true; // a property changed -> Update
         return Ok(());
     }
@@ -1551,7 +1557,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             let s = &mut chart.series[si];
             let mut tmp = Series::of_type(&s.type_name).unwrap();
             if path != "values" {
-                series_props(&mut chart.st.scene, &mut tmp, &Json::Obj(vec![(path.into(), v.clone())]))?;
+                series_props(&mut chart.st.scene, &mut tmp, &Json::Obj(vec![(path.into(), v.clone())]), fx)?;
             }
             let replace = |slot: &mut Option<PaintId>, new: Option<PaintId>, deleting: &mut Vec<PaintId>| {
                 if let Some(old) = slot.take() {
@@ -1602,7 +1608,8 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             Ok(())
         }
         ("addSeries", None) if t == Target::Chart => {
-            let s = series_from(&mut chart.st.scene, op.get("value").ok_or("'value' is required")?, &chart.defaults)?;
+            let s =
+                series_from(&mut chart.st.scene, op.get("value").ok_or("'value' is required")?, &chart.defaults, fx)?;
             match op.get("index") {
                 Some(x) => {
                     let i = num(x, "index")? as usize;

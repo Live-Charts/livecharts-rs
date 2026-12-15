@@ -63,7 +63,7 @@ const GEOMETRY_PROPS: [&str; 8] = ["x", "y", "width", "height", "fill", "stroke"
 
 impl ElementTemplate {
     /// Parses a template; `names` are the names its texts and expressions may use (none for a layout).
-    pub fn parse(v: &Json, names: &[&str]) -> R<ElementTemplate> {
+    pub fn parse(v: &Json, names: &[&str], functions: &crate::functions::Functions) -> R<ElementTemplate> {
         let ty = v.get("type").and_then(|t| t.as_str()).ok_or("a drawn element needs a \"type\"")?;
         let (kind, allowed): (ElementKind, &[&str]) = match ty {
             "stackLayout" => (ElementKind::Stack, &STACK_PROPS),
@@ -80,7 +80,7 @@ impl ElementTemplate {
                 "type" | "$comment" => continue,
                 "children" if matches!(t.kind, ElementKind::Stack) => {
                     for c in x.as_arr().ok_or("'children' must be an array")? {
-                        t.children.push(ElementTemplate::parse(c, names)?);
+                        t.children.push(ElementTemplate::parse(c, names, functions)?);
                     }
                     continue;
                 }
@@ -93,7 +93,7 @@ impl ElementTemplate {
                 Json::Str(s) if s.starts_with("$theme.") => Value::Theme(s[7..].to_string()),
                 // a string property takes the text of a template, with names
                 Json::Str(s) if k == "text" && !names.is_empty() => {
-                    Value::Text(Rc::new(Template::parse_with(s, names, None)?))
+                    Value::Text(Rc::new(Template::parse_with(s, names, None, functions)?))
                 }
                 Json::Str(s) if s.starts_with('=') && !names.is_empty() => {
                     let e = Expr::parse(&s[1..])?;

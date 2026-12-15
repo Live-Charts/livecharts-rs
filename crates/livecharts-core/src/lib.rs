@@ -59,6 +59,8 @@ pub struct Engine {
     /// The host: text measurement and the clocks. An immutable trait object the engine shares with each chart's
     /// text backend (`Rc`: it only answers questions).
     pub host: std::rc::Rc<dyn host::Host>,
+    /// The host functions ("@name" in a spec) the specs loaded from now on bind.
+    pub functions: functions::Functions,
 }
 
 impl Default for Engine {
@@ -69,6 +71,7 @@ impl Default for Engine {
             recorder: Recorder::default(),
             gc_stress: false,
             host: std::rc::Rc::new(host::FakeHost),
+            functions: functions::Functions::default(),
         }
     }
 }
@@ -301,6 +304,19 @@ pub mod api {
         })?
     }
 
+    /// Registers a host function as `"@name"` for the specs loaded from now on ([`functions::Functions::register`]).
+    pub fn register_function(
+        name: &str,
+        f: impl Fn(&functions::Args) -> Result<expr::Val, String> + 'static,
+    ) -> Result<(), Error> {
+        with(|e| e.functions.register(name, f).map_err(Error::other))?
+    }
+
+    /// Removes a host function; returns whether it was registered. Specs already loaded keep the function they bound.
+    pub fn unregister_function(name: &str) -> Result<bool, Error> {
+        with(|e| e.functions.unregister(name))
+    }
+
     /// Installs the host (text measurement and the clocks) for the charts loaded from now on.
     pub fn set_host(host: Box<dyn host::Host>) -> Result<(), Error> {
         with(|e| e.set_host(host))
@@ -320,8 +336,8 @@ pub mod api {
     /// conformance runner calls it between specs).
     pub fn reset() -> Result<(), Error> {
         with(|e| {
-            let (gc_stress, host) = (e.gc_stress, e.host.clone());
-            *e = Engine { gc_stress, host, ..Engine::default() };
+            let (gc_stress, host, functions) = (e.gc_stress, e.host.clone(), std::mem::take(&mut e.functions));
+            *e = Engine { gc_stress, host, functions, ..Engine::default() };
         })?;
         motion::set_clock(-1.0);
         Ok(())
@@ -332,7 +348,6 @@ pub mod api {
 mod tests {
     use super::api;
     use crate::expr::Val;
-    use crate::functions;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -381,7 +396,7 @@ mod tests {
 
         let seen = Rc::new(RefCell::new(Vec::new()));
         let log = seen.clone();
-        functions::register_function("hosted", move |a| {
+        api::register_function("hosted", move |a| {
             log.borrow_mut().push(a.get("value")?.num()?);
             Ok(Val::Str("hosted".into()))
         })
@@ -391,7 +406,7 @@ mod tests {
         api::resize(h, 600.0, 400.0).unwrap();
         api::measure(h).unwrap();
         let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
-        functions::unregister_function("hosted");
+        api::unregister_function("hosted").unwrap();
 
         // the label text in the frame: its length, then its UTF-16 code units (BUFFER.md)
         let text: Vec<f32> = std::iter::once(6.0).chain("hosted".encode_utf16().map(|c| c as f32)).collect();
@@ -410,7 +425,7 @@ mod tests {
         api::reset().unwrap();
         let errors = Rc::new(RefCell::new(Vec::new()));
         let log = errors.clone();
-        functions::register_function("reenter", move |_| {
+        api::register_function("reenter", move |_| {
             let mut log = log.borrow_mut();
             log.push(api::load(r#"{"series": []}"#, false).map(|_| ()).unwrap_err().message);
             log.push(api::charts(0).map(|_| ()).unwrap_err().message);
@@ -424,7 +439,7 @@ mod tests {
         api::resize(h, 600.0, 400.0).unwrap();
         api::measure(h).unwrap();
         let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
-        functions::unregister_function("reenter");
+        api::unregister_function("reenter").unwrap();
 
         let errors = errors.borrow();
         assert!(!errors.is_empty(), "the host function was not called");
@@ -444,7 +459,7 @@ mod tests {
         api::reset().unwrap();
         let errors = Rc::new(RefCell::new(Vec::new()));
         let log = errors.clone();
-        functions::register_function("reenterTip", move |_| {
+        api::register_function("reenterTip", move |_| {
             let mut log = log.borrow_mut();
             log.push(api::pointer(0, 0, 300.0, 200.0, 0.0).unwrap_err().message);
             log.push(api::measure(0).unwrap_err().message);
@@ -458,7 +473,7 @@ mod tests {
         api::frame(h, |_| ()).unwrap();
         api::pointer(h, 0, 300.0, 200.0, 0.0).unwrap();
         let frame = api::frame(h, |d| d.to_vec()).unwrap().unwrap();
-        functions::unregister_function("reenterTip");
+        api::unregister_function("reenterTip").unwrap();
 
         let errors = errors.borrow();
         assert!(!errors.is_empty(), "the tooltip formatter was not called");

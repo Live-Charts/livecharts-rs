@@ -3,12 +3,12 @@
 //! it per label with the names a template there would see (`value`; for points, later, `index`, `model`...), and
 //! the function returns the text, a number, or another value of the expression language.
 //!
-//! The registry belongs to the engine's thread, as the engine does. A spec is bound to the functions registered when
-//! it loads: a `"@name"` that no host registered fails the load with an error that names it. Registering a name
-//! again replaces the function for specs loaded afterwards.
+//! The registry belongs to the engine ([`crate::Engine::functions`]). A spec is bound to the functions registered
+//! when it loads: a `"@name"` that no host registered fails the load with an error that names it. Registering a name
+//! again replaces the function for specs loaded afterwards. A function gets only immutable inputs (its [`Args`]),
+//! never the engine, so it cannot call back into the engine while the engine runs it.
 
 use crate::expr::Val;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -34,11 +34,14 @@ impl<'a> Args<'a> {
 
 /// A registered function: the label's names in, a value out (text is used as it is; any other value as an
 /// expression's result would be, `object.ToString()`). An error fails the label as an exception in a C# formatter
-/// would. `Rc`: the host's closure, shared by the registry and the call in progress (it may unregister itself).
+/// would. Shared by the registry and every template bound to it (`Rc`: the closure is immutable, and a template
+/// keeps the function it was bound to after the host replaces or removes it).
 pub type HostFunction = Rc<dyn Fn(&Args) -> Result<Val, String>>;
 
-thread_local! {
-    static FUNCTIONS: RefCell<HashMap<String, HostFunction>> = RefCell::new(HashMap::new());
+/// The host functions registered so far.
+#[derive(Default, Clone)]
+pub struct Functions {
+    map: HashMap<String, HostFunction>,
 }
 
 /// A function name: ASCII letters, digits and '_', not starting with a digit.
@@ -53,26 +56,28 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Registers `f` as `"@name"` (`name` without the '@') for the specs loaded from now on, on this thread. An error
-/// for a name that is not one.
-pub fn register_function(name: &str, f: impl Fn(&Args) -> Result<Val, String> + 'static) -> Result<(), String> {
-    check_name(name)?;
-    FUNCTIONS.with(|m| m.borrow_mut().insert(name.to_string(), Rc::new(f)));
-    Ok(())
-}
+impl Functions {
+    /// Registers `f` as `"@name"` (`name` without the '@') for the specs loaded from now on. An error for a name that
+    /// is not one.
+    pub fn register(&mut self, name: &str, f: impl Fn(&Args) -> Result<Val, String> + 'static) -> Result<(), String> {
+        check_name(name)?;
+        self.map.insert(name.to_string(), Rc::new(f));
+        Ok(())
+    }
 
-/// Removes a function; returns whether it was registered. Specs already loaded keep the function they bound.
-pub fn unregister_function(name: &str) -> bool {
-    FUNCTIONS.with(|m| m.borrow_mut().remove(name).is_some())
-}
+    /// Removes a function; returns whether it was registered. Specs already loaded keep the function they bound.
+    pub fn unregister(&mut self, name: &str) -> bool {
+        self.map.remove(name).is_some()
+    }
 
-/// The function registered as `name`, or the load error that names it.
-pub fn lookup(name: &str) -> Result<HostFunction, String> {
-    check_name(name)?;
-    FUNCTIONS.with(|m| m.borrow().get(name).cloned()).ok_or_else(|| {
-        format!(
-            "the host function '@{name}' is not registered: the host must register it (register_function) before \
-             the spec loads"
-        )
-    })
+    /// The function registered as `name`, or the load error that names it.
+    pub fn lookup(&self, name: &str) -> Result<HostFunction, String> {
+        check_name(name)?;
+        self.map.get(name).cloned().ok_or_else(|| {
+            format!(
+                "the host function '@{name}' is not registered: the host must register it (register_function) \
+                 before the spec loads"
+            )
+        })
+    }
 }
