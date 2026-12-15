@@ -185,7 +185,17 @@ Delivery: one stacked pull request per subsystem, each keeping every suite that 
   handles never reused), the host, the host functions and the recorder; each chart's scene owns its text backend;
   the host's clocks are read once per engine call; `api` is one engine per thread behind `with`. The
   expected-leaks list is empty. Left for 4b5: the motion clock and the custom easings (thread-locals in motion.rs).
-- **4b5, motion and the clock.** One clock read per frame; the bounded easing table.
+- **4b5, motion and the clock.** One clock read per frame; the bounded easing table. Done: the engine owns the clock
+  (`motion::Clock`, kept across `reset` like the host) and reads it once per call; every chart's scene gets that
+  reading (`motion::Time`), the arenas hand it to the objects they lend out, and `MotionProperty` get/set and the
+  expressions' `now()` take it as an argument. Custom easings carry their parameters (EaseOut's table is built at
+  compile time), and the C# `Animation` objects an element's properties reference are the element's own table
+  (`motion::Transitions`, one byte per property), so nothing outside the visuals keeps an easing; the leak test's
+  `stream/delays` case checks it. Where the clock's quirks now live: `now()` under a controlled clock (the Unix
+  epoch plus the clock, the oracle's `HostEngine.SetClock`) is `Time::now_ticks`; the real-time stopwatch starts at
+  an engine's first call (it started at the process's first property read). Tried and dropped: checking a
+  property's progress before its transition (no measurable gain once the transition is read by reference). Left:
+  the `api` engine and the wasm exports (one thread-local each, at the FFI edge).
 - **4b6, allocations and speed.** Buffer reuse; the step-4a regression.
 - **4b7, the panic boundary, then ARCHITECTURE.md.**
 
