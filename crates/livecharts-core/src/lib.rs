@@ -3,9 +3,10 @@
 //! the cartesian chart with line and column series, axes, a title, the light theme and LiveCharts' animations.
 //! PLAN.md lists the steps that port the rest.
 //!
-//! The engine is single-threaded (one per thread, [`ENGINE`]). [`api`] is the host-facing surface: the wasm
-//! package (crates/livecharts-wasm) exports it as the `lvc_*` functions, the conformance runner calls it directly.
-//! Text measurement and the real-time clock come from the host ([`host::Host`]).
+//! The engine is a value ([`Engine`]) that owns everything it uses: a Rust host holds one and calls its methods.
+//! [`api`] is the FFI edge: one engine per thread behind the same operations, which the wasm package
+//! (crates/livecharts-wasm) exports as the `lvc_*` functions. Text measurement and the real-time clock come from the
+//! host ([`host::Host`]) the engine owns.
 
 // The port keeps the C# code's shape so it can be reviewed against LiveCharts line by line, and must stay bit-exact:
 // `!(a < b)` is not `a >= b` for NaN, and LiveCharts' signatures and loops are kept as they are.
@@ -22,6 +23,7 @@ pub mod axis;
 pub mod chart;
 pub mod drawing;
 pub mod elements;
+pub mod engine;
 pub mod expr;
 pub mod format;
 pub mod functions;
@@ -41,91 +43,7 @@ pub mod template;
 pub mod text;
 pub mod tooltip;
 
-use chart::Chart;
-use recorder::Recorder;
-use std::cell::RefCell;
-
-pub struct Document {
-    pub charts: Vec<usize>,                      // chart handles
-    pub ids: Vec<(String, usize, spec::Target)>, // spec id -> (chart handle, the object in the chart)
-}
-
-pub struct Engine {
-    pub documents: Vec<Option<Document>>,
-    pub charts: Vec<Option<Chart>>,
-    pub recorder: Recorder,
-    /// Collect every chart's scene after every engine call (a test switch, [`api::set_gc_stress`]).
-    pub gc_stress: bool,
-    /// The host: text measurement and the clocks. An immutable trait object the engine shares with each chart's
-    /// text backend (`Rc`: it only answers questions).
-    pub host: std::rc::Rc<dyn host::Host>,
-    /// The host functions ("@name" in a spec) the specs loaded from now on bind.
-    pub functions: functions::Functions,
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Engine {
-            documents: Vec::new(),
-            charts: Vec::new(),
-            recorder: Recorder::default(),
-            gc_stress: false,
-            host: std::rc::Rc::new(host::FakeHost),
-            functions: functions::Functions::default(),
-        }
-    }
-}
-
-impl Engine {
-    /// Installs the host. Charts loaded from now on measure their text with it; loaded charts keep theirs.
-    pub fn set_host(&mut self, host: Box<dyn host::Host>) {
-        self.host = std::rc::Rc::from(host);
-    }
-
-    /// The start of an engine call: the host's clocks are read once, when the animation clock is not controlled.
-    fn enter(&self) {
-        if !motion::clock_frozen() {
-            motion::set_wall(self.host.now_ms(), self.host.now_ticks());
-        }
-    }
-
-    /// The end of an engine call on a chart: its scene collects what it no longer reaches (always under the
-    /// stress switch, otherwise when it allocated enough since the last collection).
-    fn collect(&mut self, h: usize) {
-        let force = self.gc_stress;
-        if let Some(Some(c)) = self.charts.get_mut(h) {
-            c.collect(force);
-        }
-    }
-
-    /// The end of an engine call on a document: every chart of it collects.
-    fn collect_document(&mut self, doc: usize) {
-        let charts = match self.documents.get(doc).and_then(|d| d.as_ref()) {
-            Some(d) => d.charts.clone(),
-            None => return,
-        };
-        for h in charts {
-            self.collect(h);
-        }
-    }
-}
-
-thread_local! {
-    pub static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
-}
-
-/// Runs `f` on the engine. A call made while the engine is already running (a host function, or later an event
-/// handler, calling back into the engine from inside a measure) is refused with an error instead of a second
-/// borrow of the engine, which would panic (and abort the process in release builds).
-pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Result<R, Error> {
-    ENGINE.with(|e| match e.try_borrow_mut() {
-        Ok(mut e) => Ok(f(&mut e)),
-        Err(_) => Err(Error::other(
-            "the engine is busy: a host function or a callback called back into the engine while it was running \
-             (call it after the engine call returns)",
-        )),
-    })
-}
+pub use engine::{Document, Engine};
 
 /// An engine call that failed: the message, and whether it failed because the engine does not support something
 /// yet (the conformance runner reports those as "not ported yet", not as wrong output).
@@ -154,154 +72,94 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// The host-facing API (the same operations as the `lvc_*` exports of the spike's engines).
+thread_local! {
+    /// The FFI edge's engine: one per thread, for hosts that cannot hold an [`Engine`] value (the wasm exports,
+    /// later the C API). The only `RefCell` around the engine; Rust hosts own an [`Engine`] instead.
+    static ENGINE: std::cell::RefCell<Engine> = std::cell::RefCell::new(Engine::default());
+}
+
+/// Runs `f` on the edge's engine. For a Rust caller re-entrancy is structural (an engine call holds
+/// `&mut Engine`, and a host function gets only its immutable `Args`); at the edge, where a host function written in
+/// another language can still reach the exports, a call made while the engine is already running is refused with
+/// an error instead of a second borrow, which would panic (and abort the process in release builds).
+pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Result<R, Error> {
+    ENGINE.with(|e| match e.try_borrow_mut() {
+        Ok(mut e) => Ok(f(&mut e)),
+        Err(_) => Err(Error::other(
+            "the engine is busy: a host function or a callback called back into the engine while it was running \
+             (call it after the engine call returns)",
+        )),
+    })
+}
+
+/// The FFI edge (the same operations as the `lvc_*` exports of the spike's engines): each call runs the [`Engine`]
+/// method of the same name on the thread's engine ([`with`]).
 pub mod api {
     use super::*;
 
-    /// Loads a spec (one chart or a layout); returns the document id. `animations: false` = every frame is the
-    /// final state. A spec that uses something this engine has not ported fails here.
+    /// [`Engine::load`].
     pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
-        with(|e| {
-            e.enter();
-            let doc = spec::load(e, json, animations).map_err(Error::not_ported)?;
-            e.collect_document(doc);
-            Ok(doc)
-        })?
+        with(|e| e.load(json, animations))?
     }
 
-    /// The chart handles of a document, in spec order.
+    /// [`Engine::charts`].
     pub fn charts(doc: usize) -> Result<Vec<usize>, Error> {
-        with(|e| {
-            e.documents
-                .get(doc)
-                .and_then(|d| d.as_ref())
-                .map(|d| d.charts.clone())
-                .ok_or_else(|| Error::other(format!("no document {doc}")))
-        })?
+        with(|e| e.charts(doc))?
     }
 
-    fn chart(e: &mut Engine, h: usize) -> Result<&mut Chart, Error> {
-        e.charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))
-    }
-
-    /// The chart's id in the spec ("id", or "chart{index}").
+    /// [`Engine::chart_id`].
     pub fn chart_id(h: usize) -> Result<String, Error> {
-        with(|e| chart(e, h).map(|c| c.spec_id.clone()))?
+        with(|e| e.chart_id(h))?
     }
 
-    /// The control's size changed (OnDrawnViewSizeChanged: an update is requested).
+    /// [`Engine::resize`].
     pub fn resize(h: usize, width: f32, height: f32) -> Result<(), Error> {
-        with(|e| {
-            e.enter();
-            let c = chart(e, h)?;
-            if c.width != width || c.height != height {
-                c.width = width;
-                c.height = height;
-                c.pending = true;
-            }
-            e.collect(h);
-            Ok(())
-        })?
+        with(|e| e.resize(h, width, height))?
     }
 
-    /// Measures the chart now (what the update throttler runs after its delay). Clears the pending update.
+    /// [`Engine::measure`].
     pub fn measure(h: usize) -> Result<(), Error> {
-        with(|e| {
-            e.enter();
-            let c = chart(e, h)?;
-            c.pending = false;
-            c.measure();
-            let crosshair = c.crosshair_not_ported;
-            e.collect(h);
-            if crosshair {
-                return Err(Error::not_ported("crosshairs (a measure with the pointer in the chart draws them)"));
-            }
-            Ok(())
-        })?
+        with(|e| e.measure(h))?
     }
 
-    /// Whether an update was requested since the last measure (a host's throttle timer runs [`measure`] for it).
+    /// [`Engine::pending`].
     pub fn pending(h: usize) -> Result<bool, Error> {
-        with(|e| chart(e, h).map(|c| c.pending))?
+        with(|e| e.pending(h))?
     }
 
-    /// Records a frame of the chart if anything changed since the last one: calls `f` with its floats and returns
-    /// true; returns false (and does not call `f`) when the last frame is still valid.
+    /// [`Engine::frame`].
     pub fn frame<R>(h: usize, f: impl FnOnce(&[f32]) -> R) -> Result<Option<R>, Error> {
-        with(|e| {
-            e.enter();
-            let Engine { charts, recorder, .. } = e;
-            let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
-            let r = if c.frame(recorder) { Some(f(&recorder.data)) } else { None };
-            e.collect(h);
-            Ok(r)
-        })?
+        with(|e| e.frame(h, f))?
     }
 
-    /// Applies update operations (one JSON object, or an array applied in order).
+    /// [`Engine::apply`].
     pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
-        with(|e| {
-            e.enter();
-            let r = spec::apply(e, doc as i32, json).map_err(Error::not_ported);
-            e.collect_document(doc);
-            r
-        })?
+        with(|e| e.apply(doc, json))?
     }
 
-    /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). A move runs the hover pipeline
-    /// (tooltips, hover states); the pointer events, zooming and panning are not ported yet (PLAN.md steps 8 and 12).
-    pub fn pointer(h: usize, kind: i32, x: f32, y: f32, _value: f32) -> Result<(), Error> {
-        if kind != 0 {
-            return Err(Error::not_ported("pointer events (down, up, leave, wheel)"));
-        }
-        with(|e| {
-            e.enter();
-            chart(e, h)?.move_pointer(x, y);
-            e.collect(h);
-            Ok(())
-        })?
+    /// [`Engine::pointer`].
+    pub fn pointer(h: usize, kind: i32, x: f32, y: f32, value: f32) -> Result<(), Error> {
+        with(|e| e.pointer(h, kind, x, y, value))?
     }
 
-    /// Unloads a document and its charts.
+    /// [`Engine::remove`].
     pub fn remove(doc: usize) -> Result<(), Error> {
-        with(|e| {
-            let d = e
-                .documents
-                .get_mut(doc)
-                .and_then(|x| x.take())
-                .ok_or_else(|| Error::other(format!("no document {doc}")))?;
-            for h in d.charts {
-                e.charts[h] = None;
-            }
-            Ok(())
-        })?
+        with(|e| e.remove(doc))?
     }
 
-    /// The collector's stress switch: every chart's scene collects after every engine call (instead of when it
-    /// allocated enough), so an object the chart still uses but does not reach fails the next call. A test switch:
-    /// slower, same output.
+    /// [`Engine::set_gc_stress`].
     pub fn set_gc_stress(on: bool) -> Result<(), Error> {
-        with(|e| e.gc_stress = on)
+        with(|e| e.set_gc_stress(on))
     }
 
-    /// Collects every chart's scene now (what a leak test runs before it reads the heap, as a .NET one runs
-    /// GC.Collect).
+    /// [`Engine::collect_all`].
     pub fn collect() -> Result<(), Error> {
-        with(|e| {
-            for c in e.charts.iter_mut().flatten() {
-                c.collect(true);
-            }
-        })
+        with(|e| e.collect_all())
     }
 
-    /// Scene statistics of a chart: (live geometries, live paints, live segments, collections run).
+    /// [`Engine::scene_stats`].
     pub fn scene_stats(h: usize) -> Result<(usize, usize, usize, u32), Error> {
-        with(|e| {
-            chart(e, h).map(|c| {
-                let s = &c.st.scene;
-                (s.geoms.len(), s.paints.len(), s.segments.len(), s.collections)
-            })
-        })?
+        with(|e| e.scene_stats(h))?
     }
 
     /// Registers a host function as `"@name"` for the specs loaded from now on ([`functions::Functions::register`]).
@@ -317,7 +175,7 @@ pub mod api {
         with(|e| e.functions.unregister(name))
     }
 
-    /// Installs the host (text measurement and the clocks) for the charts loaded from now on.
+    /// [`Engine::set_host`].
     pub fn set_host(host: Box<dyn host::Host>) -> Result<(), Error> {
         with(|e| e.set_host(host))
     }
@@ -327,18 +185,14 @@ pub mod api {
         motion::set_clock(if ms >= 0.0 && !ms.is_nan() { ms } else { -1.0 });
     }
 
-    /// Measure statistics of a chart: (time in measures, ms; throttled measures run; measures started).
+    /// [`Engine::measure_stats`].
     pub fn measure_stats(h: usize) -> Result<(f64, i32, i32), Error> {
-        with(|e| chart(e, h).map(|c| (c.measure_ms, c.measure_count, c.measures)))?
+        with(|e| e.measure_stats(h))?
     }
 
-    /// Drops every document and chart, and with them their text caches (a fresh engine that keeps its host; the
-    /// conformance runner calls it between specs).
+    /// [`Engine::reset`], and the animation clock back to real time.
     pub fn reset() -> Result<(), Error> {
-        with(|e| {
-            let (gc_stress, host, functions) = (e.gc_stress, e.host.clone(), std::mem::take(&mut e.functions));
-            *e = Engine { gc_stress, host, functions, ..Engine::default() };
-        })?;
+        with(|e| e.reset())?;
         motion::set_clock(-1.0);
         Ok(())
     }
@@ -431,6 +285,8 @@ mod tests {
             log.push(api::charts(0).map(|_| ()).unwrap_err().message);
             log.push(api::measure(0).unwrap_err().message);
             log.push(api::reset().unwrap_err().message);
+            // the registry is the engine's too
+            log.push(api::register_function("inner", |_| Ok(Val::Null)).unwrap_err().message);
             Ok(Val::Str("ok".into()))
         })
         .unwrap();

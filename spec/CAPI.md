@@ -200,13 +200,15 @@ Decisions:
   worker threads), which would need to marshal the call or measure on the caller to implement it.
 - **Re-entry is an error, never a crash.** A callback runs in the middle of an engine call, so it must not call
   back into the engine. If it does, the call fails with `LVC_ERR_BUSY` (proposed status 12) and does nothing; the
-  interrupted call finishes normally. The Rust core enforces this at its single entry point (`livecharts_core::with`
-  takes the engine with `try_borrow_mut` and returns "the engine is busy" when it is already taken), instead of a
-  second `RefCell` borrow, which panics, and with `panic = "abort"` in release builds would end the host process.
-  Tested by `host_function_reentry_is_an_error` (crates/livecharts-core/src/lib.rs: load, charts, measure and reset
-  from inside a host function each return the error, and the label still draws). The same rule will cover event
-  handlers that run inside an engine call. Registering a function from a callback is allowed (the registry is not
-  borrowed while a function runs) and applies to later loads.
+  interrupted call finishes normally. In the Rust core the engine is a value (`Engine`) and a host function gets only
+  its immutable arguments, so a Rust caller cannot re-enter it at all (an engine call holds `&mut Engine`). The FFI
+  edge keeps one engine per thread behind a single entry point (`livecharts_core::with` takes it with
+  `try_borrow_mut` and returns "the engine is busy" when it is already taken), instead of a second `RefCell` borrow,
+  which panics, and with `panic = "abort"` in release builds would end the host process. Tested by
+  `host_function_reentry_is_an_error` (crates/livecharts-core/src/lib.rs: load, charts, measure, reset and
+  registering a function from inside a host function each return the error, and the label still draws). The same
+  rule will cover event handlers that run inside an engine call. The function registry belongs to the engine, so a
+  callback registers functions after the engine call returns, for later loads.
 
 ## Thread model
 

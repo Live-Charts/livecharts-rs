@@ -1414,7 +1414,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         charts.push(chart_from(&entry, i, animations, &e.host, &e.functions)?);
     }
     for mut c in charts {
-        let h = e.charts.len();
+        let h = e.charts.next_handle();
         doc.ids.push((c.spec_id.clone(), h, Target::Chart));
         for (si, s) in c.series.iter().enumerate() {
             if let Some(id) = &s.spec_id {
@@ -1433,16 +1433,16 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         }
         c.loaded = true;
         c.pending = true; // OnDrawnViewLoaded -> Load -> Update
-        e.charts.push(Some(c));
+        let inserted = e.charts.insert(c);
+        debug_assert_eq!(inserted, h);
         doc.charts.push(h);
     }
-    e.documents.push(Some(doc));
-    Ok(e.documents.len() - 1)
+    Ok(e.documents.insert(doc))
 }
 
 fn reindex(e: &mut Engine, d: usize, h: usize) {
-    let c = e.charts[h].as_ref().unwrap();
-    let doc = e.documents[d].as_mut().unwrap();
+    let c = e.charts.get(h).unwrap();
+    let doc = e.documents.get_mut(d).unwrap();
     doc.ids.retain(|(_, ch, t)| !(*ch == h && matches!(t, Target::Series(_))));
     for (si, s) in c.series.iter().enumerate() {
         if let Some(id) = &s.spec_id {
@@ -1451,19 +1451,19 @@ fn reindex(e: &mut Engine, d: usize, h: usize) {
     }
 }
 
-pub fn apply(e: &mut Engine, d: i32, text: &str) -> R<()> {
-    if e.documents.get(d as usize).and_then(|x| x.as_ref()).is_none() {
+pub fn apply(e: &mut Engine, d: usize, text: &str) -> R<()> {
+    if e.documents.get(d).is_none() {
         return Err(format!("no document {d}"));
     }
     let op = json::parse(text)?;
     match &op {
         Json::Arr(a) => {
             for o in a {
-                apply_one(e, d as usize, o)?;
+                apply_one(e, d, o)?;
             }
             Ok(())
         }
-        _ => apply_one(e, d as usize, &op),
+        _ => apply_one(e, d, &op),
     }
 }
 
@@ -1475,8 +1475,9 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
     }
     let name = op.get("op").and_then(|x| x.as_str()).ok_or("an operation needs \"op\"")?;
     let target = op.get("target").and_then(|x| x.as_str()).ok_or("the Rust slice needs a \"target\"")?;
-    let (h, t) = e.documents[d]
-        .as_ref()
+    let (h, t) = e
+        .documents
+        .get(d)
         .unwrap()
         .ids
         .iter()
@@ -1488,7 +1489,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         _ => None,
     };
     let fx = &e.functions;
-    let chart = e.charts[h].as_mut().ok_or("the chart was removed")?;
+    let chart = e.charts.get_mut(h).ok_or("the chart was removed")?;
     let index = |len: usize| -> R<usize> {
         let i = match op.get("index") {
             Some(x) => num(x, "index")? as i64,
