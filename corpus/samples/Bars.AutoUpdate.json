@@ -1,0 +1,7 @@
+{
+  "test": { "crop": true },
+  "series": [
+    { "type": "column", "name": "Juana", "modelType": "observableValue", "values": [2, 5, 4] },
+    { "type": "column", "name": "La cubana", "modelType": "observableValue", "values": [5, 4, 1] }
+  ]
+}

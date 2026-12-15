@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://livecharts.dev/schema/livecharts.events.schema.json",
+  "title": "LiveCharts events",
+  "description": "Messages the engine emits (SPEC.md section 5b).",
+  "$defs": {
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "value"
+      ],
+      "properties": {
+        "series": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seriesName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "type": "integer"
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "secondary": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model": {}
+      }
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/point"
+      }
+    },
+    "xy": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number"
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "chart",
+        "pointer",
+        "pressed",
+        "points"
+      ],
+      "properties": {
+        "event": {
+          "enum": [
+            "pointerDown",
+            "pointerMove",
+            "pointerUp"
+          ]
+        },
+        "chart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pointer": {
+          "$ref": "#/$defs/xy"
+        },
+        "pressed": {
+          "type": "boolean"
+        },
+        "data": {
+          "$ref": "#/$defs/xy"
+        },
+        "points": {
+          "$ref": "#/$defs/points"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "chart",
+        "points"
+      ],
+      "properties": {
+        "event": {
+          "const": "dataPointerDown"
+        },
+        "chart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "points": {
+          "$ref": "#/$defs/points"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "chart",
+        "points",
+        "previous"
+      ],
+      "properties": {
+        "event": {
+          "const": "hoveredPointsChanged"
+        },
+        "chart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "points": {
+          "$ref": "#/$defs/points"
+        },
+        "previous": {
+          "$ref": "#/$defs/points"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "chart"
+      ],
+      "properties": {
+        "event": {
+          "const": "updateStarted"
+        },
+        "chart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "target",
+        "property"
+      ],
+      "properties": {
+        "event": {
+          "const": "propertyChanged"
+        },
+        "target": {
+          "type": "string"
+        },
+        "property": {
+          "type": "string"
+        },
+        "value": {}
+      }
+    }
+  ]
+}

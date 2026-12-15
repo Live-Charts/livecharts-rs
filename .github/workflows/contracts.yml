@@ -1,0 +1,41 @@
+name: Contracts
+
+# The language-neutral contracts: every corpus spec is valid against the JSON Schema, broken specs are rejected, the
+# C header compiles, and every corpus spec belongs to one step of PLAN.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema
+        run: pip install jsonschema==4.23.0
+
+      - name: Corpus specs are valid against the schema
+        run: python3 spec/tools/validate.py
+
+      - name: The schema rejects broken specs
+        run: python3 spec/tools/schema_negative.py
+
+      - name: Every corpus spec belongs to one PLAN.md step
+        run: python3 spec/tools/plan_coverage.py
+
+      - name: lvc.h compiles as C99 and C++
+        run: |
+          printf '#include "lvc.h"\nint main(void) { return LVC_OK; }\n' > /tmp/h.c
+          gcc -std=c99 -Wall -Wextra -Werror -pedantic -fsyntax-only -I spec/include /tmp/h.c
+          g++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -x c++ -I spec/include /tmp/h.c

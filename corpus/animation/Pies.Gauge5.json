@@ -1,0 +1,117 @@
+{
+ "test": {
+  "crop": true,
+  "animation": {
+   "frames": {
+    "from": 0,
+    "to": 3400,
+    "step": 50
+   },
+   "events": [
+    {
+     "ref": {
+      "invoke": "DoRandomChange"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "north",
+       "path": "gaugeValue",
+       "value": "$vm.Value1"
+      },
+      {
+       "op": "set",
+       "target": "south",
+       "path": "gaugeValue",
+       "value": "$vm.Value2"
+      }
+     ],
+     "at": 1000
+    },
+    {
+     "ref": {
+      "invoke": "DoRandomChange"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "north",
+       "path": "gaugeValue",
+       "value": "$vm.Value1"
+      },
+      {
+       "op": "set",
+       "target": "south",
+       "path": "gaugeValue",
+       "value": "$vm.Value2"
+      }
+     ],
+     "at": 1300
+    },
+    {
+     "ref": {
+      "invoke": "DoRandomChange"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "north",
+       "path": "gaugeValue",
+       "value": "$vm.Value1"
+      },
+      {
+       "op": "set",
+       "target": "south",
+       "path": "gaugeValue",
+       "value": "$vm.Value2"
+      }
+     ],
+     "at": 1600
+    },
+    {
+     "ref": {
+      "invoke": "DoRandomChange"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "north",
+       "path": "gaugeValue",
+       "value": "$vm.Value1"
+      },
+      {
+       "op": "set",
+       "target": "south",
+       "path": "gaugeValue",
+       "value": "$vm.Value2"
+      }
+     ],
+     "at": 1900
+    }
+   ]
+  }
+ },
+ "chart": "pie",
+ "initialRotation": -90,
+ "minValue": 0,
+ "maxValue": 100,
+ "maxAngle": 270,
+ "legendPosition": "bottom",
+ "series": [
+  {
+   "type": "gauge",
+   "id": "north",
+   "name": "North",
+   "gaugeValue": 50,
+   "dataLabelsPosition": "start"
+  },
+  {
+   "type": "gauge",
+   "id": "south",
+   "name": "South",
+   "gaugeValue": 80,
+   "dataLabelsPosition": "start"
+  }
+ ],
+ "$comment": "Gauge rings change value in place (the sample's GaugeValue bindings, random): a host updates the ring's ObservableValue at its slot. One change every 300 ms from t=1000 (overlapping transitions), every 50 ms frame compared."
+}

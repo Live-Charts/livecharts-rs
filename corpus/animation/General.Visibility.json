@@ -1,0 +1,125 @@
+{
+  "series": [
+    {
+      "type": "column",
+      "id": "s0",
+      "values": [
+        2,
+        5,
+        4,
+        3
+      ],
+      "isVisible": true
+    },
+    {
+      "type": "column",
+      "id": "s1",
+      "values": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "isVisible": true
+    },
+    {
+      "type": "column",
+      "id": "s2",
+      "values": [
+        4,
+        3,
+        2,
+        1
+      ],
+      "isVisible": true
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3700,
+        "step": 50
+      },
+      "events": [
+        {
+          "ref": {
+            "set": "Data.0.IsVisible",
+            "value": false
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "s0",
+              "path": "isVisible",
+              "value": false
+            }
+          ],
+          "at": 1000
+        },
+        {
+          "ref": {
+            "set": "Data.1.IsVisible",
+            "value": false
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "s1",
+              "path": "isVisible",
+              "value": false
+            }
+          ],
+          "at": 1300
+        },
+        {
+          "ref": {
+            "set": "Data.0.IsVisible",
+            "value": true
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "s0",
+              "path": "isVisible",
+              "value": true
+            }
+          ],
+          "at": 1600
+        },
+        {
+          "ref": {
+            "set": "Data.2.IsVisible",
+            "value": false
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "s2",
+              "path": "isVisible",
+              "value": false
+            }
+          ],
+          "at": 1900
+        },
+        {
+          "ref": {
+            "set": "Data.1.IsVisible",
+            "value": true
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "s1",
+              "path": "isVisible",
+              "value": true
+            }
+          ],
+          "at": 2200
+        }
+      ]
+    }
+  },
+  "$comment": "Toggle buttons flip a series' IsVisible (the bound PlotData.IsVisible): a host sets isVisible. One change every 300 ms from t=1000 (overlapping transitions), every 50 ms frame compared."
+}

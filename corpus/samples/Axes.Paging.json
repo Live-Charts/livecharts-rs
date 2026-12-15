@@ -1,0 +1,6 @@
+{
+  "zoomMode": "x",
+  "series": [{ "type": "column", "id": "values", "values": [120, 150, 135, 180, 210, 190, 240, 260, 230, 280] }],
+  "xAxes": [{ "type": "axis", "id": "x", "minLimit": null, "maxLimit": null }],
+  "test": { "crop": true, "inject": true }
+}

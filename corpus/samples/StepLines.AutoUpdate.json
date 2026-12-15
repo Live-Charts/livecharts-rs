@@ -1,0 +1,27 @@
+{
+  "test": {
+    "crop": true
+  },
+  "series": [
+    {
+      "type": "stepLine",
+      "name": "Ana",
+      "modelType": "observableValue",
+      "values": [
+        2,
+        5,
+        4
+      ]
+    },
+    {
+      "type": "stepLine",
+      "name": "Mary",
+      "modelType": "observableValue",
+      "values": [
+        5,
+        4,
+        1
+      ]
+    }
+  ]
+}

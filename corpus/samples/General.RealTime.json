@@ -1,0 +1,70 @@
+{
+  "series": [
+    {
+      "type": "line",
+      "id": "values",
+      "values": [
+        {
+          "dateTime": "2026-12-12T18:00:00",
+          "value": 4
+        },
+        {
+          "dateTime": "2026-12-12T18:00:00.1",
+          "value": 5
+        },
+        {
+          "dateTime": "2026-12-12T18:00:00.2",
+          "value": 4
+        }
+      ],
+      "modelType": "dateTimePoint",
+      "fill": null,
+      "geometryFill": null,
+      "geometryStroke": null
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "dateTimeAxis",
+      "id": "x",
+      "interval": "0:0:1",
+      "dateFormatter": "=(now() - value) / 10000000 < 1 ? 'now' : format((now() - value) / 10000000, 'N0') + 's ago'",
+      "animationsSpeed": 0,
+      "separatorsPaint": "#64B4B4B4",
+      "customSeparators": []
+    }
+  ],
+  "test": {
+    "steps": [
+      {
+        "wait": 800
+      },
+      {
+        "ref": {
+          "set": "IsReading",
+          "value": false
+        },
+        "wait": 500,
+        "spec": [
+          {
+            "op": "set",
+            "target": "values",
+            "path": "values",
+            "value": "$ref.0.0"
+          },
+          {
+            "op": "set",
+            "target": "x",
+            "path": "customSeparators",
+            "value": "$vm.Separators"
+          }
+        ]
+      },
+      {
+        "remeasure": true,
+        "wait": 100
+      }
+    ]
+  },
+  "$comment": "The sample streams with DateTime.Now: the test stops it (IsReading = false), gives the spec the frozen values and separators, then makes both measure at the same moment (its labels read the clock)."
+}

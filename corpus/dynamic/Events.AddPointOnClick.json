@@ -1,0 +1,66 @@
+{
+ "$comment": "Event channel: the host forwards pointer input; the pointerDown event carries data coordinates; the host's handler appends a point with the update API.",
+ "id": "chart",
+ "tooltipPosition": "hidden",
+ "series": [
+  {
+   "type": "line",
+   "id": "points",
+   "values": [
+    [
+     0,
+     5
+    ],
+    [
+     3,
+     8
+    ],
+    [
+     7,
+     9
+    ]
+   ],
+   "fill": null,
+   "dataPadding": [
+    5,
+    5
+   ]
+  }
+ ],
+ "test": {
+  "steps": [
+   {
+    "click": [
+     600,
+     400
+    ]
+   },
+   {
+    "click": [
+     250,
+     150
+    ]
+   },
+   {
+    "click": [
+     800,
+     120
+    ]
+   }
+  ]
+ },
+ "on": {
+  "pointerDown": [
+   {
+    "op": "append",
+    "target": "points",
+    "values": [
+     [
+      "=event.data.0",
+      "=event.data.1"
+     ]
+    ]
+   }
+  ]
+ }
+}

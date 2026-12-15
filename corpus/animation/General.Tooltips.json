@@ -1,0 +1,166 @@
+{
+  "id": "chart",
+  "tooltipPosition": "top",
+  "series": [
+    {
+      "type": "column",
+      "name": "Sales",
+      "values": [
+        3,
+        7,
+        3,
+        1,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "type": "line",
+      "name": "Customers",
+      "values": [
+        2,
+        1,
+        3,
+        5,
+        3,
+        4,
+        6
+      ]
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3400,
+        "step": 50
+      },
+      "events": [
+        {
+          "at": 1000,
+          "move": [
+            450,
+            300
+          ]
+        },
+        {
+          "at": 1300,
+          "move": [
+            300,
+            250
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "bottom"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "bottom"
+            }
+          ]
+        },
+        {
+          "at": 1600,
+          "move": [
+            600,
+            300
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "right"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "right"
+            }
+          ]
+        },
+        {
+          "at": 1900,
+          "move": [
+            200,
+            300
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "left"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "left"
+            }
+          ]
+        },
+        {
+          "at": 2200,
+          "move": [
+            450,
+            200
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "center"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "center"
+            }
+          ]
+        },
+        {
+          "at": 2500,
+          "move": [
+            520,
+            300
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "hidden"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "hidden"
+            }
+          ]
+        },
+        {
+          "at": 2800,
+          "move": [
+            350,
+            300
+          ],
+          "ref": {
+            "set": "SelectedPosition",
+            "value": "top"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "chart",
+              "path": "tooltipPosition",
+              "value": "top"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "$comment": "The ComboBox sets the chart's TooltipPosition (the view model's SelectedPosition): a host sets tooltipPosition; after each change the pointer moves to another point so the tooltip opens there. One change every 300 ms from t=1000 (overlapping tooltip transitions), every 50 ms frame compared."
+}

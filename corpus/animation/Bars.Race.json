@@ -1,0 +1,282 @@
+{
+  "$comment": "Animation of keyed updates: three races at fixed animation times (1000, 1300, 1600 ms, overlapping transitions). The sample's pilots get new values and are re-sorted (the same objects); the spec gets a keyed set of values in the new order. Bars must slide to their new places identically, frame by frame.",
+  "id": "chart",
+  "tooltipPosition": "hidden",
+  "series": [
+    {
+      "type": "row",
+      "id": "race",
+      "key": "name",
+      "values": [
+        {
+          "name": "Tsunoda",
+          "value": 500,
+          "color": "#2196f3"
+        },
+        {
+          "name": "Sainz",
+          "value": 450,
+          "color": "#f44336"
+        },
+        {
+          "name": "Riccardo",
+          "value": 520,
+          "color": "#8bc34a"
+        },
+        {
+          "name": "Bottas",
+          "value": 550,
+          "color": "#00bcd4"
+        },
+        {
+          "name": "Perez",
+          "value": 660,
+          "color": "#3f51b5"
+        },
+        {
+          "name": "Verstapen",
+          "value": 920,
+          "color": "#ffc107"
+        },
+        {
+          "name": "Hamilton",
+          "value": 1000,
+          "color": "#009688"
+        }
+      ],
+      "pointStyle": {
+        "fill": "{model.color}"
+      },
+      "dataLabelsFormatter": "{model.name}",
+      "showDataLabels": true,
+      "dataLabelsPosition": "end",
+      "dataLabelsTranslate": [
+        -1,
+        0
+      ],
+      "maxBarWidth": 50,
+      "padding": 10
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "axis",
+      "separatorsPaint": "#dcdcdc"
+    }
+  ],
+  "yAxes": [
+    {
+      "type": "axis",
+      "isVisible": false
+    }
+  ],
+  "test": {
+    "animation": {
+      "setup": [
+        {
+          "set": "IsReading",
+          "value": false
+        }
+      ],
+      "frames": {
+        "from": 0,
+        "to": 2600,
+        "step": 50
+      },
+      "events": [
+        {
+          "at": 1000,
+          "ref": {
+            "update": "Data",
+            "where": {
+              "Name": "Sainz"
+            },
+            "fields": {
+              "Value": 900
+            }
+          }
+        },
+        {
+          "at": 1000,
+          "ref": {
+            "update": "Data",
+            "where": {
+              "Name": "Tsunoda"
+            },
+            "fields": {
+              "Value": 700
+            }
+          }
+        },
+        {
+          "at": 1000,
+          "ref": {
+            "sort": "Data",
+            "by": "Value"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "race",
+              "path": "values",
+              "value": [
+                {
+                  "name": "Riccardo",
+                  "value": 520
+                },
+                {
+                  "name": "Bottas",
+                  "value": 550
+                },
+                {
+                  "name": "Perez",
+                  "value": 660
+                },
+                {
+                  "name": "Tsunoda",
+                  "value": 700
+                },
+                {
+                  "name": "Sainz",
+                  "value": 900
+                },
+                {
+                  "name": "Verstapen",
+                  "value": 920
+                },
+                {
+                  "name": "Hamilton",
+                  "value": 1000
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "at": 1300,
+          "ref": {
+            "update": "Data",
+            "where": {
+              "Name": "Bottas"
+            },
+            "fields": {
+              "Value": 1100
+            }
+          }
+        },
+        {
+          "at": 1300,
+          "ref": {
+            "update": "Data",
+            "where": {
+              "Name": "Perez"
+            },
+            "fields": {
+              "Value": 950
+            }
+          }
+        },
+        {
+          "at": 1300,
+          "ref": {
+            "sort": "Data",
+            "by": "Value"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "race",
+              "path": "values",
+              "value": [
+                {
+                  "name": "Riccardo",
+                  "value": 520
+                },
+                {
+                  "name": "Tsunoda",
+                  "value": 700
+                },
+                {
+                  "name": "Sainz",
+                  "value": 900
+                },
+                {
+                  "name": "Verstapen",
+                  "value": 920
+                },
+                {
+                  "name": "Perez",
+                  "value": 950
+                },
+                {
+                  "name": "Hamilton",
+                  "value": 1000
+                },
+                {
+                  "name": "Bottas",
+                  "value": 1100
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "at": 1600,
+          "ref": {
+            "update": "Data",
+            "where": {
+              "Name": "Riccardo"
+            },
+            "fields": {
+              "Value": 1200
+            }
+          }
+        },
+        {
+          "at": 1600,
+          "ref": {
+            "sort": "Data",
+            "by": "Value"
+          },
+          "spec": [
+            {
+              "op": "set",
+              "target": "race",
+              "path": "values",
+              "value": [
+                {
+                  "name": "Tsunoda",
+                  "value": 700
+                },
+                {
+                  "name": "Sainz",
+                  "value": 900
+                },
+                {
+                  "name": "Verstapen",
+                  "value": 920
+                },
+                {
+                  "name": "Perez",
+                  "value": 950
+                },
+                {
+                  "name": "Hamilton",
+                  "value": 1000
+                },
+                {
+                  "name": "Bottas",
+                  "value": 1100
+                },
+                {
+                  "name": "Riccardo",
+                  "value": 1200
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

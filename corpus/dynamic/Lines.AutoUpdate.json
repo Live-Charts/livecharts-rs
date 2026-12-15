@@ -1,0 +1,131 @@
+{
+  "$comment": "Update API: append / remove / set values / addSeries / removeSeries, step by step against the real sample's buttons.",
+  "id": "chart",
+  "series": [
+    {
+      "type": "line",
+      "id": "ana",
+      "name": "Ana",
+      "modelType": "observableValue",
+      "values": [
+        2,
+        5,
+        4
+      ]
+    },
+    {
+      "type": "line",
+      "id": "mary",
+      "name": "Mary",
+      "modelType": "observableValue",
+      "values": [
+        5,
+        4,
+        1
+      ]
+    }
+  ],
+  "test": {
+    "crop": true,
+    "steps": [
+      {
+        "ref": {
+          "invoke": "AddItem"
+        },
+        "spec": [
+          {
+            "op": "append",
+            "target": "ana",
+            "values": [
+              "$ref.0.0.-1"
+            ]
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "AddItem"
+        },
+        "spec": [
+          {
+            "op": "append",
+            "target": "ana",
+            "values": [
+              "$ref.0.0.-1"
+            ]
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "RemoveItem"
+        },
+        "spec": [
+          {
+            "op": "remove",
+            "target": "ana",
+            "index": 0
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "ReplaceItem"
+        },
+        "spec": [
+          {
+            "op": "replace",
+            "target": "ana",
+            "index": "$changed.0.0",
+            "value": "$changedItem.0.0"
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "AddSeries"
+        },
+        "spec": [
+          {
+            "op": "addSeries",
+            "target": "chart",
+            "value": {
+              "type": "line",
+              "id": "user2",
+              "name": "User #2",
+              "values": "$ref.0.2"
+            }
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "AddSeries"
+        },
+        "spec": [
+          {
+            "op": "addSeries",
+            "target": "chart",
+            "value": {
+              "type": "line",
+              "name": "User #3",
+              "values": "$ref.0.3"
+            }
+          }
+        ]
+      },
+      {
+        "ref": {
+          "invoke": "RemoveSeries"
+        },
+        "spec": [
+          {
+            "op": "removeSeries",
+            "target": "chart",
+            "series": -1
+          }
+        ]
+      }
+    ]
+  }
+}

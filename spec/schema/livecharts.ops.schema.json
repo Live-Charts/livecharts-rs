@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://livecharts.dev/schema/livecharts.ops.schema.json",
+  "title": "LiveCharts update operations",
+  "description": "Operations a host sends after the first render (SPEC.md section 5a). A JSON array applies several in order.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/op"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/op"
+      }
+    }
+  ],
+  "$defs": {
+    "target": {
+      "type": "string",
+      "description": "the \u0022id\u0022 of a chart, series, axis, section or visual"
+    },
+    "if": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "false skips the operation (host-evaluated condition)"
+    },
+    "op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "set"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "path": {
+              "type": "string",
+              "description": "property path: \u0022values\u0022, \u0022fill\u0022, \u0022xAxes.0.minLimit\u0022"
+            },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "values"
+          ],
+          "properties": {
+            "op": {
+              "const": "append"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "values": {
+              "type": "array"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "index",
+            "values"
+          ],
+          "properties": {
+            "op": {
+              "const": "insert"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "values": {
+              "type": "array"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target"
+          ],
+          "properties": {
+            "op": {
+              "const": "remove"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "index": {
+              "type": "integer",
+              "description": "negative = from the end"
+            },
+            "count": {
+              "type": "integer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "index",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "fields"
+          ],
+          "properties": {
+            "op": {
+              "const": "update"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "key": {},
+            "fields": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target"
+          ],
+          "properties": {
+            "op": {
+              "const": "clear"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "addSeries"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "value": {
+              "$ref": "livecharts.schema.json#/$defs/series"
+            },
+            "index": {
+              "type": "integer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "series"
+          ],
+          "properties": {
+            "op": {
+              "const": "removeSeries"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "series": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "index",
+            "set"
+          ],
+          "properties": {
+            "op": {
+              "const": "style"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "set": {
+              "type": "object",
+              "description": "visual properties of one point (fill, stroke...); null restores the series paint"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "set"
+          ],
+          "properties": {
+            "op": {
+              "const": "state"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "set": {
+              "type": "object",
+              "description": "state values to change"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "target",
+            "name"
+          ],
+          "properties": {
+            "op": {
+              "const": "command"
+            },
+            "target": {
+              "$ref": "#/$defs/target"
+            },
+            "if": {
+              "$ref": "#/$defs/if"
+            },
+            "name": {
+              "enum": [
+                "rotateTo",
+                "pixelsToData",
+                "dataToPixels"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "longitude": {
+                  "type": "number"
+                },
+                "latitude": {
+                  "type": "number"
+                },
+                "durationMs": {
+                  "type": "integer"
+                },
+                "point": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "xAxis": {
+                  "type": "integer"
+                },
+                "yAxis": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

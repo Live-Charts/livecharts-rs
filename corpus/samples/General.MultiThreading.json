@@ -1,0 +1,44 @@
+{
+  "series": [
+    {
+      "type": "line",
+      "id": "values",
+      "values": [
+        0,
+        3,
+        -2,
+        5,
+        1,
+        8,
+        4,
+        9
+      ],
+      "geometryFill": null,
+      "geometryStroke": null,
+      "lineSmoothness": 0
+    }
+  ],
+  "test": {
+    "steps": [
+      {
+        "wait": 800
+      },
+      {
+        "ref": {
+          "set": "IsReading",
+          "value": false
+        },
+        "wait": 500,
+        "spec": [
+          {
+            "op": "set",
+            "target": "values",
+            "path": "values",
+            "value": "$ref.0.0"
+          }
+        ]
+      }
+    ]
+  },
+  "$comment": "The sample streams forever from 10 threads: the test stops it (IsReading = false) and gives the spec the frozen values."
+}

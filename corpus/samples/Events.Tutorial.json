@@ -1,0 +1,8 @@
+{
+  "id": "chart",
+  "findingStrategy": "exactMatch",
+  "series": [
+    { "type": "column", "values": [1, 5, 4, 3], "stroke": "#00000000" },
+    { "type": "column", "values": [3, 2, 6, 2], "stroke": "#00000000" }
+  ]
+}

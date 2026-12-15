@@ -1,0 +1,185 @@
+{
+ "$comment": "Two linked charts through the event channel: dragging on the navigator emits pointerMove with data coordinates; the host's handler moves the thumb section and the main chart's visible range (update API). The same logic the sample's view model runs in C#. Like the sample, the main chart's updateStarted copies its limits into the thumb; the sample starts with limits 0..0 (MinX/MaxX are double, not double?), so its thumb collapses and dragging cannot widen it - the spec reproduces that faithfully.",
+ "layout": {
+  "rows": [
+   "*",
+   "100"
+  ]
+ },
+ "charts": [
+  {
+   "id": "main",
+   "drawMargin": [
+    100,
+    null,
+    50,
+    null
+   ],
+   "zoomMode": "x",
+   "series": [
+    {
+     "type": "line",
+     "values": [
+      [
+       0,
+       1000
+      ],
+      [
+       1,
+       1010
+      ],
+      [
+       2,
+       1005
+      ]
+     ],
+     "geometryStroke": null,
+     "geometryFill": null,
+     "dataPadding": [
+      0,
+      1
+     ]
+    }
+   ],
+   "xAxes": [
+    {
+     "type": "axis",
+     "id": "mainX",
+     "minLimit": 0,
+     "maxLimit": 0
+    }
+   ]
+  },
+  {
+   "id": "scroll",
+   "drawMargin": [
+    100,
+    null,
+    50,
+    null
+   ],
+   "tooltipPosition": "hidden",
+   "series": [
+    {
+     "type": "line",
+     "values": [
+      [
+       0,
+       1000
+      ],
+      [
+       1,
+       1010
+      ],
+      [
+       2,
+       1005
+      ]
+     ],
+     "geometryStroke": null,
+     "geometryFill": null,
+     "dataPadding": [
+      0,
+      1
+     ]
+    }
+   ],
+   "xAxes": [
+    {
+     "type": "axis",
+     "isVisible": false
+    }
+   ],
+   "yAxes": [
+    {
+     "type": "axis",
+     "isVisible": false
+    }
+   ],
+   "sections": [
+    {
+     "type": "section",
+     "id": "thumb",
+     "xi": 0,
+     "xj": 100,
+     "fill": "#64FFCDD2"
+    }
+   ]
+  }
+ ],
+ "test": {
+  "inject": true,
+  "steps": [
+   {
+    "drag": [
+     [
+      300,
+      550
+     ],
+     [
+      520,
+      560
+     ]
+    ]
+   },
+   {
+    "drag": [
+     [
+      520,
+      560
+     ],
+     [
+      700,
+      540
+     ]
+    ]
+   }
+  ]
+ },
+ "on": {
+  "pointerMove@scroll": [
+   {
+    "op": "set",
+    "if": "=event.pressed",
+    "target": "thumb",
+    "path": "xi",
+    "value": "=min(max(event.data.0 - (ids.thumb.xj - ids.thumb.xi) / 2, 0), 499 - (ids.thumb.xj - ids.thumb.xi))"
+   },
+   {
+    "op": "set",
+    "if": "=event.pressed",
+    "target": "thumb",
+    "path": "xj",
+    "value": "=min(max(event.data.0 - (ids.thumb.xj - ids.thumb.xi) / 2, 0), 499 - (ids.thumb.xj - ids.thumb.xi)) + (ids.thumb.xj - ids.thumb.xi)"
+   },
+   {
+    "op": "set",
+    "if": "=event.pressed",
+    "target": "mainX",
+    "path": "minLimit",
+    "value": "=min(max(event.data.0 - (ids.thumb.xj - ids.thumb.xi) / 2, 0), 499 - (ids.thumb.xj - ids.thumb.xi))"
+   },
+   {
+    "op": "set",
+    "if": "=event.pressed",
+    "target": "mainX",
+    "path": "maxLimit",
+    "value": "=min(max(event.data.0 - (ids.thumb.xj - ids.thumb.xi) / 2, 0), 499 - (ids.thumb.xj - ids.thumb.xi)) + (ids.thumb.xj - ids.thumb.xi)"
+   }
+  ],
+  "updateStarted@main": [
+   {
+    "op": "set",
+    "target": "thumb",
+    "path": "xi",
+    "value": "=if(isNull(ids.mainX.minLimit), 0, ids.mainX.minLimit)"
+   },
+   {
+    "op": "set",
+    "target": "thumb",
+    "path": "xj",
+    "value": "=if(isNull(ids.mainX.maxLimit), 100, ids.mainX.maxLimit)"
+   }
+  ]
+ }
+}

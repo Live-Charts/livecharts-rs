@@ -1,0 +1,118 @@
+{
+  "$comment": "Update API on a pie: add slices (series), change every value in place (animates), remove the last slice. Animated: one update every 300 ms from t=1000 on the controlled clock (overlapping transitions), every 50 ms frame compared.",
+  "chart": "pie",
+  "id": "chart",
+  "series": [
+    {
+      "type": "pie",
+      "id": "ana",
+      "name": "Ana",
+      "modelType": "observableValue",
+      "values": [
+        2
+      ]
+    },
+    {
+      "type": "pie",
+      "id": "juan",
+      "name": "Juan",
+      "modelType": "observableValue",
+      "values": [
+        8
+      ]
+    }
+  ],
+  "test": {
+    "crop": true,
+    "animation": {
+      "frames": {
+        "from": 0,
+        "to": 3400,
+        "step": 50
+      },
+      "events": [
+        {
+          "at": 1000,
+          "ref": {
+            "invoke": "AddSeries"
+          },
+          "spec": [
+            {
+              "op": "addSeries",
+              "target": "chart",
+              "value": {
+                "type": "pie",
+                "id": "s2",
+                "name": "Slice #2",
+                "values": "$ref.0.2"
+              }
+            }
+          ]
+        },
+        {
+          "at": 1300,
+          "ref": {
+            "invoke": "AddSeries"
+          },
+          "spec": [
+            {
+              "op": "addSeries",
+              "target": "chart",
+              "value": {
+                "type": "pie",
+                "id": "s3",
+                "name": "Slice #3",
+                "values": "$ref.0.3"
+              }
+            }
+          ]
+        },
+        {
+          "at": 1600,
+          "ref": {
+            "invoke": "UpdateAll"
+          },
+          "spec": [
+            {
+              "op": "update",
+              "target": "ana",
+              "index": 0,
+              "fields": "$ref.0.0.0"
+            },
+            {
+              "op": "update",
+              "target": "juan",
+              "index": 0,
+              "fields": "$ref.0.1.0"
+            },
+            {
+              "op": "update",
+              "target": "s2",
+              "index": 0,
+              "fields": "$ref.0.2.0"
+            },
+            {
+              "op": "update",
+              "target": "s3",
+              "index": 0,
+              "fields": "$ref.0.3.0"
+            }
+          ]
+        },
+        {
+          "at": 1900,
+          "ref": {
+            "invoke": "RemoveSeries"
+          },
+          "spec": [
+            {
+              "op": "removeSeries",
+              "target": "chart",
+              "series": -1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+ "layout": {
+  "rows": [
+   "300",
+   "20",
+   "300"
+  ]
+ },
+ "charts": [
+  {
+   "chart": "cartesian",
+   "row": 0,
+   "series": [
+    {
+     "type": "line",
+     "name": "Juana",
+     "values": [
+      {
+       "value": 2
+      },
+      {
+       "value": 5
+      },
+      {
+       "value": 4
+      }
+     ]
+    },
+    {
+     "type": "line",
+     "name": "Pedro",
+     "values": [
+      {
+       "value": 5
+      },
+      {
+       "value": 4
+      },
+      {
+       "value": 1
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "chart": "cartesian",
+   "row": 2,
+   "series": [
+    {
+     "type": "line",
+     "name": "Charles",
+     "values": [
+      {
+       "value": 3
+      },
+      {
+       "value": 6
+      },
+      {
+       "value": 2
+      }
+     ]
+    },
+    {
+     "type": "line",
+     "name": "Margarita",
+     "values": [
+      {
+       "value": 4
+      },
+      {
+       "value": 2
+      },
+      {
+       "value": 5
+      }
+     ]
+    },
+    {
+     "type": "line",
+     "name": "Ana",
+     "values": [
+      {
+       "value": 5
+      },
+      {
+       "value": 7
+      },
+      {
+       "value": 3
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "test": {
+  "crop": true
+ }
+}

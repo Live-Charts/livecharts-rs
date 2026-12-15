@@ -1,0 +1,21 @@
+{
+  "$comment": "Update API on series properties: paints, smoothness, geometry size and a new values instance, step by step against the sample's buttons (its colors are random: they come from the view model).",
+  "series": [{
+    "type": "line", "id": "line",
+    "values": [-2, -1, 3, 5, 3, 4, 6],
+    "stroke": "#000", "fill": "#30000000", "geometryStroke": "#000", "geometryFill": "#30000000",
+    "lineSmoothness": 0.5, "geometrySize": 20
+  }],
+  "test": {
+    "crop": true,
+    "steps": [
+      { "ref": { "invoke": "IncreaseLineSmoothness" }, "spec": [{ "op": "set", "target": "line", "path": "lineSmoothness", "value": "$vm.Smoothness" }] },
+      { "ref": { "invoke": "IncreaseGeometrySize" }, "spec": [{ "op": "set", "target": "line", "path": "geometrySize", "value": "$vm.GeometrySize" }] },
+      { "ref": { "invoke": "NewStroke" }, "spec": [{ "op": "set", "target": "line", "path": "stroke", "value": "$vm.Stroke" }] },
+      { "ref": { "invoke": "NewFill" }, "spec": [{ "op": "set", "target": "line", "path": "fill", "value": "$vm.Fill" }] },
+      { "ref": { "invoke": "NewGeometryFill" }, "spec": [{ "op": "set", "target": "line", "path": "geometryFill", "value": "$vm.GeometryFill" }] },
+      { "ref": { "invoke": "NewGeometryStroke" }, "spec": [{ "op": "set", "target": "line", "path": "geometryStroke", "value": "$vm.GeometryStroke" }] },
+      { "ref": { "invoke": "ChangeValuesInstance" }, "spec": [{ "op": "set", "target": "line", "path": "values", "value": "$ref.0.0" }] }
+    ]
+  }
+}

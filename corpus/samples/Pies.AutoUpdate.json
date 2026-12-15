@@ -1,0 +1,9 @@
+{
+  "test": { "crop": true },
+  "chart": "pie",
+  "id": "chart",
+  "series": [
+    { "type": "pie", "name": "Ana", "modelType": "observableValue", "values": [2] },
+    { "type": "pie", "name": "Juan", "modelType": "observableValue", "values": [8] }
+  ]
+}

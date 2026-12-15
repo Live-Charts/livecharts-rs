@@ -1,0 +1,100 @@
+{
+ "$comment": "Per-point styling from events: hovered points get a black stroke (cleared when they stop being hovered), clicked points a yellow fill - the sample's view-model code as host handlers using the 'style' op and 'forEach'.",
+ "id": "chart",
+ "findingStrategy": "exactMatch",
+ "series": [
+  {
+   "type": "column",
+   "id": "s1",
+   "values": [
+    1,
+    5,
+    4,
+    3
+   ],
+   "stroke": "#00000000"
+  },
+  {
+   "type": "column",
+   "id": "s2",
+   "values": [
+    3,
+    2,
+    6,
+    2
+   ],
+   "stroke": "#00000000"
+  }
+ ],
+ "test": {
+  "steps": [
+   {
+    "move": [
+     330,
+     300
+    ]
+   },
+   {
+    "click": [
+     330,
+     300
+    ]
+   },
+   {
+    "move": [
+     580,
+     300
+    ]
+   },
+   {
+    "click": [
+     580,
+     300
+    ]
+   },
+   {
+    "move": [
+     790,
+     480
+    ]
+   }
+  ]
+ },
+ "on": {
+  "hoveredPointsChanged": [
+   {
+    "op": "style",
+    "forEach": "=event.points",
+    "target": "=item.series",
+    "index": "=item.index",
+    "set": {
+     "stroke": {
+      "type": "solid",
+      "color": "#000000",
+      "strokeThickness": 3
+     }
+    }
+   },
+   {
+    "op": "style",
+    "forEach": "=event.previous",
+    "target": "=item.series",
+    "index": "=item.index",
+    "set": {
+     "stroke": null
+    }
+   }
+  ],
+  "pointerDown": [
+   {
+    "op": "style",
+    "forEach": "=event.points",
+    "target": "=item.series",
+    "index": "=item.index",
+    "set": {
+     "fill": "#ffff00"
+    }
+   }
+  ]
+ }
+}

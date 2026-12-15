@@ -1,0 +1,6 @@
+{
+  "series": [{ "type": "column", "values": [2, 3, 8] }],
+  "xAxes": [{ "type": "axis", "id": "x", "name": "X axis", "textSize": 20, "position": "end", "labelsPaint": "#f00", "separatorsPaint": "#f00" }],
+  "yAxes": [{ "type": "axis", "id": "y", "name": "Y axis", "textSize": 20, "position": "end", "labelsPaint": "#f00", "separatorsPaint": "#f00" }],
+  "test": { "crop": true }
+}

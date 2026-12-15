@@ -1,0 +1,18 @@
+{
+  "series": [{
+    "type": "line",
+    "modelType": "object",
+    "values": [
+      { "x": 1, "y": 1 }, { "x": 2, "y": 10 }, { "x": 3, "y": 100 }, { "x": 4, "y": 1000 },
+      { "x": 5, "y": 10000 }, { "x": 6, "y": 100000 }, { "x": 7, "y": 1000000 }, { "x": 8, "y": 10000000 }
+    ],
+    "mapping": { "x": "=model.x", "y": "=log(model.y, 10)" }
+  }],
+  "yAxes": [{
+    "type": "logarithmicAxis",
+    "logBase": 10,
+    "separatorsPaint": "#64b4b4b4",
+    "subseparatorsPaint": { "type": "solid", "color": "#64b4b4b4", "strokeThickness": 0.5 },
+    "subseparatorsCount": 9
+  }]
+}

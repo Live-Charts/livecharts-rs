@@ -1,0 +1,94 @@
+{
+  "test": {
+    "steps": [
+      {
+        "wait": 1200
+      },
+      {
+        "ref": {
+          "set": "IsReading",
+          "value": false
+        },
+        "wait": 400,
+        "spec": [
+          {
+            "op": "set",
+            "target": "race",
+            "path": "values",
+            "value": "$ref.0.0"
+          }
+        ]
+      }
+    ]
+  },
+  "tooltipPosition": "hidden",
+  "series": [
+    {
+      "type": "row",
+      "key": "name",
+      "values": [
+        {
+          "name": "Tsunoda",
+          "value": 500,
+          "color": "#2196F3"
+        },
+        {
+          "name": "Sainz",
+          "value": 450,
+          "color": "#F44336"
+        },
+        {
+          "name": "Riccardo",
+          "value": 520,
+          "color": "#8BC34A"
+        },
+        {
+          "name": "Bottas",
+          "value": 550,
+          "color": "#00BCD4"
+        },
+        {
+          "name": "Perez",
+          "value": 660,
+          "color": "#3F51B5"
+        },
+        {
+          "name": "Verstapen",
+          "value": 920,
+          "color": "#FFC107"
+        },
+        {
+          "name": "Hamilton",
+          "value": 1000,
+          "color": "#009688"
+        }
+      ],
+      "dataLabelsFormatter": "{model.name}",
+      "showDataLabels": true,
+      "dataLabelsPosition": "end",
+      "dataLabelsTranslate": [
+        -1,
+        0
+      ],
+      "maxBarWidth": 50,
+      "padding": 10,
+      "pointStyle": {
+        "fill": "{model.color}"
+      },
+      "id": "race"
+    }
+  ],
+  "xAxes": [
+    {
+      "type": "axis",
+      "separatorsPaint": "#dcdcdc"
+    }
+  ],
+  "yAxes": [
+    {
+      "type": "axis",
+      "isVisible": false
+    }
+  ],
+  "$comment": "The sample keeps updating on its own: the test stops its loop (IsReading = false) and gives the spec the final values with a keyed set, which keeps the colors."
+}

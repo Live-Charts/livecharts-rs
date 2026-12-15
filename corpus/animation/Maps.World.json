@@ -1,0 +1,155 @@
+{
+ "chart": "map",
+ "id": "map",
+ "mapProjection": "mercator",
+ "legendPosition": "right",
+ "title": {
+  "type": "label",
+  "text": "World population by country",
+  "textSize": 20,
+  "padding": 12
+ },
+ "legend": {
+  "type": "heatLegend",
+  "badgePadding": [
+   20,
+   16,
+   8,
+   16
+  ]
+ },
+ "series": [
+  {
+   "type": "heatLand",
+   "id": "lands",
+   "lands": [
+    {
+     "name": "bra",
+     "value": 13
+    },
+    {
+     "name": "mex",
+     "value": 10
+    },
+    {
+     "name": "usa",
+     "value": 15
+    },
+    {
+     "name": "can",
+     "value": 8
+    },
+    {
+     "name": "ind",
+     "value": 12
+    },
+    {
+     "name": "deu",
+     "value": 13
+    },
+    {
+     "name": "jpn",
+     "value": 15
+    },
+    {
+     "name": "chn",
+     "value": 14
+    },
+    {
+     "name": "rus",
+     "value": 11
+    },
+    {
+     "name": "fra",
+     "value": 8
+    },
+    {
+     "name": "esp",
+     "value": 7
+    },
+    {
+     "name": "kor",
+     "value": 10
+    },
+    {
+     "name": "zaf",
+     "value": 12
+    },
+    {
+     "name": "are",
+     "value": 13
+    }
+   ]
+  }
+ ],
+ "test": {
+  "inject": true,
+  "animation": {
+   "follow": true,
+   "frames": {
+    "from": 0,
+    "to": 3400,
+    "step": 50
+   },
+   "events": [
+    {
+     "at": 1000,
+     "ref": {
+      "invoke": "ToggleBrazil"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "lands",
+       "path": "lands",
+       "value": "$ref.0.0"
+      }
+     ]
+    },
+    {
+     "at": 1400,
+     "ref": {
+      "invoke": "ToggleBrazil"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "lands",
+       "path": "lands",
+       "value": "$ref.0.0"
+      }
+     ]
+    },
+    {
+     "at": 1800,
+     "ref": {
+      "invoke": "ToggleBrazil"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "lands",
+       "path": "lands",
+       "value": "$ref.0.0"
+      }
+     ]
+    },
+    {
+     "at": 2200,
+     "ref": {
+      "invoke": "ToggleBrazil"
+     },
+     "spec": [
+      {
+       "op": "set",
+       "target": "lands",
+       "path": "lands",
+       "value": "$ref.0.0"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "$comment": "ToggleBrazil assigns new Lands without / with Brazil (a host sets the series' lands); meanwhile the sample randomizes every land value every 500 ms by itself, mirrored to the spec by follow as in-place updates. Every 50 ms frame compared."
+}
