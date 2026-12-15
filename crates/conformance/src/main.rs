@@ -125,13 +125,17 @@ fn run(args: &Args) -> i32 {
     }
     let mut results = Map::new();
     let mut outcomes: BTreeMap<(String, String), Outcome> = BTreeMap::new();
-    println!("{:<48} {:<22} {:<22} {:<22}", "spec", "settled", "hover", "anim");
+    println!("{:<48} {:<22} {:<22} {:<22} {:<22}", "spec", "settled", "hover", "anim", "steps");
     for name in &names {
         let r = refs::load(&refs_dir, name).unwrap_or_else(|e| fail(e));
         let json = refs::spec_json(&corpus, name).unwrap_or_else(|e| fail(e));
         let mut suites = Map::new();
         let mut cells = Vec::new();
         for suite in refs::SUITES {
+            if !r.has(suite) {
+                cells.push("-".to_string());
+                continue;
+            }
             let o = drive::run(&r, suite, &json, &table);
             let (frames, passed, detail) = match &o {
                 Outcome::Pass { frames } => (*frames, *frames, String::new()),
@@ -148,7 +152,7 @@ fn run(args: &Args) -> i32 {
             );
             outcomes.insert((name.clone(), suite.to_string()), o);
         }
-        println!("{name:<48} {:<22} {:<22} {:<22}", cells[0], cells[1], cells[2]);
+        println!("{name:<48} {:<22} {:<22} {:<22} {:<22}", cells[0], cells[1], cells[2], cells[3]);
         results.insert(name.clone(), Value::Object(suites));
     }
 

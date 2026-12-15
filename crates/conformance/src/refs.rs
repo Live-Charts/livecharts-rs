@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const FOLDERS: [&str; 4] = ["samples", "dynamic", "animation", "perf"];
-pub const SUITES: [&str; 3] = ["settled", "hover", "anim"];
+pub const SUITES: [&str; 4] = ["settled", "hover", "anim", "steps"];
 
 pub struct Reference {
     pub name: String,
@@ -27,6 +27,12 @@ impl Reference {
             .flatten()
             .filter_map(|f| f["key"].as_str().map(String::from))
             .collect()
+    }
+
+    /// Whether the references have the suite: every spec has settled, hover and anim; only the specs with
+    /// `test.steps` have steps.
+    pub fn has(&self, suite: &str) -> bool {
+        self.doc["suites"].get(suite).is_some()
     }
 
     /// The oracle's error for a suite, if it failed (the spec cannot be judged on that suite).

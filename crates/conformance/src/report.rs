@@ -156,6 +156,9 @@ fn gate(base: Option<(f64, f64)>, head: Option<(f64, f64)>) -> (String, Option<b
     }
 }
 
+/// The suites of a spec: settled, hover and anim for every spec, steps for the specs with `test.steps`.
+const SUITES: [&str; 4] = ["settled", "hover", "anim", "steps"];
+
 pub fn build(i: &Inputs) -> Report {
     let mut md = String::new();
     let mut regressions = Vec::new();
@@ -181,7 +184,8 @@ pub fn build(i: &Inputs) -> Report {
     let total_specs = i.head["specs"].as_object().map(|o| o.len()).unwrap_or(0);
     let _ = writeln!(
         md,
-        "\n{} specs, 3 suites each (settled, hover, anim). A suite passes when every frame is equal, bit for bit.",
+        "\n{} specs, 3 suites each (settled, hover, anim), and a steps suite for the specs with `test.steps`. A suite \
+         passes when every frame is equal, bit for bit.",
         total_specs
     );
 
@@ -189,7 +193,7 @@ pub fn build(i: &Inputs) -> Report {
     let mut lost = Vec::new();
     let specs: BTreeSet<String> = i.head["specs"].as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect();
     for spec in &specs {
-        for suite in ["settled", "hover", "anim"] {
+        for suite in SUITES {
             let now = outcome(Some(&i.head), spec, suite);
             let before = outcome(i.base.as_ref(), spec, suite);
             if now == "pass" && before != "pass" {
@@ -210,7 +214,7 @@ pub fn build(i: &Inputs) -> Report {
     }
     let fails: Vec<String> = specs
         .iter()
-        .flat_map(|s| ["settled", "hover", "anim"].map(|x| (s.clone(), x)))
+        .flat_map(|s| SUITES.map(|x| (s.clone(), x)))
         .filter(|(s, x)| outcome(Some(&i.head), s, x) == "FAIL")
         .map(|(s, x)| format!("`{s}` {x}: {}", i.head["specs"][&s][x]["detail"].as_str().unwrap_or("")))
         .collect();
@@ -222,15 +226,16 @@ pub fn build(i: &Inputs) -> Report {
     }
     let _ = writeln!(
         md,
-        "\n<details><summary>Every spec</summary>\n\n| spec | settled | hover | anim |\n|---|---|---|---|"
+        "\n<details><summary>Every spec</summary>\n\n| spec | settled | hover | anim | steps |\n|---|---|---|---|---|"
     );
     for spec in &specs {
         let _ = writeln!(
             md,
-            "| `{spec}` | {} | {} | {} |",
+            "| `{spec}` | {} | {} | {} | {} |",
             cell(&i.head, spec, "settled"),
             cell(&i.head, spec, "hover"),
-            cell(&i.head, spec, "anim")
+            cell(&i.head, spec, "anim"),
+            cell(&i.head, spec, "steps")
         );
     }
     let _ = writeln!(md, "\n</details>\n");
