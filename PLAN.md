@@ -456,6 +456,46 @@ Each host is its own pull request. Each one is checked by running the conformanc
 Python and Rust bindings over the native library (`lvc.h`). **Paused by the user**: nothing in this step starts
 until the user resumes it.
 
+### 15. Decide: is a second LiveCharts worth maintaining?
+
+The port shows that a Rust LiveCharts core is possible. This step decides whether it is worth keeping: two
+codebases (C# LiveCharts, the reference, and this Rust core for the JSON/buffer hosts) cost more than one. It
+starts after step 13 and ends with a written decision, made with data:
+
+- **The sync cost.** Port the next 3 to 5 real changes merged into C# LiveCharts (fixes or features), each as its
+  own pull request here, after moving the pinned submodule. Record the effort for each: the time, the size of the
+  diff, the suites it touched, and anything the conformance suite missed. A low cost per change makes two codebases
+  cheap; days per change do not.
+- **The demand.** Publish the wasm package (step 13) as an npm preview, and the native library where it fits, and
+  record whether developers outside .NET use them.
+- **A runtime comparison, on the same specs and the same machines.** For each engine: the shipped size (raw and
+  brotli), the cold first chart, the first chart, the per-frame and intro-frame times, the allocations per frame,
+  the retained memory and the peak memory.
+  - .NET with JIT (the reference).
+  - .NET NativeAOT, as a native library (the spike's `lvcengine`, implementing `lvc.h`).
+  - .NET NativeAOT-LLVM, as wasm (experimental and not officially supported; Windows-only builds in the spike).
+  - .NET on the supported wasm runtime (Mono, interpreted and AOT), as Blazor ships it.
+  - This Rust core, native and wasm.
+- **The comparison is not like for like, and the decision must say so.** The Rust core is not a 1:1 port: step 4b
+  redesigned it (single ownership, arenas, data-oriented motion, reused buffers) and fixed memory problems that C#
+  LiveCharts still has. For example, after 4b the 10k-point line chart allocates about 6.6 KB per frame in Rust and
+  about 680 KB in .NET. To separate the language from the design, report both:
+  - the Rust numbers before 4b (the 1:1 port, from the step 4 pull requests) next to .NET: the language and runtime
+    difference;
+  - the numbers after 4b: the language plus the redesign.
+
+  Where a 4b fix can be backported to C# LiveCharts without changing its public API (buffer reuse in the series
+  measures, the path building, label formatting without temporary strings), list it. Those backports would improve
+  C# LiveCharts whatever the decision, and measuring .NET again with them applied makes the comparison fair.
+- **The .NET roadmap.** If supported .NET wasm comes close to the Rust core's size and startup, the main technical
+  reason for the Rust core shrinks to reach (hosts that won't ship a .NET runtime).
+
+The outcome is one of two:
+- **Keep both:** C# LiveCharts stays the reference, and the Rust core follows it, checked by the conformance suite,
+  for the JSON/buffer hosts (web, native, Win2D, and later the bindings).
+- **Back to one:** C# LiveCharts only, keeping what this experiment found: the bug fixes, the allocation
+  improvements, the JSON spec and the conformance suite.
+
 ## Later, not scheduled
 
 - Text shaping beyond the conformance table: RTL and font fallback through the host's text backend.
