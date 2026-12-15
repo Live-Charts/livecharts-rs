@@ -11,9 +11,8 @@ use crate::expr::{Expr, Val};
 use crate::json::Json;
 use crate::motion::{Anim, Color, Easing, Pt};
 use crate::netset::{FastMap, NetMap};
-use crate::scene::{GeomId, Marker, PaintId, Scene, SegmentId};
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use crate::scene::{Arena, GeomId, Id, Marker, PaintId, Scene, SegmentId};
+use crate::template::Template;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SeriesKind {
@@ -54,16 +53,30 @@ pub enum Model {
     Range(Option<f64>, Option<f64>),
 }
 
-/// An IChartEntity: identity follows the object, not its index.
+/// An IChartEntity: identity follows the object, not its index. Entities live in their series' arena
+/// ([`Series::entities`]); the values hold their ids, so a "set" by key that reuses an item (twice, for a repeated
+/// key) shares it as the C# collection shares the object.
 pub struct Entity {
-    pub model: RefCell<Model>,
-    /// The entity's point (`Rc<Point>` until PLAN.md 4b3 moves the points into the series).
-    pub point: RefCell<Option<Rc<Point>>>,
+    pub model: Model,
+    /// The entity's point (ChartEntityMetadata), created when the entity is first fetched.
+    pub point: Option<PointId>,
+}
+
+/// A point, in its chart's scene ([`Scene::points`]): the series, the entities and the chart's hovered points hold
+/// it by id, and it lives while one of them reaches it.
+pub type PointId = Id<Point>;
+/// An entity, in its series' arena ([`Series::entities`]).
+pub type EntityId = Id<Entity>;
+
+impl Entity {
+    pub fn new(model: Model) -> Entity {
+        Entity { model, point: None }
+    }
 }
 
 pub enum Item {
     Plain(Option<f64>),
-    Entity(Rc<Entity>),
+    Entity(EntityId),
     /// A null item in a collection of entities (a MappedChartEntity: an empty point).
     Null,
 }
@@ -129,78 +142,78 @@ pub struct PointAnimation {
 /// ChartPoint (+ its context: visual, segment, entity index).
 pub struct Point {
     pub id: u32,
-    pub entity_index: Cell<i32>,
-    pub x: Cell<f64>,
-    pub y: Cell<f64>,
-    pub w: Cell<f64>,
-    pub empty: Cell<bool>,
-    pub remove_on_completed: Cell<bool>,
-    pub visual: Cell<Option<GeomId>>,
+    pub entity_index: i32,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub empty: bool,
+    pub remove_on_completed: bool,
+    pub visual: Option<GeomId>,
     /// ChartPointContext.Label: the data label.
-    pub label: Cell<Option<GeomId>>,
-    pub segment: Cell<Option<SegmentId>>,
+    pub label: Option<GeomId>,
+    pub segment: Option<SegmentId>,
     /// RangeCubicSegmentVisualPoint's LowGeometry and LowSegment (`visual` and `segment` are the high ones).
-    pub visual_low: Cell<Option<GeomId>>,
-    pub segment_low: Cell<Option<SegmentId>>,
+    pub visual_low: Option<GeomId>,
+    pub segment_low: Option<SegmentId>,
     /// ChartPointContext.HoverArea (a RectangleHoverArea once measured; reused, so it keeps what it was set to).
-    pub hover_area: Cell<Option<crate::hover::HoverArea>>,
+    pub hover_area: Option<crate::hover::HoverArea>,
     /// ChartPoint.HoverKey: (primary, secondary) when the pointer entered it.
-    pub hover_key: Cell<(f64, f64)>,
-    /// ChartPoint.StackedValue (set when the stack of a stacked point is read).
-    pub stacked: RefCell<Option<Box<StackedValue>>>,
+    pub hover_key: (f64, f64),
+    /// ChartPoint.StackedValue (set when the stack of a stacked point is read; boxed: few points are stacked).
+    pub stacked: Option<Box<StackedValue>>,
     pub is_entity: bool,
 }
 
 impl Point {
     /// A point of a series (`id`: the series' next point id).
-    fn new(id: u32, is_entity: bool) -> Rc<Point> {
-        Rc::new(Point {
+    pub(crate) fn new(id: u32, is_entity: bool) -> Point {
+        Point {
             id,
-            entity_index: Cell::new(0),
-            x: Cell::new(0.0),
-            y: Cell::new(0.0),
-            w: Cell::new(0.0),
-            empty: Cell::new(false),
-            remove_on_completed: Cell::new(false),
-            visual: Cell::new(None),
-            label: Cell::new(None),
-            segment: Cell::new(None),
-            visual_low: Cell::new(None),
-            segment_low: Cell::new(None),
-            hover_area: Cell::new(None),
-            hover_key: Cell::new((0.0, 0.0)),
-            stacked: RefCell::new(None),
+            entity_index: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            empty: false,
+            remove_on_completed: false,
+            visual: None,
+            label: None,
+            segment: None,
+            visual_low: None,
+            segment_low: None,
+            hover_area: None,
+            hover_key: (0.0, 0.0),
+            stacked: None,
             is_entity,
-        })
+        }
     }
     /// ChartPoint.Empty.
-    fn empty() -> Rc<Point> {
-        let p = Point::new(0, false);
-        p.empty.set(true);
+    fn empty() -> Point {
+        let mut p = Point::new(0, false);
+        p.empty = true;
         p
     }
     /// The point's visuals (the collector's edges).
     pub fn trace(&self, m: &mut Marker) {
-        m.geom_opt(self.visual.get());
-        m.geom_opt(self.label.get());
-        m.geom_opt(self.visual_low.get());
-        m.segment_opt(self.segment.get());
-        m.segment_opt(self.segment_low.get());
+        m.geom_opt(self.visual);
+        m.geom_opt(self.label);
+        m.geom_opt(self.visual_low);
+        m.segment_opt(self.segment);
+        m.segment_opt(self.segment_low);
     }
-    fn set_coordinate(&self, c: Option<(f64, f64, f64)>) {
+    fn set_coordinate(&mut self, c: Option<(f64, f64, f64)>) {
         match c {
             // Coordinate: a NaN primary or secondary value is empty
             Some((x, y, w)) => {
-                self.x.set(x);
-                self.y.set(y);
-                self.w.set(w);
-                self.empty.set(x.is_nan() || y.is_nan());
+                self.x = x;
+                self.y = y;
+                self.w = w;
+                self.empty = x.is_nan() || y.is_nan();
             }
             None => {
-                self.x.set(0.0);
-                self.y.set(0.0);
-                self.w.set(0.0);
-                self.empty.set(true);
+                self.x = 0.0;
+                self.y = 0.0;
+                self.w = 0.0;
+                self.empty = true;
             }
         }
     }
@@ -286,8 +299,8 @@ impl Stacker {
 
     /// Stacker.StackPoint: the point's stacked end (its total for the sign of its value).
     fn stack_point(&mut self, p: &Point, pos: usize) -> f64 {
-        let index = dkey(p.x.get());
-        let value = p.y.get();
+        let index = dkey(p.x);
+        let value = p.y;
         let (mut positive_start, mut negative_start, mut cumulative_start) = (0.0, 0.0, 0.0);
         if pos > 0 {
             let mut ssp = pos as i64;
@@ -332,18 +345,17 @@ impl Stacker {
 
     /// StackPosition.GetStack: Stacker.GetStack (the stacked value with the totals at its index), the sign of the
     /// point's value, and the point's StackedValue.
-    pub fn get_stack(&self, p: &Point, pos: usize) -> StackedValue {
-        let index = dkey(p.x.get());
+    pub fn get_stack(&self, p: &mut Point, pos: usize) -> StackedValue {
+        let index = dkey(p.x);
         let mut v = self.stack[pos].get(&index).copied().unwrap_or_default();
         let (t, nt) = self.totals.get(&index).copied().unwrap_or((0.0, 0.0));
         v.total = t;
         v.negative_total = nt;
-        v.is_negative = p.y.get() < 0.0;
+        v.is_negative = p.y < 0.0;
         // a reference in C# (a new object each time): one box per point here, reused
-        let mut stacked = p.stacked.borrow_mut();
-        match stacked.as_deref_mut() {
+        match p.stacked.as_deref_mut() {
             Some(s) => *s = v,
-            None => *stacked = Some(Box::new(v)),
+            None => p.stacked = Some(Box::new(v)),
         }
         v
     }
@@ -435,8 +447,8 @@ impl SeriesContext {
         self.stackers.iter().find(|(k, _)| *k == key).map(|(_, st)| st)
     }
 
-    fn stacker_mut(&mut self, s: &Series) -> &mut Stacker {
-        let key = (s.kind, s.horizontal, s.stack_group());
+    fn stacker_mut(&mut self, kind: SeriesKind, horizontal: bool, stack_group: i32) -> &mut Stacker {
+        let key = (kind, horizontal, stack_group);
         &mut self.stackers.iter_mut().find(|(k, _)| *k == key).unwrap().1
     }
 
@@ -492,11 +504,10 @@ pub struct Series {
     pub data_labels_padding: crate::motion::Padding,
     pub data_labels_max_width: f64,
     pub data_labels_position: LabelsPosition,
-    /// The templates are `Rc`: immutable once parsed, shared with the "set" operations that copy them.
-    pub data_labels_formatter: Option<Rc<crate::template::Template>>,
+    pub data_labels_formatter: Option<Template>,
     pub data_labels_translate: Option<(f32, f32)>,
     /// The spec's "pointStyle": visual property -> template, applied when a point is measured.
-    pub point_style: Vec<(String, Rc<crate::template::Template>)>,
+    pub point_style: Vec<(String, Template)>,
     pub spec_id: Option<String>,
     /// The spec's "key": the field that identifies an item across a "set" of the values.
     pub key: Option<String>,
@@ -504,7 +515,13 @@ pub struct Series {
     pub values: Vec<Item>,
     pub model: ModelKind,
     pub mapping: Option<Mapping>,
-    index_points: FastMap<usize, Rc<Point>>,
+    /// The points of the plain values, by index (DataFactory._byValueVisualMap).
+    index_points: FastMap<usize, PointId>,
+    /// The entities of the values ([`Item::Entity`]); [`Series::collect_entities`] frees the ones no value holds.
+    pub entities: Arena<Entity>,
+    /// ChartPoint.Empty, the point of a null value: one per series, never changed (the C# code creates a new one
+    /// per fetch and only reads it).
+    empty_point: Option<PointId>,
     pub series_id: i32,
     pub themed: bool,
     pub user_set: Vec<&'static str>,
@@ -514,13 +531,13 @@ pub struct Series {
     /// ISeries.IsHoverable.
     pub is_hoverable: bool,
     /// Series.VisualStates.
-    pub visual_states: RefCell<crate::states::VisualStates>,
+    pub visual_states: crate::states::VisualStates,
     /// The spec's "visualStates" (registered when the first point is measured).
-    pub spec_states: Option<Rc<Vec<SpecState>>>,
-    spec_states_registered: Cell<bool>,
+    pub spec_states: Option<Vec<SpecState>>,
+    spec_states_registered: bool,
     /// XToolTipLabelFormatter / YToolTipLabelFormatter (the spec's templates).
-    pub x_tooltip_formatter: Option<Rc<crate::template::Template>>,
-    pub y_tooltip_formatter: Option<Rc<crate::template::Template>>,
+    pub x_tooltip_formatter: Option<Template>,
+    pub y_tooltip_formatter: Option<Template>,
     pub miniature_shape_size: f64,
     pub miniature_stroke_thickness: f64,
     // paints
@@ -549,7 +566,7 @@ pub struct Series {
     /// Paints replaced since the last measure (ChartElement._deletingTasks), removed after the next Invalidate.
     pub deleting: Vec<PaintId>,
     // state
-    ever_fetched: NetMap<u32, Rc<Point>>,
+    ever_fetched: NetMap<u32, PointId>,
     /// The next point's id (0 is ChartPoint.Empty).
     next_point_id: u32,
     fill_paths: Vec<GeomId>,
@@ -633,8 +650,16 @@ pub struct SeriesBounds {
     pub is_empty: bool,
 }
 
+/// A point of a curve, as GetSpline reads it: its id, secondary value, value (high or low) and CumulativeStart.
+struct SplinePoint {
+    id: PointId,
+    x: f64,
+    y: f64,
+    cs: f64,
+}
+
 struct BezierData {
-    target: Rc<Point>,
+    target: PointId,
     x0: f64,
     y0: f64,
     x1: f64,
@@ -649,18 +674,18 @@ struct Cleanup {
 }
 
 impl Cleanup {
-    fn for_points(points: &NetMap<u32, Rc<Point>>) -> Cleanup {
-        for p in points.values() {
-            p.remove_on_completed.set(true);
+    fn for_points(ever_fetched: &NetMap<u32, PointId>, points: &mut Arena<Point>) -> Cleanup {
+        for &p in ever_fetched.values() {
+            points[p].remove_on_completed = true;
         }
-        Cleanup { to_delete: points.len() as i32 }
+        Cleanup { to_delete: ever_fetched.len() as i32 }
     }
-    fn clean(&mut self, p: &Point) {
-        if !p.remove_on_completed.get() {
+    fn clean(&mut self, p: &mut Point) {
+        if !p.remove_on_completed {
             return;
         }
         self.to_delete -= 1;
-        p.remove_on_completed.set(false);
+        p.remove_on_completed = false;
     }
 }
 
@@ -707,6 +732,8 @@ impl Series {
             model: ModelKind::Number,
             mapping: None,
             index_points: FastMap::default(),
+            entities: Arena::default(),
+            empty_point: None,
             series_id: -1,
             themed: false,
             user_set: Vec::new(),
@@ -716,7 +743,7 @@ impl Series {
             is_hoverable: true,
             visual_states: Default::default(),
             spec_states: None,
-            spec_states_registered: Cell::new(false),
+            spec_states_registered: false,
             x_tooltip_formatter: None,
             y_tooltip_formatter: None,
             miniature_shape_size: 12.0,
@@ -786,20 +813,26 @@ impl Series {
         for &g in self.fill_paths.iter().chain(self.stroke_paths.iter()).chain(self.low_stroke_paths.iter()) {
             m.geom(g);
         }
-        for p in self.ever_fetched.values() {
-            p.trace(m);
+        for &p in self.ever_fetched.values().chain(self.index_points.values()).chain(self.empty_point.iter()) {
+            m.point(p);
         }
-        for p in self.index_points.values() {
-            p.trace(m);
+        // the entities left after collect_entities are the values' ones
+        for e in self.entities.values() {
+            m.point_opt(e.point);
         }
+        self.visual_states.trace(m);
+    }
+
+    /// Frees the entities no value holds any more (they were replaced or removed). Runs before the scene's
+    /// collection, which then reaches the points of the ones left through [`Series::trace`].
+    pub fn collect_entities(&mut self) {
+        let mut marked = Vec::new();
         for item in self.values.iter() {
             if let Item::Entity(e) = item {
-                if let Some(p) = e.point.borrow().as_ref() {
-                    p.trace(m);
-                }
+                crate::scene::mark(&mut marked, *e);
             }
         }
-        self.visual_states.borrow().trace(m);
+        self.entities.sweep(&marked);
     }
 
     /// The light theme's rules (ThemesExtensions): line / step line (+ stacked line / stacked step), bar (+ stacked
@@ -814,14 +847,14 @@ impl Series {
             self.data_labels_paint = Some(crate::axis::text_paint(sc, Color::rgb(45, 45, 45)));
         }
         use crate::states::{Prop, State, Value};
-        self.visual_states.get_mut().has_state(State {
+        self.visual_states.has_state(State {
             name: "Hover".into(),
             setters: vec![(Prop::Opacity, Value::F32(0.8))],
             internal: true,
         });
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => {
-                self.visual_states.get_mut().has_state(State {
+                self.visual_states.has_state(State {
                     name: "Hover".into(),
                     setters: vec![(Prop::ScaleTransform, Value::Pt(Pt::new(1.35, 1.35)))],
                     internal: true,
@@ -902,8 +935,8 @@ impl Series {
     }
 
     /// GetMiniatureGeometry: the series' shape in a legend or a tooltip (the point's visual paints first).
-    pub fn miniature(&self, sc: &mut Scene, point: Option<&Point>) -> GeomId {
-        let v = point.and_then(|p| p.visual.get());
+    pub fn miniature(&self, sc: &mut Scene, point: Option<PointId>) -> GeomId {
+        let v = point.and_then(|p| sc.points[p].visual);
         let size = self.miniature_shape_size as f32;
         let thickness = self.miniature_stroke_thickness as f32;
         let v_fill = v.and_then(|v| sc.geoms[v].fill);
@@ -967,20 +1000,18 @@ impl Series {
     /// one with the "take closest" strategies).
     pub fn find_points_in_position(
         &mut self,
+        points: &mut Arena<Point>,
         pointer: (f32, f32),
         strategy: crate::hover::FindingStrategy,
-    ) -> Vec<Rc<Point>> {
-        let mut found: Vec<Rc<Point>> = self
-            .fetch()
-            .into_iter()
-            .filter(|p| p.hover_area.get().map(|ha| ha.is_pointer_over(pointer, strategy)).unwrap_or(false))
-            .collect();
+    ) -> Vec<PointId> {
+        let mut found: Vec<PointId> = self.fetch(points);
+        found.retain(|&p| points[p].hover_area.map(|ha| ha.is_pointer_over(pointer, strategy)).unwrap_or(false));
         if strategy.takes_closest() && !found.is_empty() {
             // OrderBy (stable) on the distance, then the first
             let mut best = 0;
             let mut best_d = f64::NAN;
-            for (i, p) in found.iter().enumerate() {
-                let d = p.hover_area.get().unwrap().distance_to(pointer, strategy);
+            for (i, &p) in found.iter().enumerate() {
+                let d = points[p].hover_area.unwrap().distance_to(pointer, strategy);
                 // Comparer<double>.Default: NaN sorts first
                 if i == 0 || d < best_d || (d.is_nan() && !best_d.is_nan()) {
                     best = i;
@@ -994,21 +1025,21 @@ impl Series {
     }
 
     /// Series.OnPointerEnter: the visual takes the "Hover" state.
-    pub fn on_pointer_enter(&self, sc: &mut Scene, point: &Point) {
-        if let Some(v) = point.visual.get() {
-            self.visual_states.borrow().set_state("Hover", sc, v);
+    pub fn on_pointer_enter(&self, sc: &mut Scene, point: PointId) {
+        if let Some(v) = sc.points[point].visual {
+            self.visual_states.set_state("Hover", sc, v);
         }
     }
 
     /// Series.OnPointerLeft (a step line first resets the visual's scale).
-    pub fn on_pointer_left(&self, sc: &mut Scene, point: &Point) {
-        let v = point.visual.get();
+    pub fn on_pointer_left(&self, sc: &mut Scene, point: PointId) {
+        let v = sc.points[point].visual;
         if self.kind == SeriesKind::StepLine {
             let Some(v) = v else { return };
             sc.geoms[v].set_scale(Pt::new(1.0, 1.0));
         }
         if let Some(v) = v {
-            self.visual_states.borrow().clear_state("Hover", sc, v);
+            self.visual_states.clear_state("Hover", sc, v);
         }
     }
 
@@ -1017,37 +1048,32 @@ impl Series {
     }
 
     /// DataFactory.Fetch: plain values keep a point per index, entities their own point.
-    pub fn fetch(&mut self) -> Vec<Rc<Point>> {
+    pub fn fetch(&mut self, points: &mut Arena<Point>) -> Vec<PointId> {
         let mut out = Vec::with_capacity(self.values.len());
         for (index, item) in self.values.iter().enumerate() {
             match item {
-                Item::Plain(None) | Item::Null => out.push(Point::empty()),
+                Item::Plain(None) | Item::Null => {
+                    out.push(*self.empty_point.get_or_insert_with(|| points.add(Point::empty())));
+                }
                 Item::Plain(Some(v)) => {
                     let next_id = &mut self.next_point_id;
-                    let p = self
-                        .index_points
-                        .entry(index)
-                        .or_insert_with(|| {
-                            *next_id += 1;
-                            Point::new(*next_id - 1, false)
-                        })
-                        .clone();
-                    p.entity_index.set(index as i32);
-                    p.set_coordinate(Some((index as f64, *v, 0.0)));
+                    let p = *self.index_points.entry(index).or_insert_with(|| {
+                        *next_id += 1;
+                        points.add(Point::new(*next_id - 1, false))
+                    });
+                    let pm = &mut points[p];
+                    pm.entity_index = index as i32;
+                    pm.set_coordinate(Some((index as f64, *v, 0.0)));
                     out.push(p);
                 }
                 Item::Entity(e) => {
                     let next_id = &mut self.next_point_id;
-                    let p = e
-                        .point
-                        .borrow_mut()
-                        .get_or_insert_with(|| {
-                            *next_id += 1;
-                            Point::new(*next_id - 1, true)
-                        })
-                        .clone();
-                    p.entity_index.set(index as i32);
-                    let c = match &*e.model.borrow() {
+                    let e = &mut self.entities[*e];
+                    let p = *e.point.get_or_insert_with(|| {
+                        *next_id += 1;
+                        points.add(Point::new(*next_id - 1, true))
+                    });
+                    let c = match &e.model {
                         Model::Value(v) => v.map(|v| (index as f64, v, 0.0)),
                         Model::Point(x, y) => match (x, y) {
                             (Some(x), Some(y)) => Some((*x, *y, 0.0)),
@@ -1067,7 +1093,9 @@ impl Series {
                             _ => None,
                         },
                     };
-                    p.set_coordinate(c);
+                    let pm = &mut points[p];
+                    pm.entity_index = index as i32;
+                    pm.set_coordinate(c);
                     out.push(p);
                 }
             }
@@ -1080,7 +1108,7 @@ impl Series {
         if p.is_entity {
             return;
         }
-        let idx = p.entity_index.get() as usize;
+        let idx = p.entity_index as usize;
         self.index_points.remove(&idx);
     }
 
@@ -1106,7 +1134,7 @@ impl Series {
     /// a scatter series appends its weights to the context (CoreScatterSeries.GetBounds).
     pub fn get_bounds(
         &mut self,
-        st: &ChartState,
+        st: &mut ChartState,
         ctx: &mut SeriesContext,
         index: usize,
         x: &mut Axis,
@@ -1127,14 +1155,15 @@ impl Series {
         let mut vsec = Bounds::new();
         let mut vpri = Bounds::new();
         let mut vter = Bounds::new();
-        let mut previous: Option<Rc<Point>> = None;
-        for p in self.fetch() {
-            if p.empty.get() {
+        let mut previous: Option<(f64, f64)> = None;
+        for p in self.fetch(&mut st.scene.points) {
+            let p = &st.scene.points[p];
+            if p.empty {
                 continue;
             }
-            let (mut primary, secondary, tertiary) = (p.y.get(), p.x.get(), p.w.get());
+            let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
             if let Some(pos) = stack {
-                primary = ctx.stacker_mut(self).stack_point(&p, pos);
+                primary = ctx.stacker_mut(self.kind, self.horizontal, self.stack_group()).stack_point(p, pos);
             }
             pri.append_value(primary);
             sec.append_value(secondary);
@@ -1144,9 +1173,9 @@ impl Series {
                 vsec.append_value(secondary);
                 vter.append_value(tertiary);
             }
-            if let Some(prev) = &previous {
-                let dx = (prev.x.get() - secondary).abs();
-                let dy = (prev.y.get() - p.y.get()).abs();
+            if let Some((prev_x, prev_y)) = previous {
+                let dx = (prev_x - secondary).abs();
+                let dy = (prev_y - p.y).abs();
                 if dx < sec.min_delta {
                     sec.min_delta = dx;
                 }
@@ -1154,7 +1183,7 @@ impl Series {
                     pri.min_delta = dy;
                 }
             }
-            previous = Some(p);
+            previous = Some((p.x, p.y));
         }
         let is_empty = pri.is_empty; // SeriesBounds.IsEmpty: no point appended
         let dp = self.data_padding;
@@ -1211,25 +1240,26 @@ impl Series {
 
     /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
     /// visual takes the point's transition).
-    fn on_point_measured(&self, sc: &mut Scene, point: &Point) {
+    fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
         if !self.point_style.is_empty() {
             self.apply_point_style(sc, point);
         }
-        if let Some(states) = &self.spec_states {
-            self.apply_spec_states(sc, states, point);
+        if self.spec_states.is_some() {
+            self.apply_spec_states(sc, point);
         }
+        let point = &sc.points[point];
         let Some(pa) = &self.point_animation else { return };
-        let Some(g) = point.visual.get() else { return };
+        let Some(g) = point.visual else { return };
         let mut anim = Anim::new(pa.duration, pa.easing);
         if let Some(e) = &pa.delay {
             let count = self.values.len() as f64;
             let names = |h: &str, m: Option<&str>| -> Result<Val, String> {
                 Ok(match (h, m) {
                     ("count", None) => Val::Num(count),
-                    ("index", None) => Val::Num(point.entity_index.get() as f64),
-                    ("value", None) => Val::Num(point.y.get()),
-                    ("secondary", None) => Val::Num(point.x.get()),
-                    ("tertiary", None) => Val::Num(point.w.get()),
+                    ("index", None) => Val::Num(point.entity_index as f64),
+                    ("value", None) => Val::Num(point.y),
+                    ("secondary", None) => Val::Num(point.x),
+                    ("tertiary", None) => Val::Num(point.w),
                     _ => Val::Null,
                 })
             };
@@ -1241,36 +1271,40 @@ impl Series {
 
     /// The oracle's "visualStates" handler: the states are defined when the first point is measured (a state whose
     /// element the point does not have is skipped), then each state with a "when" is set or cleared.
-    fn apply_spec_states(&self, sc: &mut Scene, states: &[SpecState], point: &Point) {
-        let element = |s: &SpecState| if s.on_label { point.label.get() } else { point.visual.get() };
-        if !self.spec_states_registered.get() {
-            let mut vs = self.visual_states.borrow_mut();
+    fn apply_spec_states(&mut self, sc: &mut Scene, point: PointId) {
+        let Some(states) = &self.spec_states else { return };
+        let (label, visual) = (sc.points[point].label, sc.points[point].visual);
+        let element = |s: &SpecState| if s.on_label { label } else { visual };
+        if !self.spec_states_registered {
             for s in states.iter() {
                 if element(s).is_none() {
                     continue;
                 }
-                vs.insert(crate::states::State { name: s.name.clone(), setters: s.setters.clone(), internal: false });
+                let state = crate::states::State { name: s.name.clone(), setters: s.setters.clone(), internal: false };
+                self.visual_states.insert(state);
             }
-            self.spec_states_registered.set(true);
+            self.spec_states_registered = true;
         }
         for s in states.iter() {
             let Some(when) = &s.when else { continue };
             let Some(e) = element(s) else { continue };
-            let on = when.eval(&|h, m| self.point_name(point, h, m)).and_then(|v| v.truthy()).unwrap_or(false);
+            let p = &sc.points[point];
+            let on = when.eval(&|h, m| self.point_name(p, h, m)).and_then(|v| v.truthy()).unwrap_or(false);
             if on {
-                self.visual_states.borrow().set_state(&s.name, sc, e);
+                self.visual_states.set_state(&s.name, sc, e);
             } else {
-                self.visual_states.borrow().clear_state(&s.name, sc, e);
+                self.visual_states.clear_state(&s.name, sc, e);
             }
         }
     }
 
     /// The spec's "pointStyle" (oracle PointStyles): every rule's template sets a property of the point's visual; a
     /// color becomes a solid paint (one per color text, shared), "null" removes the paint.
-    fn apply_point_style(&self, sc: &mut Scene, point: &Point) {
-        let Some(visual) = point.visual.get() else { return };
+    fn apply_point_style(&self, sc: &mut Scene, point: PointId) {
+        let Some(visual) = sc.points[point].visual else { return };
         for (name, template) in self.point_style.iter() {
-            let text = match template.eval(&|h, m| self.point_name(point, h, m)) {
+            let p = &sc.points[point];
+            let text = match template.eval(&|h, m| self.point_name(p, h, m)) {
                 Ok(t) => t,
                 Err(_) => continue,
             };
@@ -1303,11 +1337,11 @@ impl Series {
     // ------------------------------------------------------------------------------------------ line
 
     /// SplitByNullGaps: runs of non-empty points (one empty run when there is none).
-    fn split_by_null_gaps(fetched: Vec<Rc<Point>>) -> Vec<Vec<Rc<Point>>> {
-        let mut segments: Vec<Vec<Rc<Point>>> = Vec::new();
-        let mut cur: Vec<Rc<Point>> = Vec::new();
+    fn split_by_null_gaps(points: &Arena<Point>, fetched: Vec<PointId>) -> Vec<Vec<PointId>> {
+        let mut segments: Vec<Vec<PointId>> = Vec::new();
+        let mut cur: Vec<PointId> = Vec::new();
         for p in fetched {
-            if p.empty.get() {
+            if points[p].empty {
                 if !cur.is_empty() {
                     segments.push(std::mem::take(&mut cur));
                 }
@@ -1321,31 +1355,46 @@ impl Series {
         segments
     }
 
-    /// AsSplineData + GetSpline over a segment's points; `cs` is a point's stacked CumulativeStart (0 unstacked).
-    fn spline(points: &[Rc<Point>], smoothness: f32, cs: &dyn Fn(&Point) -> f64) -> Vec<BezierData> {
-        Self::spline_of(points, smoothness, cs, |p: &Point| p.y.get())
+    /// AsSplineData + GetSpline over a segment's points; `cs` is a point's stacked CumulativeStart (0 unstacked;
+    /// reading a stack stores it in the point, ChartPoint.StackedValue).
+    fn spline(
+        points: &mut Arena<Point>,
+        segment: &[PointId],
+        smoothness: f32,
+        cs: &dyn Fn(&mut Point) -> f64,
+    ) -> Vec<BezierData> {
+        Self::spline_of(points, segment, smoothness, cs, |p: &Point| p.y)
     }
 
     /// GetSpline over the values `yv` reads (a range line's low curve reads the tertiary values: ToLowCoordinate).
     fn spline_of(
-        points: &[Rc<Point>],
+        points: &mut Arena<Point>,
+        segment: &[PointId],
         smoothness: f32,
-        cs: &dyn Fn(&Point) -> f64,
-        yv: impl Fn(&Point) -> f64 + Copy,
+        cs: &dyn Fn(&mut Point) -> f64,
+        yv: impl Fn(&Point) -> f64,
     ) -> Vec<BezierData> {
-        let pts: Vec<&Rc<Point>> = points.iter().filter(|p| !p.empty.get()).collect();
+        // every point of the segment is read (its stack too) before the curve is computed: the C# code reads the
+        // stack of a point once per window it is in, and every read gives the same value
+        let mut pts: Vec<SplinePoint> = Vec::with_capacity(segment.len());
+        for &id in segment {
+            let p = &mut points[id];
+            if !p.empty {
+                let cs = cs(p);
+                pts.push(SplinePoint { id, x: p.x, y: yv(p), cs });
+            }
+        }
         let mut out = Vec::new();
         if pts.is_empty() {
             return out;
         }
         // LineSplineMath.SeedFirstSegment(data, Current, sc), target Next
-        let seed = |target: &Rc<Point>, current: &Rc<Point>| {
-            let sc = cs(current);
-            let (x, y) = (current.x.get(), yv(current) + sc);
-            BezierData { target: target.clone(), x0: x, y0: y, x1: x, y1: y, x2: x, y2: y }
+        let seed = |target: &SplinePoint, current: &SplinePoint| {
+            let (x, y) = (current.x, current.y + current.cs);
+            BezierData { target: target.id, x0: x, y0: y, x1: x, y1: y, x2: x, y2: y }
         };
         if pts.len() == 1 {
-            out.push(seed(pts[0], pts[0]));
+            out.push(seed(&pts[0], &pts[0]));
             return out;
         }
         // (previous, current, next, afterNext)
@@ -1353,10 +1402,9 @@ impl Series {
         let mut first = true;
         let emit = |s: &[usize; 4], first: bool, out: &mut Vec<BezierData>| {
             if first {
-                out.push(seed(pts[s[2]], pts[s[1]]));
+                out.push(seed(&pts[s[2]], &pts[s[1]]));
             } else {
-                let (p, c, n, a) = (pts[s[0]], pts[s[1]], pts[s[2]], pts[s[3]]);
-                out.push(compute_segment(p, cs(p), c, cs(c), n, cs(n), a, cs(a), smoothness, yv));
+                out.push(compute_segment(&pts[s[0]], &pts[s[1]], &pts[s[2]], &pts[s[3]], smoothness));
             }
         };
         let go_next = |s: &mut [usize; 4], k: usize| {
@@ -1396,11 +1444,12 @@ impl Series {
         let gs = self.geometry_size;
         let hgs = gs / 2.0;
         let pivot_px = primary_scale.to_pixels(0.0);
-        let cs = |p: &Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
+        let cs = |p: &mut Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
-        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
-        let segments = Self::split_by_null_gaps(self.fetch());
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points);
+        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
         for segment in segments.iter() {
@@ -1408,7 +1457,7 @@ impl Series {
             let mut is_segment_empty = true;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
-            for data in Self::spline(segment, self.line_smoothness, &cs) {
+            for data in Self::spline(&mut st.scene.points, segment, self.line_smoothness, &cs) {
                 if !has_paths {
                     has_paths = true;
                     let (fv, sv) =
@@ -1418,14 +1467,16 @@ impl Series {
                 }
                 let sc = &mut st.scene;
                 is_segment_empty = false;
-                let point = data.target.clone();
-                let is_visual_new = point.visual.get().is_none();
+                let pid = data.target;
+                let point = &mut sc.points[pid];
+                let (point_x, point_id) = (point.x, point.id);
+                let is_visual_new = point.visual.is_none();
                 if !self.is_visible {
                     // CollapseInvisibleLinePoint
                     if let Some(g) = point.visual.take() {
                         let s = point.segment.take().unwrap();
                         let gm = &mut sc.geoms[g];
-                        gm.set_x(secondary_scale.to_pixels(point.x.get()));
+                        gm.set_x(secondary_scale.to_pixels(point_x));
                         gm.set_y(pivot_px);
                         gm.set_opacity(0.0);
                         gm.remove_on_completed = true;
@@ -1437,14 +1488,14 @@ impl Series {
                         sm.set_ym(pivot_px);
                         sm.set_yj(pivot_px);
                     }
-                    cleanup.clean(&point);
+                    cleanup.clean(&mut sc.points[pid]);
                     continue;
                 }
                 if is_visual_new {
                     // EnsureLineVisualForPoint
                     let g = sc.geom(if self.star { Kind::Star } else { Kind::Circle });
                     let gm = &mut sc.geoms[g];
-                    gm.set_x(secondary_scale.to_pixels(point.x.get()));
+                    gm.set_x(secondary_scale.to_pixels(point_x));
                     gm.set_y(pivot_px);
                     gm.set_width(0.0);
                     gm.set_height(0.0);
@@ -1459,20 +1510,23 @@ impl Series {
                     sc.animate_all(g, animation);
                     sm.animate_all(animation);
                     let s = sc.add_segment(sm);
-                    point.visual.set(Some(g));
-                    point.segment.set(Some(s));
+                    let point = &mut sc.points[pid];
+                    point.visual = Some(g);
+                    point.segment = Some(s);
                 }
-                let g = point.visual.get().unwrap();
-                let s = point.segment.get().unwrap();
+                let point = &sc.points[pid];
+                let g = point.visual.unwrap();
+                let s = point.segment.unwrap();
+                let entity_index = point.entity_index;
                 sc.geoms[g].set_opacity(1.0);
-                self.ever_fetched.add(point.id, point.clone());
+                self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
                 }
                 if let Some(p) = self.geometry_stroke {
                     sc.paints[p].add_geometry(g);
                 }
-                sc.segments[s].id = point.entity_index.get();
+                sc.segments[s].id = entity_index;
                 if self.fill.is_some() {
                     fill_vector.as_mut().unwrap().add_consecutive_segment(sc, s, is_visual_new && !is_first_draw);
                 }
@@ -1494,11 +1548,12 @@ impl Series {
                 gm.set_width(gs);
                 gm.set_height(gs);
                 gm.remove_on_completed = false;
-                let px = secondary_scale.to_pixels(point.x.get());
-                let py = primary_scale.to_pixels(point.y.get() + cs(&point));
-                Self::line_hover_area(&point, px, py, uwx, gs);
-                cleanup.clean(&point);
-                self.on_point_measured(sc, &point);
+                let point = &mut sc.points[pid];
+                let px = secondary_scale.to_pixels(point.x);
+                let py = primary_scale.to_pixels(point.y + cs(point));
+                Self::line_hover_area(point, px, py, uwx, gs);
+                cleanup.clean(point);
+                self.on_point_measured(sc, pid);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -1527,15 +1582,15 @@ impl Series {
 
     /// The line and step line points' hover area: a unit wide, a geometry tall, the tooltip at its top (its
     /// bottom below the pivot).
-    fn line_hover_area(point: &Point, x: f32, y: f32, uwx: f32, gs: f32) {
-        let mut ha = point.hover_area.get().unwrap_or_default();
+    fn line_hover_area(point: &mut Point, x: f32, y: f32, uwx: f32, gs: f32) {
+        let mut ha = point.hover_area.unwrap_or_default();
         ha.set_dimensions(x - uwx * 0.5, y - gs / 2.0, uwx, gs).center_x_tooltip();
-        if point.y.get() >= 0.0 {
+        if point.y >= 0.0 {
             ha.start_y_tooltip();
         } else {
             ha.end_y_tooltip().is_less_than_pivot();
         }
-        point.hover_area.set(Some(ha));
+        point.hover_area = Some(ha);
     }
 
     /// The geometry paints join the canvas after every segment.
@@ -1555,15 +1610,15 @@ impl Series {
         if cleanup.to_delete == 0 {
             return;
         }
-        let doomed: Vec<Rc<Point>> =
-            self.ever_fetched.values().filter(|p| p.remove_on_completed.get()).cloned().collect();
+        let doomed: Vec<PointId> =
+            self.ever_fetched.values().filter(|&&p| sc.points[p].remove_on_completed).copied().collect();
         for p in doomed {
-            self.soft_delete_point(sc, &p, primary, secondary);
-            self.ever_fetched.remove(&p.id);
+            self.soft_delete_point(sc, p, primary, secondary);
+            self.ever_fetched.remove(&sc.points[p].id);
         }
     }
 
-    fn soft_delete_point(&mut self, sc: &mut Scene, p: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
+    fn soft_delete_point(&mut self, sc: &mut Scene, p: PointId, primary: &Scaler, secondary: &Scaler) {
         match self.kind {
             SeriesKind::Line if self.range => self.soft_delete_range_line_point(sc, p, primary, secondary),
             SeriesKind::Line | SeriesKind::StepLine => self.soft_delete_line_point(sc, p, primary, secondary),
@@ -1650,10 +1705,12 @@ impl Series {
     }
 
     /// CoreLineSeries / CoreStepLineSeries.SoftDeleteOrDisposePoint.
-    fn soft_delete_line_point(&mut self, sc: &mut Scene, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
-        let Some(g) = point.visual.get() else { return };
-        let x = secondary.to_pixels(point.x.get());
-        let y = primary.to_pixels(point.y.get());
+    fn soft_delete_line_point(&mut self, sc: &mut Scene, pid: PointId, primary: &Scaler, secondary: &Scaler) {
+        let point = &sc.points[pid];
+        let Some(g) = point.visual else { return };
+        let segment = point.segment;
+        let x = secondary.to_pixels(point.x);
+        let y = primary.to_pixels(point.y);
         let gm = &mut sc.geoms[g];
         let w = gm.width();
         gm.set_x(x + w * 0.5);
@@ -1663,7 +1720,7 @@ impl Series {
         gm.set_width(0.0);
         gm.set_opacity(0.0);
         gm.remove_on_completed = true;
-        if let Some(s) = point.segment.get() {
+        if let Some(s) = segment {
             for &path in self.stroke_paths.iter().chain(self.fill_paths.iter()) {
                 let cmds = &mut sc.geoms[path].commands;
                 if let Some(i) = cmds.iter().position(|&c| c == s) {
@@ -1671,7 +1728,7 @@ impl Series {
                 }
             }
         }
-        self.dispose_point(point);
+        self.dispose_point(&sc.points[pid]);
     }
 
     // ------------------------------------------------------------------------------------------ range line
@@ -1688,18 +1745,20 @@ impl Series {
         let gs = self.geometry_size;
         let hgs = gs / 2.0;
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
-        let no_stack = |_: &Point| 0.0;
+        let no_stack = |_: &mut Point| 0.0;
 
-        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
-        let segments = Self::split_by_null_gaps(self.fetch());
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points);
+        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
         for segment in segments.iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
             let mut vectors: Option<[VectorManager; 4]> = None;
-            let highs = Self::spline_of(segment, self.line_smoothness, &no_stack, |p: &Point| p.y.get());
-            let lows = Self::spline_of(segment, self.line_smoothness, &no_stack, |p: &Point| p.w.get());
+            let points = &mut st.scene.points;
+            let highs = Self::spline_of(points, segment, self.line_smoothness, &no_stack, |p: &Point| p.y);
+            let lows = Self::spline_of(points, segment, self.line_smoothness, &no_stack, |p: &Point| p.w);
             for (high, low) in highs.iter().zip(lows.iter()) {
                 if !has_paths {
                     has_paths = true;
@@ -1707,8 +1766,10 @@ impl Series {
                 }
                 let sc = &mut st.scene;
                 is_segment_empty = false;
-                let point = high.target.clone();
-                let is_visual_new = point.visual.get().is_none();
+                let pid = high.target;
+                let point = &mut sc.points[pid];
+                let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
+                let is_visual_new = point.visual.is_none();
                 let px = |v: f64| secondary_scale.to_pixels(v);
                 let py = |v: f64| primary_scale.to_pixels(v);
                 let set_segment = |sg: &mut Segment, d: &BezierData, ys: Option<f32>| {
@@ -1726,10 +1787,10 @@ impl Series {
                         let lg = point.visual_low.take().unwrap();
                         let hs = point.segment.take().unwrap();
                         let ls = point.segment_low.take().unwrap();
-                        let high_y = py(point.y.get());
-                        let low_y = py(point.w.get());
+                        let high_y = py(point_y);
+                        let low_y = py(point_w);
                         let mid_y = (high_y + low_y) * 0.5;
-                        let x = px(point.x.get());
+                        let x = px(point_x);
                         for g in [hg, lg] {
                             let gm = &mut sc.geoms[g];
                             gm.set_x(x);
@@ -1740,14 +1801,14 @@ impl Series {
                         set_segment(&mut sc.segments[hs], high, Some(mid_y));
                         set_segment(&mut sc.segments[ls], low, Some(mid_y));
                     }
-                    cleanup.clean(&point);
+                    cleanup.clean(&mut sc.points[pid]);
                     continue;
                 }
                 if is_visual_new {
                     // EnsureVisualForPoint: both markers and segments start at the band's middle
-                    let x = px(point.x.get());
-                    let high_y = py(point.y.get());
-                    let low_y = py(point.w.get());
+                    let x = px(point_x);
+                    let high_y = py(point_y);
+                    let low_y = py(point_w);
                     let mid_y = (high_y + low_y) * 0.5;
                     let kind = if self.star { Kind::Star } else { Kind::Circle };
                     let hg = sc.geom(kind);
@@ -1768,18 +1829,23 @@ impl Series {
                     sc.animate_all(lg, animation);
                     hs.animate_all(animation);
                     ls.animate_all(animation);
-                    point.visual.set(Some(hg));
-                    point.visual_low.set(Some(lg));
-                    point.segment.set(Some(sc.add_segment(hs)));
-                    point.segment_low.set(Some(sc.add_segment(ls)));
+                    let hs = sc.add_segment(hs);
+                    let ls = sc.add_segment(ls);
+                    let point = &mut sc.points[pid];
+                    point.visual = Some(hg);
+                    point.visual_low = Some(lg);
+                    point.segment = Some(hs);
+                    point.segment_low = Some(ls);
                 }
-                let hg = point.visual.get().unwrap();
-                let lg = point.visual_low.get().unwrap();
-                let hs = point.segment.get().unwrap();
-                let ls = point.segment_low.get().unwrap();
+                let point = &sc.points[pid];
+                let hg = point.visual.unwrap();
+                let lg = point.visual_low.unwrap();
+                let hs = point.segment.unwrap();
+                let ls = point.segment_low.unwrap();
+                let segment_id = point.entity_index;
                 sc.geoms[hg].set_opacity(1.0);
                 sc.geoms[lg].set_opacity(1.0);
-                self.ever_fetched.add(point.id, point.clone());
+                self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(hg);
                     sc.paints[p].add_geometry(lg);
@@ -1788,7 +1854,6 @@ impl Series {
                     sc.paints[p].add_geometry(hg);
                     sc.paints[p].add_geometry(lg);
                 }
-                let segment_id = point.entity_index.get();
                 sc.segments[hs].id = segment_id;
                 sc.segments[ls].id = segment_id;
                 let animated_as_new = is_visual_new && !is_first_draw;
@@ -1816,16 +1881,17 @@ impl Series {
                     gm.set_height(gs);
                     gm.remove_on_completed = false;
                 }
-                let x = px(point.x.get());
-                let high_y = py(point.y.get());
-                let low_y = py(point.w.get());
+                let x = px(point_x);
+                let high_y = py(point_y);
+                let low_y = py(point_w);
                 let min_y = high_y.min(low_y);
                 let band_h = (high_y - low_y).abs();
-                let mut ha = point.hover_area.get().unwrap_or_default();
+                let point = &mut sc.points[pid];
+                let mut ha = point.hover_area.unwrap_or_default();
                 ha.set_dimensions(x - uwx * 0.5, min_y, uwx, band_h).center_x_tooltip().start_y_tooltip();
-                point.hover_area.set(Some(ha));
-                cleanup.clean(&point);
-                self.on_point_measured(sc, &point);
+                point.hover_area = Some(ha);
+                cleanup.clean(point);
+                self.on_point_measured(sc, pid);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -1921,18 +1987,15 @@ impl Series {
     }
 
     /// CoreRangeLineSeries.SoftDeleteOrDisposePoint: both markers collapse to the band's middle.
-    fn soft_delete_range_line_point(
-        &mut self,
-        sc: &mut Scene,
-        point: &Rc<Point>,
-        primary: &Scaler,
-        secondary: &Scaler,
-    ) {
-        let Some(hg) = point.visual.get() else { return };
-        let lg = point.visual_low.get().unwrap();
-        let x = secondary.to_pixels(point.x.get());
-        let high_y = primary.to_pixels(point.y.get());
-        let low_y = primary.to_pixels(point.w.get());
+    fn soft_delete_range_line_point(&mut self, sc: &mut Scene, pid: PointId, primary: &Scaler, secondary: &Scaler) {
+        let point = &sc.points[pid];
+        let Some(hg) = point.visual else { return };
+        let lg = point.visual_low.unwrap();
+        let hs = point.segment.unwrap();
+        let ls = point.segment_low.unwrap();
+        let x = secondary.to_pixels(point.x);
+        let high_y = primary.to_pixels(point.y);
+        let low_y = primary.to_pixels(point.w);
         let mid_y = (high_y + low_y) * 0.5;
         for g in [hg, lg] {
             let gm = &mut sc.geoms[g];
@@ -1945,8 +2008,6 @@ impl Series {
             gm.set_opacity(0.0);
             gm.remove_on_completed = true;
         }
-        let hs = point.segment.get().unwrap();
-        let ls = point.segment_low.get().unwrap();
         let remove = |cmds: &mut Vec<SegmentId>, s: SegmentId| {
             if let Some(i) = cmds.iter().position(|&c| c == s) {
                 cmds.remove(i);
@@ -1962,7 +2023,7 @@ impl Series {
             remove(&mut sc.geoms[path].commands, hs);
             remove(&mut sc.geoms[path].low_commands, ls);
         }
-        self.dispose_point(point);
+        self.dispose_point(&sc.points[pid]);
     }
 
     // ------------------------------------------------------------------------------------------ step line
@@ -1986,11 +2047,12 @@ impl Series {
         let gs = self.geometry_size;
         let hgs = gs / 2.0;
         let pivot_px = primary_scale.to_pixels(0.0);
-        let cs = |p: &Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
+        let cs = |p: &mut Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
 
-        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
-        let segments = Self::split_by_null_gaps(self.fetch());
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
+        let fetched = self.fetch(&mut st.scene.points);
+        let segments = Self::split_by_null_gaps(&st.scene.points, fetched);
 
         let mut segment_i = 0usize;
         for segment in segments.iter() {
@@ -1999,7 +2061,7 @@ impl Series {
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
             let (mut previous_primary, mut previous_secondary) = (0f64, 0f64);
-            for point in segment.iter() {
+            for &pid in segment.iter() {
                 if !has_paths {
                     has_paths = true;
                     let (fv, sv) =
@@ -2009,9 +2071,10 @@ impl Series {
                 }
                 let sc = &mut st.scene;
                 is_segment_empty = false;
-                let (px, py) = (point.x.get(), point.y.get());
+                let point = &mut sc.points[pid];
+                let (px, py, point_id) = (point.x, point.y, point.id);
                 let s = cs(point);
-                let is_visual_new = point.visual.get().is_none();
+                let is_visual_new = point.visual.is_none();
                 let dp = py + s - previous_primary;
                 let ds = px - previous_secondary;
                 if !self.is_visible {
@@ -2029,7 +2092,7 @@ impl Series {
                         sm.set_yi(pivot_px);
                         sm.set_yj(pivot_px);
                     }
-                    cleanup.clean(point);
+                    cleanup.clean(&mut sc.points[pid]);
                     continue;
                 }
                 if is_visual_new {
@@ -2047,20 +2110,24 @@ impl Series {
                     sm.set_yj(pivot_px);
                     sc.animate_all(g, animation);
                     sm.animate_all(animation);
-                    point.visual.set(Some(g));
-                    point.segment.set(Some(sc.add_segment(sm)));
+                    let sg = sc.add_segment(sm);
+                    let point = &mut sc.points[pid];
+                    point.visual = Some(g);
+                    point.segment = Some(sg);
                 }
-                let g = point.visual.get().unwrap();
-                let sg = point.segment.get().unwrap();
+                let point = &sc.points[pid];
+                let g = point.visual.unwrap();
+                let sg = point.segment.unwrap();
+                let entity_index = point.entity_index;
                 sc.geoms[g].set_opacity(1.0);
-                self.ever_fetched.add(point.id, point.clone());
+                self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
                 }
                 if let Some(p) = self.geometry_stroke {
                     sc.paints[p].add_geometry(g);
                 }
-                sc.segments[sg].id = point.entity_index.get();
+                sc.segments[sg].id = entity_index;
                 if self.fill.is_some() {
                     fill_vector.as_mut().unwrap().add_consecutive_segment(sc, sg, is_visual_new && !is_first_draw);
                 }
@@ -2082,9 +2149,10 @@ impl Series {
                 gm.remove_on_completed = false;
                 let hx = secondary_scale.to_pixels(px);
                 let hy = primary_scale.to_pixels(py + s);
+                let point = &mut sc.points[pid];
                 Self::line_hover_area(point, hx, hy, uwx, gs);
                 cleanup.clean(point);
-                self.on_point_measured(sc, point);
+                self.on_point_measured(sc, pid);
                 previous_primary = py + s;
                 previous_secondary = px;
             }
@@ -2156,7 +2224,7 @@ impl Series {
         let inverted = primary_axis.is_inverted;
         let data_labels_size = self.data_labels_size as f32;
 
-        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
 
         // InitializePaints
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
@@ -2169,10 +2237,12 @@ impl Series {
         let sc = &mut st.scene;
         let rx = self.rx as f32;
         let ry = self.ry as f32;
-        for point in self.fetch() {
-            if point.empty.get() || !self.is_visible {
+        for pid in self.fetch(&mut sc.points) {
+            let point = &mut sc.points[pid];
+            let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
+            if point.empty || !self.is_visible {
                 // CollapseEmptyVisual
-                let secondary = secondary_scale.to_pixels(point.x.get());
+                let secondary = secondary_scale.to_pixels(point_x);
                 let c = secondary - helper.uwm + helper.cp;
                 let (lx, ly) = if horizontal { (helper.p, c) } else { (c, helper.p) };
                 if let Some(v) = point.visual.take() {
@@ -2195,11 +2265,11 @@ impl Series {
                     lm.set_opacity(0.0);
                     lm.remove_on_completed = true;
                 }
-                cleanup.clean(&point);
+                cleanup.clean(point);
                 continue;
             }
             // EnsureVisualForPoint
-            let existing = point.visual.get();
+            let existing = point.visual;
             let visual = match existing {
                 Some(v) => v,
                 None => {
@@ -2208,12 +2278,12 @@ impl Series {
                     } else {
                         (&p_helper, &previous_secondary, &previous_primary)
                     };
-                    let c = ss.to_pixels(point.x.get()) - h.uwm + h.cp;
+                    let c = ss.to_pixels(point_x) - h.uwm + h.cp;
                     let r = sc.geom(Kind::RoundRect);
                     let rm = &mut sc.geoms[r];
                     if self.range {
                         // the range bars enter at the middle of [low, high]
-                        let mid = (pc.to_pixels(point.y.get()) + pc.to_pixels(point.w.get())) * 0.5;
+                        let mid = (pc.to_pixels(point_y) + pc.to_pixels(point_w)) * 0.5;
                         if horizontal {
                             rm.set_x(mid);
                             rm.set_y(c);
@@ -2237,9 +2307,9 @@ impl Series {
                         rm.set_height(0.0);
                     }
                     rm.set_border_radius(Pt::new(rx, ry));
-                    point.visual.set(Some(r));
+                    sc.points[pid].visual = Some(r);
                     sc.animate_all(r, animation); // OnPointCreated
-                    self.ever_fetched.add(point.id, point.clone());
+                    self.ever_fetched.add(point_id, pid);
                     r
                 }
             };
@@ -2250,12 +2320,12 @@ impl Series {
                 sc.paints[s].add_geometry(visual);
             }
             // MeasureBarLayout
-            let primary = primary_scale.to_pixels(point.y.get());
-            let secondary = secondary_scale.to_pixels(point.x.get());
+            let primary = primary_scale.to_pixels(point_y);
+            let secondary = secondary_scale.to_pixels(point_x);
             let c = secondary - helper.uwm + helper.cp;
-            let value = point.y.get();
+            let value = point_y;
             let (lx, ly, lw, lh) = if self.range {
-                let low = primary_scale.to_pixels(point.w.get());
+                let low = primary_scale.to_pixels(point_w);
                 let m = if primary < low { primary } else { low }; // Math.Min(high, low)
                 let size = (primary - low).abs();
                 if horizontal {
@@ -2289,7 +2359,7 @@ impl Series {
                     primary - b
                 };
                 if let Some((stacker, pos)) = stack {
-                    let sv = stacker.get_stack(&point, pos);
+                    let sv = stacker.get_stack(&mut sc.points[pid], pos);
                     let (pi, pj) = if value >= 0.0 {
                         (primary_scale.to_pixels(sv.start), primary_scale.to_pixels(sv.end))
                     } else {
@@ -2313,7 +2383,8 @@ impl Series {
             vm.remove_on_completed = false;
             // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
             let auw = secondary_scale.measure_in_pixels(secondary_axis.unit_width);
-            let mut ha = point.hover_area.get().unwrap_or_default();
+            let point = &mut sc.points[pid];
+            let mut ha = point.hover_area.unwrap_or_default();
             if horizontal {
                 ha.set_dimensions(lx, secondary - auw * 0.5, lw, auw).center_x_tooltip();
             } else {
@@ -2326,11 +2397,11 @@ impl Series {
             if value < pivot {
                 ha.is_less_than_pivot();
             }
-            point.hover_area.set(Some(ha));
-            cleanup.clean(&point);
+            point.hover_area = Some(ha);
+            cleanup.clean(point);
             // MeasureDataLabel
             if let Some(paint) = labels_paint {
-                let existing = point.label.get();
+                let existing = point.label;
                 let label = match existing {
                     Some(l) => l,
                     None => {
@@ -2342,12 +2413,12 @@ impl Series {
                         lm.set_rotate(self.data_labels_rotation as f32);
                         lm.label_mut().max_width = self.data_labels_max_width as f32;
                         lm.animate_xy(animation);
-                        point.label.set(Some(l));
+                        sc.points[pid].label = Some(l);
                         l
                     }
                 };
                 sc.paints[paint].add_geometry(label);
-                let text = self.data_label_text(&point);
+                let text = self.data_label_text(&sc.points[pid]);
                 let lm = &mut sc.geoms[label];
                 lm.label_mut().text = text;
                 lm.set_text_size(data_labels_size);
@@ -2362,7 +2433,7 @@ impl Series {
                 }
                 let m = sc.measure(label);
                 let position =
-                    label_position(lx, ly, lw, lh, m, self.data_labels_position, horizontal, point.y.get() > pivot);
+                    label_position(lx, ly, lw, lh, m, self.data_labels_position, horizontal, point_y > pivot);
                 let lm = &mut sc.geoms[label];
                 if let Some((tx, ty)) = self.data_labels_translate {
                     lm.set_translate(Pt::new(m.0 * tx, m.1 * ty));
@@ -2370,7 +2441,7 @@ impl Series {
                 lm.set_x(position.0);
                 lm.set_y(position.1);
             }
-            self.on_point_measured(sc, &point);
+            self.on_point_measured(sc, pid);
         }
         self.collect_points(sc, cleanup, &primary_scale, &secondary_scale);
     }
@@ -2390,7 +2461,7 @@ impl Series {
     /// The data label of a point: DataLabelsFormatter, by default the primary value's ToString().
     fn data_label_text(&self, point: &Point) -> String {
         match &self.data_labels_formatter {
-            None => crate::expr::Val::Num(point.y.get()).text().unwrap_or_default(),
+            None => crate::expr::Val::Num(point.y).text().unwrap_or_default(),
             Some(t) => t.eval(&|h, m| self.point_name(point, h, m)).unwrap_or_default(),
         }
     }
@@ -2398,15 +2469,15 @@ impl Series {
     /// Templates.Names for a chart point (the names a series template sees).
     pub fn point_name(&self, point: &Point, head: &str, member: Option<&str>) -> Result<Val, String> {
         let v = match head {
-            "value" => Val::Num(point.y.get()),
-            "secondary" => Val::Num(point.x.get()),
-            "tertiary" => Val::Num(point.w.get()),
+            "value" => Val::Num(point.y),
+            "secondary" => Val::Num(point.x),
+            "tertiary" => Val::Num(point.w),
             "quaternary" | "quinary" => Val::Num(0.0),
-            "index" => Val::Num(point.entity_index.get() as f64),
+            "index" => Val::Num(point.entity_index as f64),
             "series" => self.name.as_deref().map(Val::str).unwrap_or(Val::Null),
             "model" => return self.model_member(point, member),
             "stacked" => {
-                let stacked = point.stacked.borrow().as_deref().copied();
+                let stacked = point.stacked.as_deref().copied();
                 return match (stacked, member) {
                     (None, _) => Ok(Val::Null),
                     (Some(sv), Some(m)) => sv.member(m),
@@ -2423,10 +2494,10 @@ impl Series {
 
     /// `model` and its members (Templates.Member): the item of the point.
     fn model_member(&self, point: &Point, member: Option<&str>) -> Result<Val, String> {
-        let i = point.entity_index.get() as usize;
+        let i = point.entity_index as usize;
         let item = self.values.get(i);
         match item {
-            Some(Item::Entity(e)) => match (&*e.model.borrow(), member) {
+            Some(Item::Entity(e)) => match (&self.entities[*e].model, member) {
                 (Model::Object(fields), Some(m)) => crate::expr::json_member(fields, m),
                 (Model::Value(v), Some(m)) if m.eq_ignore_ascii_case("value") => {
                     Ok(v.map(Val::Num).unwrap_or(Val::Null))
@@ -2445,12 +2516,13 @@ impl Series {
         }
     }
 
-    fn soft_delete_bar_point(&mut self, sc: &mut Scene, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
-        let Some(v) = point.visual.get() else { return };
-        let s = secondary.to_pixels(point.x.get());
+    fn soft_delete_bar_point(&mut self, sc: &mut Scene, pid: PointId, primary: &Scaler, secondary: &Scaler) {
+        let point = &sc.points[pid];
+        let Some(v) = point.visual else { return };
+        let s = secondary.to_pixels(point.x);
+        let mid = (primary.to_pixels(point.y) + primary.to_pixels(point.w)) * 0.5;
         let vm = &mut sc.geoms[v];
         if self.range {
-            let mid = (primary.to_pixels(point.y.get()) + primary.to_pixels(point.w.get())) * 0.5;
             if self.horizontal {
                 vm.set_x(mid);
                 let h = vm.height();
@@ -2477,8 +2549,9 @@ impl Series {
             }
         }
         vm.remove_on_completed = true;
+        let point = &sc.points[pid];
         self.dispose_point(point);
-        let Some(label) = point.label.get() else { return };
+        let Some(label) = point.label else { return };
         let lm = &mut sc.geoms[label];
         lm.set_text_size(1.0);
         lm.remove_on_completed = true;
@@ -2495,17 +2568,19 @@ impl Series {
         let wm = -(self.scatter_geometry_size - self.min_geometry_size) / (wmax - wmin);
         let base_gs = self.scatter_geometry_size as f32;
 
-        let mut cleanup = Cleanup::for_points(&self.ever_fetched);
+        let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
 
         // InitializePaints
         let actual_zindex = if self.zindex == 0.0 { self.series_id as f64 } else { self.zindex };
         self.initialize_fill_and_stroke(st, actual_zindex);
         let sc = &mut st.scene;
-        for point in self.fetch() {
-            if point.empty.get() || !self.is_visible {
+        for pid in self.fetch(&mut sc.points) {
+            let point = &mut sc.points[pid];
+            let (point_x, point_y, point_w, point_id) = (point.x, point.y, point.w, point.id);
+            if point.empty || !self.is_visible {
                 // CollapseEmptyVisual
-                let px = x_scale.to_pixels(point.x.get());
-                let py = y_scale.to_pixels(point.y.get());
+                let px = x_scale.to_pixels(point_x);
+                let py = y_scale.to_pixels(point_y);
                 let hgs = base_gs * 0.5;
                 if let Some(v) = point.visual.take() {
                     let vm = &mut sc.geoms[v];
@@ -2515,23 +2590,23 @@ impl Series {
                     vm.set_height(0.0);
                     vm.remove_on_completed = true;
                 }
-                cleanup.clean(&point);
+                cleanup.clean(point);
                 continue;
             }
             // EnsureVisualForPoint
-            let existing = point.visual.get();
+            let existing = point.visual;
             let visual = match existing {
                 Some(v) => v,
                 None => {
                     let r = sc.geom(Kind::Circle);
                     let rm = &mut sc.geoms[r];
-                    rm.set_x(x_scale.to_pixels(point.x.get()));
-                    rm.set_y(y_scale.to_pixels(point.y.get()));
+                    rm.set_x(x_scale.to_pixels(point_x));
+                    rm.set_y(y_scale.to_pixels(point_y));
                     rm.set_width(0.0);
                     rm.set_height(0.0);
-                    point.visual.set(Some(r));
+                    sc.points[pid].visual = Some(r);
                     sc.animate_all(r, animation); // OnPointCreated
-                    self.ever_fetched.add(point.id, point.clone());
+                    self.ever_fetched.add(point_id, pid);
                     r
                 }
             };
@@ -2542,11 +2617,11 @@ impl Series {
                 sc.paints[s].add_geometry(visual);
             }
             // MeasureScatterLayout
-            let data_x = x_scale.to_pixels(point.x.get());
-            let data_y = y_scale.to_pixels(point.y.get());
+            let data_x = x_scale.to_pixels(point_x);
+            let data_y = y_scale.to_pixels(point_y);
             let mut gs = base_gs;
             if is_weighted {
-                gs = (wm * (wmax - point.w.get()) + self.scatter_geometry_size) as f32;
+                gs = (wm * (wmax - point_w) + self.scatter_geometry_size) as f32;
             }
             let hgs = gs * 0.5;
             let vm = &mut sc.geoms[visual];
@@ -2555,26 +2630,28 @@ impl Series {
             vm.set_width(gs);
             vm.set_height(gs);
             vm.remove_on_completed = false;
-            let mut ha = point.hover_area.get().unwrap_or_default();
+            let point = &mut sc.points[pid];
+            let mut ha = point.hover_area.unwrap_or_default();
             ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
-            point.hover_area.set(Some(ha));
-            cleanup.clean(&point);
-            self.on_point_measured(sc, &point);
+            point.hover_area = Some(ha);
+            cleanup.clean(point);
+            self.on_point_measured(sc, pid);
         }
         self.collect_points(sc, cleanup, &y_scale, &x_scale);
     }
 
-    fn soft_delete_scatter_point(&mut self, sc: &mut Scene, point: &Rc<Point>, primary: &Scaler, secondary: &Scaler) {
-        let Some(v) = point.visual.get() else { return };
-        let x = secondary.to_pixels(point.x.get());
-        let y = primary.to_pixels(point.y.get());
+    fn soft_delete_scatter_point(&mut self, sc: &mut Scene, pid: PointId, primary: &Scaler, secondary: &Scaler) {
+        let point = &sc.points[pid];
+        let Some(v) = point.visual else { return };
+        let x = secondary.to_pixels(point.x);
+        let y = primary.to_pixels(point.y);
         let vm = &mut sc.geoms[v];
         vm.set_x(x);
         vm.set_y(y);
         vm.set_height(0.0);
         vm.set_width(0.0);
         vm.remove_on_completed = true;
-        self.dispose_point(point);
+        self.dispose_point(&sc.points[pid]);
     }
 
     /// ChartElement.RemoveOldPaints.
@@ -2589,8 +2666,8 @@ impl Series {
     pub fn soft_delete_or_dispose(&mut self, st: &mut ChartState, x: Option<&Axis>, y: Option<&Axis>) {
         let secondary = x.map(|a| a.next_scaler(st)).unwrap_or_else(Scaler::default_scaler);
         let primary = y.map(|a| a.next_scaler(st)).unwrap_or_else(Scaler::default_scaler);
-        let points: Vec<Rc<Point>> = self.ever_fetched.values().cloned().collect();
-        for p in points.iter() {
+        let points: Vec<PointId> = self.ever_fetched.values().copied().collect();
+        for &p in points.iter() {
             self.soft_delete_point(&mut st.scene, p, &primary, &secondary);
         }
         for p in self.paints() {
@@ -2598,31 +2675,24 @@ impl Series {
             st.scene.paints[p].release_canvas();
         }
         for p in points {
-            self.ever_fetched.remove(&p.id);
+            self.ever_fetched.remove(&st.scene.points[p].id);
         }
     }
 }
 
 /// LineSplineMath.ComputeSegment, with the stack offsets of the four points (the `+ pys` in the first length is
 /// LiveCharts' own sign, kept).
-#[allow(clippy::too_many_arguments)]
 fn compute_segment(
-    previous: &Point,
-    pys: f64,
-    current: &Point,
-    cys: f64,
-    next_rc: &Rc<Point>,
-    nys: f64,
-    after_next: &Point,
-    nnys: f64,
+    previous: &SplinePoint,
+    current: &SplinePoint,
+    next: &SplinePoint,
+    after_next: &SplinePoint,
     smoothness: f32,
-    yv: impl Fn(&Point) -> f64,
 ) -> BezierData {
-    let next: &Point = next_rc;
-    let (px, py) = (previous.x.get(), yv(previous));
-    let (cx, cy) = (current.x.get(), yv(current));
-    let (nx, ny) = (next.x.get(), yv(next));
-    let (ax, ay) = (after_next.x.get(), yv(after_next));
+    let (px, py, pys) = (previous.x, previous.y, previous.cs);
+    let (cx, cy, cys) = (current.x, current.y, current.cs);
+    let (nx, ny, nys) = (next.x, next.y, next.cs);
+    let (ax, ay, nnys) = (after_next.x, after_next.y, after_next.cs);
     let two = 2.0f32 as f64;
     let xc1 = (px + cx) / two;
     let yc1 = (py + pys + cy + cys) / two;
@@ -2647,7 +2717,7 @@ fn compute_segment(
     let ym2 = yc2 + (yc3 - yc2) * k2 as f64;
     let s = smoothness as f64;
     BezierData {
-        target: next_rc.clone(),
+        target: next.id,
         x0: xm1 + (xc2 - xm1) * s + cx - xm1,
         y0: ym1 + (yc2 - ym1) * s + cy + cys - ym1,
         x1: xm2 + (xc2 - xm2) * s + nx - xm2,

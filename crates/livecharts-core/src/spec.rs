@@ -14,12 +14,11 @@ use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
 use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
-use crate::scene::{PaintId, Scene};
+use crate::scene::{Arena, PaintId, Scene};
 use crate::section::Section;
-use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
+use crate::series::{Entity, EntityId, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
 use crate::template::{self, Template};
 use crate::{Document, Engine};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 type R<T> = Result<T, String>;
@@ -613,11 +612,11 @@ fn model_of(v: &Json) -> R<ModelKind> {
     }
 }
 
-fn values_from(v: &Json, model: ModelKind) -> R<Vec<Item>> {
+fn values_from(entities: &mut Arena<Entity>, v: &Json, model: ModelKind) -> R<Vec<Item>> {
     let arr = v.as_arr().ok_or("'values' must be an array")?;
     let mut out = Vec::with_capacity(arr.len());
     for x in arr {
-        out.push(item(x, model)?);
+        out.push(item(entities, x, model)?);
     }
     Ok(out)
 }
@@ -634,9 +633,9 @@ fn field<'a>(o: &'a [(String, Json)], name: &str) -> Option<&'a Json> {
     o.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
 }
 
-/// Data.Item: a value of the series model.
-fn item(x: &Json, model: ModelKind) -> R<Item> {
-    let entity = |m: Model| Ok(Item::Entity(Rc::new(Entity { model: RefCell::new(m), point: RefCell::new(None) })));
+/// Data.Item: a value of the series model (an entity joins the series' `entities`).
+fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
+    let mut entity = |m: Model| Ok(Item::Entity(entities.add(Entity::new(m))));
     match model {
         ModelKind::Number => match x {
             Json::Null => Ok(Item::Plain(None)),
@@ -738,15 +737,15 @@ fn item(x: &Json, model: ModelKind) -> R<Item> {
 
 /// Runtime.SetKeyed: a "set" of the values of a keyed series reuses the item with the same key (its fields
 /// updated), so the points keep their identity and move to their new place.
-fn keyed_values(current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Vec<Item>> {
+fn keyed_values(entities: &mut Arena<Entity>, current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Vec<Item>> {
     let key_of = |fields: &[(String, Json)]| -> Option<String> {
         let (_, x) = fields.iter().find(|(k, _)| k == key)?;
         Some(crate::expr::json_val(Some(x)).ok()?.text().unwrap_or_default())
     };
-    let mut by_key: Vec<(String, Rc<Entity>)> = Vec::new();
+    let mut by_key: Vec<(String, EntityId)> = Vec::new();
     for it in current {
-        let Item::Entity(e) = it else { continue };
-        let k = match &*e.model.borrow() {
+        let Item::Entity(e) = *it else { continue };
+        let k = match &entities[e].model {
             Model::Object(fields) => key_of(fields),
             _ => None,
         };
@@ -754,7 +753,7 @@ fn keyed_values(current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Ve
         if by_key.iter().any(|(o, _)| *o == k) {
             return Err(format!("an item with the same key ('{k}') has already been added"));
         }
-        by_key.push((k, e.clone()));
+        by_key.push((k, e));
     }
     let mut next = Vec::new();
     for x in v.as_arr().ok_or("'values' must be an array")? {
@@ -763,8 +762,8 @@ fn keyed_values(current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Ve
             _ => String::new(),
         };
         match by_key.iter().find(|(o, _)| *o == k) {
-            Some((_, e)) => {
-                if let (Model::Object(fields), Json::Obj(o)) = (&mut *e.model.borrow_mut(), x) {
+            Some(&(_, e)) => {
+                if let (Model::Object(fields), Json::Obj(o)) = (&mut entities[e].model, x) {
                     for (name, value) in o {
                         match fields.iter_mut().find(|(f, _)| f == name) {
                             Some(slot) => slot.1 = value.clone(),
@@ -772,9 +771,9 @@ fn keyed_values(current: &[Item], key: &str, v: &Json, model: ModelKind) -> R<Ve
                         }
                     }
                 }
-                next.push(Item::Entity(e.clone()));
+                next.push(Item::Entity(e));
             }
-            None => next.push(item(x, model)?),
+            None => next.push(item(entities, x, model)?),
         }
     }
     Ok(next)
@@ -901,14 +900,14 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)]) -> R<Serie
         s.mapping = Some(Mapping::default_object());
     }
     if let Some(vals) = v.get("values") {
-        s.values = values_from(vals, s.model)?;
+        s.values = values_from(&mut s.entities, vals, s.model)?;
     }
     check_mapping(&s)?;
     if let Some(pa) = v.get("pointAnimation") {
         s.point_animation = Some(point_animation_from(pa)?);
     }
     if let Some(vs) = v.get("visualStates") {
-        s.spec_states = Some(Rc::new(visual_states_from(sc, vs)?));
+        s.spec_states = Some(visual_states_from(sc, vs)?);
     }
     Ok(s)
 }
@@ -995,7 +994,7 @@ fn check_mapping(s: &Series) -> R<()> {
     }
     for (i, it) in s.values.iter().enumerate() {
         if let Item::Entity(e) = it {
-            if let Model::Object(fields) = &*e.model.borrow() {
+            if let Model::Object(fields) = &s.entities[*e].model {
                 m.map(fields, i as i32)?;
             }
         }
@@ -1039,7 +1038,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => {
                 let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
                 let names = crate::series::POINT_NAMES;
-                let t = Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
                 if k.starts_with('y') {
                     s.y_tooltip_formatter = t;
                     "yToolTipLabelFormatter"
@@ -1193,8 +1192,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "dataLabelsFormatter" => {
                 let t = x.as_str().ok_or("'dataLabelsFormatter' must be a template")?;
                 let names = crate::series::POINT_NAMES;
-                s.data_labels_formatter =
-                    Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                s.data_labels_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
                 "dataLabelsFormatter"
             }
             "pointStyle" => {
@@ -1205,7 +1203,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
                     }
                     let t = t.as_str().ok_or("a pointStyle entry must be a template")?;
                     let names = crate::series::POINT_NAMES;
-                    s.point_style.push((name.clone(), Rc::new(Template::parse_with(t, &names, None)?)));
+                    s.point_style.push((name.clone(), Template::parse_with(t, &names, None)?));
                 }
                 continue;
             }
@@ -1511,7 +1509,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             match name {
                 "append" => {
                     for v in op.get("values").and_then(|x| x.as_arr()).ok_or("'values' must be an array")? {
-                        s.values.push(item(v, model)?);
+                        s.values.push(item(&mut s.entities, v, model)?);
                     }
                 }
                 "insert" => {
@@ -1520,7 +1518,8 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                         if i > s.values.len() {
                             return Err("index out of range".into());
                         }
-                        s.values.insert(i, item(v, model)?);
+                        let it = item(&mut s.entities, v, model)?;
+                        s.values.insert(i, it);
                         i += 1;
                     }
                 }
@@ -1539,7 +1538,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                     if i >= s.values.len() {
                         return Err("index out of range".into());
                     }
-                    s.values[i] = item(op.get("value").ok_or("'value' is required")?, model)?;
+                    s.values[i] = item(&mut s.entities, op.get("value").ok_or("'value' is required")?, model)?;
                 }
                 _ => s.values.clear(),
             }
@@ -1563,8 +1562,8 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             match path {
                 "values" => {
                     s.values = match &s.key {
-                        Some(key) => keyed_values(&s.values, key, v, s.model)?,
-                        None => values_from(v, s.model)?,
+                        Some(key) => keyed_values(&mut s.entities, &s.values, key, v, s.model)?,
+                        None => values_from(&mut s.entities, v, s.model)?,
                     };
                     check_mapping(s)?;
                 }

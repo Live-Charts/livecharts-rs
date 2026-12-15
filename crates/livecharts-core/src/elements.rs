@@ -51,7 +51,7 @@ pub struct ThemePaints {
 pub struct Env<'a> {
     pub names: Option<&'a dyn Fn(&str, Option<&str>) -> R<Val>>,
     pub series: Option<&'a Series>,
-    pub point: Option<&'a crate::series::Point>,
+    pub point: Option<crate::series::PointId>,
     pub theme: &'a ThemePaints,
 }
 

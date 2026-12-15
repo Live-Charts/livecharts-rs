@@ -12,6 +12,7 @@
 //! object was collected never reads another object (it panics, as an access to a disposed object would fail).
 
 use crate::drawing::{Geom, Paint, Segment};
+use crate::series::Point;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
@@ -131,6 +132,16 @@ impl<T> Arena<T> {
         self.live == 0
     }
 
+    /// The live objects.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots.iter().filter_map(|s| s.value.as_deref())
+    }
+
+    /// Frees every object whose slot is not marked (`marked[id.index]`).
+    pub fn sweep(&mut self, marked: &[bool]) {
+        self.free_unmarked(marked, &mut |_| {});
+    }
+
     fn free_unmarked(&mut self, marked: &[bool], on_free: &mut impl FnMut(&T)) {
         for (i, s) in self.slots.iter_mut().enumerate() {
             if s.value.is_some() && !marked.get(i).copied().unwrap_or(false) {
@@ -179,11 +190,18 @@ pub struct Marker {
     geoms: Vec<bool>,
     paints: Vec<bool>,
     segments: Vec<bool>,
+    points: Vec<bool>,
     geom_stack: Vec<GeomId>,
     paint_stack: Vec<PaintId>,
+    point_stack: Vec<Id<Point>>,
 }
 
-fn mark(bits: &mut Vec<bool>, index: u32) -> bool {
+/// Marks an object's slot; true when it was not marked yet.
+pub fn mark<T>(bits: &mut Vec<bool>, id: Id<T>) -> bool {
+    mark_index(bits, id.index)
+}
+
+fn mark_index(bits: &mut Vec<bool>, index: u32) -> bool {
     let i = index as usize;
     if bits.len() <= i {
         bits.resize(i + 1, false);
@@ -193,7 +211,7 @@ fn mark(bits: &mut Vec<bool>, index: u32) -> bool {
 
 impl Marker {
     pub fn geom(&mut self, id: GeomId) {
-        if mark(&mut self.geoms, id.index) {
+        if mark_index(&mut self.geoms, id.index) {
             self.geom_stack.push(id);
         }
     }
@@ -203,7 +221,7 @@ impl Marker {
         }
     }
     pub fn paint(&mut self, id: PaintId) {
-        if mark(&mut self.paints, id.index) {
+        if mark_index(&mut self.paints, id.index) {
             self.paint_stack.push(id);
         }
     }
@@ -212,8 +230,18 @@ impl Marker {
             self.paint(id);
         }
     }
+    pub fn point(&mut self, id: Id<Point>) {
+        if mark_index(&mut self.points, id.index) {
+            self.point_stack.push(id);
+        }
+    }
+    pub fn point_opt(&mut self, id: Option<Id<Point>>) {
+        if let Some(id) = id {
+            self.point(id);
+        }
+    }
     pub fn segment(&mut self, id: SegmentId) {
-        mark(&mut self.segments, id.index);
+        mark_index(&mut self.segments, id.index);
     }
     pub fn segment_opt(&mut self, id: Option<SegmentId>) {
         if let Some(id) = id {
@@ -240,6 +268,9 @@ pub struct Scene {
     pub geoms: Arena<Geom>,
     pub paints: Arena<Paint>,
     pub segments: Arena<Segment>,
+    /// The series' points (ChartPoint): in the scene, not in their series, so a hovered point outlives its
+    /// series' removal as the C# object does while the chart's active points hold it.
+    pub points: Arena<Point>,
     pub keys: Keys,
     /// The gradient paints alive: while there are none, no paint reads the canvas' local clip bounds, and the
     /// recorder skips tracking the canvas matrix and clip.
@@ -271,22 +302,27 @@ impl Scene {
     }
 
     /// Whether enough was allocated since the last collection for one to be worth it: more drawn objects than
-    /// were alive after it (and at least 256). The first time that holds, the objects are the chart's first
-    /// population (its load and first measure), which is all alive: they become the baseline instead of being
-    /// traced, so a chart's first frame never pays for a collection.
+    /// were alive after it, or more points (a hidden series' points have no visuals, so they count apart; counted
+    /// together, the points would move the collections of the drawn objects); at least 256 either way. The first
+    /// time that holds, the objects are the chart's first population (its load and first measure), which is all
+    /// alive: they become the baseline instead of being traced, so a chart's first frame never pays for a
+    /// collection.
     pub fn wants_collection(&mut self) -> bool {
         const MIN: usize = 256;
-        let added = self.geoms.added + self.paints.added + self.segments.added;
-        let live = self.geoms.live + self.paints.live + self.segments.live;
-        let wants = added > MIN && added > live - added.min(live);
-        if wants && !self.populated {
+        let wants = |added: usize, live: usize| added > MIN && added > live - added.min(live);
+        let any = wants(
+            self.geoms.added + self.paints.added + self.segments.added,
+            self.geoms.live + self.paints.live + self.segments.live,
+        ) || wants(self.points.added, self.points.live);
+        if any && !self.populated {
             self.populated = true;
             self.geoms.added = 0;
             self.paints.added = 0;
             self.segments.added = 0;
+            self.points.added = 0;
             return false;
         }
-        wants
+        any
     }
 
     /// Mark and sweep: `roots` marks what the chart holds; everything those objects reach is kept, the rest freed.
@@ -305,6 +341,10 @@ impl Scene {
                 if let Some(p) = self.paints.get(p) {
                     p.trace(&mut m);
                 }
+            } else if let Some(p) = m.point_stack.pop() {
+                if let Some(p) = self.points.get(p) {
+                    p.trace(&mut m);
+                }
             } else {
                 break;
             }
@@ -318,6 +358,7 @@ impl Scene {
         });
         self.gradients -= gradients;
         self.segments.free_unmarked(&m.segments, &mut |_| {});
+        self.points.free_unmarked(&m.points, &mut |_| {});
         self.collections += 1;
     }
 }
@@ -355,6 +396,38 @@ mod tests {
         assert!(sc.paints.contains(p) && sc.geoms.contains(kept));
         assert!(!sc.geoms.contains(dropped) && !sc.paints.contains(gradient));
         assert_eq!((sc.geoms.len(), sc.paints.len(), sc.gradients, sc.collections), (1, 1, 0, 1));
+    }
+
+    #[test]
+    fn a_point_lives_while_reached_and_keeps_its_visuals() {
+        let mut sc = Scene::default();
+        let visual = sc.geom(Kind::Circle);
+        let mut point = Point::new(1, false);
+        point.visual = Some(visual);
+        let held = sc.points.add(point);
+        let dropped = sc.points.add(Point::new(2, false));
+        sc.collect(|m| m.point(held));
+        assert!(sc.points.contains(held) && sc.geoms.contains(visual));
+        assert!(!sc.points.contains(dropped));
+        sc.collect(|_| {});
+        assert!(!sc.points.contains(held) && !sc.geoms.contains(visual));
+    }
+
+    #[test]
+    fn points_count_apart_for_a_collection() {
+        let mut sc = Scene::default();
+        for i in 0..256 {
+            sc.points.add(Point::new(i, false));
+        }
+        assert!(!sc.wants_collection());
+        // the first population is taken as alive
+        sc.points.add(Point::new(256, false));
+        assert!(!sc.wants_collection());
+        // then more points than are alive, with no drawn object allocated, ask for a collection
+        for i in 0..258 {
+            sc.points.add(Point::new(257 + i, false));
+        }
+        assert!(sc.wants_collection());
     }
 
     #[test]
