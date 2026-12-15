@@ -237,7 +237,8 @@ impl Chart {
     pub fn new(spec_id: String, animations: bool, host: std::rc::Rc<dyn crate::host::Host>) -> Chart {
         let mut canvas = MotionCanvas::default();
         canvas.disable_animations = !animations;
-        let mut scene = Scene { text: crate::text::Text::new(host), ..Scene::default() };
+        let mut scene = Scene::default();
+        scene.text = crate::text::Text::new(host);
         let legend = crate::legend::Legend::new(&mut scene);
         let tooltip = crate::tooltip::Tooltip::new(&mut scene);
         let theme = crate::elements::ThemePaints {

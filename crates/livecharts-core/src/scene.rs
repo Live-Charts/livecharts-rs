@@ -281,6 +281,8 @@ pub struct Scene {
     pub style_paints: Vec<(String, PaintId)>,
     /// Collections run, for tests and the report.
     pub collections: u32,
+    /// Whether the chart's first population was taken as live (see [`Scene::wants_collection`]).
+    populated: bool,
     /// The chart's text backend (the host's answers, cached).
     pub text: crate::text::Text,
 }
@@ -303,14 +305,26 @@ impl Scene {
 
     /// Whether enough was allocated since the last collection for one to be worth it: more drawn objects than
     /// were alive after it, or more points (a hidden series' points have no visuals, so they count apart; counted
-    /// together, the points would move the collections of the drawn objects).
-    pub fn wants_collection(&self) -> bool {
+    /// together, the points would move the collections of the drawn objects); at least 256 either way. The first
+    /// time that holds, the objects are the chart's first population (its load and first measure), which is all
+    /// alive: they become the baseline instead of being traced, so a chart's first frame never pays for a
+    /// collection.
+    pub fn wants_collection(&mut self) -> bool {
         const MIN: usize = 256;
         let wants = |added: usize, live: usize| added > MIN && added > live - added.min(live);
-        wants(
+        let any = wants(
             self.geoms.added + self.paints.added + self.segments.added,
             self.geoms.live + self.paints.live + self.segments.live,
-        ) || wants(self.points.added, self.points.live)
+        ) || wants(self.points.added, self.points.live);
+        if any && !self.populated {
+            self.populated = true;
+            self.geoms.added = 0;
+            self.paints.added = 0;
+            self.segments.added = 0;
+            self.points.added = 0;
+            return false;
+        }
+        any
     }
 
     /// Mark and sweep: `roots` marks what the chart holds; everything those objects reach is kept, the rest freed.
@@ -408,7 +422,13 @@ mod tests {
             sc.points.add(Point::new(i, false));
         }
         assert!(!sc.wants_collection());
+        // the first population is taken as alive
         sc.points.add(Point::new(256, false));
+        assert!(!sc.wants_collection());
+        // then more points than are alive, with no drawn object allocated, ask for a collection
+        for i in 0..258 {
+            sc.points.add(Point::new(257 + i, false));
+        }
         assert!(sc.wants_collection());
     }
 
@@ -416,6 +436,14 @@ mod tests {
     fn a_collection_waits_for_enough_garbage() {
         let mut sc = Scene::default();
         for _ in 0..256 {
+            sc.geom(Kind::Rect);
+        }
+        assert!(!sc.wants_collection());
+        // the first population is taken as alive, not traced
+        sc.geom(Kind::Rect);
+        assert!(!sc.wants_collection());
+        // then a collection waits until more than the 257 alive were allocated
+        for _ in 0..257 {
             sc.geom(Kind::Rect);
         }
         assert!(!sc.wants_collection());
