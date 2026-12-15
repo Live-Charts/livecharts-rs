@@ -243,9 +243,10 @@ spline in pixels with LiveCharts' sign, geometries, data labels at the polar pos
 texts), the polar point model and the polar theme rules. First, the per-kind state became enums (`ChartKind`,
 `KindProps`, `KindState`; ARCHITECTURE.md, "Chart kinds on the new architecture"), in their own commits with no
 output change: a series is 1472 -> 1328 bytes, a geometry 624 -> 584, a chart 2112 -> 1984. All 3 specs pass their
-settled, hover and animation suites, with and without GC stress, and so does `samples/VisualTest.ReattachVisual`
-(its third chart is polar). The leak test runs them and one more long-lived chart (`stream/polar`); every case
-returns to its baseline. The ownership counts did not change. Nothing was deferred.
+settled, hover and animation suites, with and without GC stress, and so do the suites of step 8's reattach test
+(its third chart is polar; it stays listed under step 8, which covers its events). The leak test runs them and one
+more long-lived chart (`stream/polar`); every case returns to its baseline. The ownership counts did not change.
+Nothing was deferred.
 
 ### 7. Financial, box, heat and error series
 
