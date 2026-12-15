@@ -1,0 +1,315 @@
+# A C API for the native engine: `lvc.h` (spike, 2026-12-13)
+
+> Imported from the LiveCharts JSON spike, where this contract was designed and tested against LiveCharts (C#).
+> In this repository, the header is `spec/include/lvc.h`; the native library that implements it is step 13 of PLAN.md. Other paths (the harness, `compare.py`, the Python, Rust and C checks, the
+> .NET wasm build, `PLAN-2-3.md`) belong to the spike and are kept as history: they say how a rule was found.
+
+**Question:** can the native engine (`lvcengine`, spec/PYTHON.md) have a clean, stable C API that any language can
+bind to from the header alone?
+
+**Answer: yes, for a 0.x API.** `lvc.h` declares 31 functions with opaque handles, UTF-8 strings with lengths,
+status codes plus a per-thread last error, option structs with a size field, and written thread and lifetime
+rules. It is implemented in the native project beside the old exports, which still work unchanged (Python parity
+unchanged: files 252/252). Two programs checked it:
+- **a C header test** (clang, C99 `-pedantic -Werror`; the header alone also compiles as C89 and C++). It loads a
+  spec, renders a PNG, applies updates, gets events by callback and by polling, and checks the error paths:
+  0 failures;
+- **a Rust crate** written by an agent that read only `lvc.h` (plus SPEC.md / BUFFER.md), never the C# sources:
+  bindgen bindings, a safe wrapper, a winit + softbuffer window
+  (60 fps native paint, hover/tooltips, resize, HiDPI, live JSON updates) and a headless renderer whose 252 PNGs are
+  **byte-identical to the Python native output on 251/252** (the other depends on the real time). It found 27 places
+  where the header was unclear; the header and the implementation were fixed for them.
+
+## Run
+
+```bash
+cd ~/dev/LiveCharts2-wasm-spike
+spec/Python/build.sh                      # the engine (NativeAOT, ~30 s) -> spec/Python/lvc/native/
+spec/C/run.sh                             # C header test: compile (C99/C89/C++) + run, prints PASSED
+
+cd spec/Rust && export PATH=$HOME/.cargo/bin:$PATH
+cargo build --release --examples && cargo test --release
+cargo run --release --example window                                   # General.RealTime, live data every 500 ms
+cargo run --release --example window -- ../samples/Bars.Basic.json --hover 300,300
+cargo run --release --example window -- --measure 6 --scale 2          # fps + paint times at 2x
+cargo run --release --example headless                                 # all samples vs the Python PNGs
+```
+
+## Files
+
+| path | what |
+|---|---|
+| `spec/include/lvc.h` | **the API reference**: every function, struct and constant, commented; conventions, lifetimes and threads at the top |
+| `spec/Python/native/CApi.cs` | its implementation (NativeAOT `[UnmanagedCallersOnly]` exports), on top of `LvcEngine.Engine` |
+| `spec/Python/native/PaintTarget.cs` | the surface + kept frame of one chart, now shared by `CApi.cs` and the legacy `NativePaint.cs` |
+| `spec/Python/native/NativeExports.cs` | the engine setup both APIs share (`InitEngine`); `lvc_native_init` unchanged |
+| `spec/C/header_test.c`, `spec/C/run.sh` | the C header test |
+| `spec/Rust/` | the Rust crate: bindings, safe wrapper, window demo, headless parity check (`spec/Rust/README.md`) |
+| `spec/Rust/screenshots/` | screenshots of the Rust window |
+
+The library is built as before: `spec/Python/build.sh` → `spec/Python/lvc/native/lvcengine.dylib` (8.17 MB, +68 KB
+for the C API).
+
+## The API at a glance
+
+The header is the reference; this is the map.
+
+| group | functions |
+|---|---|
+| versions | `lvc_api_version` (`(major << 16) \| minor`, compared with `LVC_API_VERSION`), `lvc_engine_version` (build string) |
+| errors | `lvc_status` codes (`LVC_OK` = 0, `LVC_ERR_*` > 0), `lvc_status_name`, `lvc_last_error` (per thread) |
+| init | `lvc_init_options_default`, `lvc_init` (text backend, pixel format, resource dir, event callback, log callback + level), `lvc_register_resource` (in-memory files) |
+| documents | `lvc_load_options_default`, `lvc_document_load` (flags: no animations; base_dir; initial size + scale), `lvc_document_destroy`, `lvc_document_chart_count`, `lvc_document_chart`, `lvc_document_find_chart`, `lvc_chart_spec_id`, `lvc_document_apply` (update ops → result JSON) |
+| size, clock, frames | `lvc_chart_resize` (logical size + scale), `lvc_set_clock` (`LVC_CLOCK_REAL`), `lvc_chart_measure`, `lvc_chart_is_measured`, `lvc_chart_frame` (changed?), `lvc_chart_buffer` (buffer v2 floats), `lvc_chart_settle` (headless: until idle) |
+| native painting | `lvc_chart_paint` (changed?), `lvc_chart_pixels` (`lvc_pixels`: data, width, height, stride, format), `lvc_chart_save_png`, `lvc_chart_encode_png` |
+| input | `lvc_chart_pointer` (move/down/up/leave/wheel, button, wheel delta) |
+| events | `lvc_set_event_callback`, `lvc_dispatch_events`, `lvc_poll_event` (`lvc_event`) |
+| debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times) |
+
+A window host does `lvc_init` → `lvc_document_load` → `lvc_document_chart` → `lvc_chart_resize(w, h, dpr)`, then per
+display frame `lvc_chart_paint` and, when it changed, shows `lvc_chart_pixels`; mouse input goes to
+`lvc_chart_pointer`, data changes to `lvc_document_apply`. A headless host loads with `LVC_LOAD_NO_ANIMATIONS`, then
+`lvc_chart_settle` → `lvc_chart_paint` → `lvc_chart_save_png`. A host with its own graphics library calls
+`lvc_chart_frame` and replays `lvc_chart_buffer` (spec/BUFFER.md) instead of painting natively.
+
+## Design decisions
+
+**Opaque handles, validated.** `lvc_document*` and `lvc_chart*` are tagged integers (engine id + 1, shifted, with a
+2-bit kind tag), never pointers to memory. Each call looks them up, so a destroyed handle, a chart passed as a
+document, or garbage gives `LVC_ERR_INVALID_HANDLE` instead of a crash. The engine never reuses ids, so a stale handle
+can never reach another object. A document owns its charts; there is no chart destroy.
+
+**Status + per-thread last error.** Every function that can fail returns an `int32_t` status; `lvc_last_error()` is
+cleared at the start of each such call and set on failure, per thread (`[ThreadStatic]`), so a host with several
+threads never reads another thread's error. Errors are also sent to the log callback. Out-parameters are written only
+on `LVC_OK`. The few functions that cannot fail (versions, status names, option defaults) return values directly.
+
+**UTF-8 with lengths in, UTF-8 + length + NUL out.** Inputs are `(const char*, size_t)` and are decoded strictly
+(invalid UTF-8 is an error, not U+FFFD). Outputs carry their byte length and a NUL terminator, so C can print them and
+Rust/Go/C# can slice them. The legacy exports were UTF-16; the C API converts at the boundary.
+
+**One lifetime rule plus listed exceptions.** "Valid until the next call into the library from the same thread" covers
+the transient outputs (last error, apply result, polled event, encoded PNG): they live in per-thread buffers. Longer
+lifetimes are spelled out per function: static strings, the spec id (document lifetime), the frame buffer (until that
+chart records again), the pixels (until that chart's pixel size changes). The host never frees library memory and the
+library never keeps host memory past a call (spec text, ops, paths are copied).
+
+**Option structs with `struct_size`, filled by a function.** `lvc_init_options` / `lvc_load_options` start with
+`struct_size`; `lvc_*_options_default` fills them (no macros, no designated initializers, C89-friendly). The library
+reads only the fields the caller's size covers, so fields can be added at the end in a minor version. A zero
+`struct_size` (an uninitialized struct) is rejected. No struct is passed by value; `lvc_pixels`, `lvc_event` and
+`lvc_debug_stats` are output structs written through pointers.
+
+**Per-chart frames.** The engine records every chart into one shared buffer (`lvc_buffer`, valid until any chart's
+next frame). The C API copies each new frame into that chart's own storage (the `PaintTarget` that native painting
+already kept), so `lvc_chart_buffer` belongs to the chart and survives other charts' frames. The copy is one memcpy of
+the frame (a few hundred KB at most), only when a frame changed.
+
+**Size and scale together.** `lvc_chart_resize(chart, width, height, scale)` sets the logical size (the engine's
+layout) and the device pixel ratio (painting only). The pixel size is derived (`round(width × scale)`, at least 1,
+at most 16384 per side), so `lvc_chart_paint` takes no size and a DPR change without a size change only repaints.
+
+**Paint = frame + "show the latest frame".** `lvc_chart_paint` records a frame like `lvc_chart_frame` and repaints
+when the pixels do not show the chart's latest frame yet (new frame, new pixel size, new scale), tracked by a frame
+version. The two output paths therefore compose: a host can call `lvc_chart_frame`/`lvc_chart_settle` and paint
+later. Painting stays the reference path (a fresh `SKCanvas` per frame, the platform color type by default), so the
+pixels are byte-identical to the Python output and the .NET references.
+
+**Pixel format option.** `LVC_PIXEL_NATIVE` (default) is the only byte-identical format (RGBA on macOS, BGRA on
+Windows/Linux; spec/PYTHON.md explains why). A host whose surface wants the other order can ask for `LVC_PIXEL_BGRA`
+or `LVC_PIXEL_RGBA` at init and skip a swizzle; the pixels are then visually equal but not byte-identical.
+
+**The clock is global, so it is a global call.** LiveCharts' animation clock is process-wide
+(`CoreMotionCanvas.DebugElapsedMilliseconds`). The task suggested "frame(time or the real clock)"; a per-frame time
+argument would pretend the clock is per chart while silently changing it for all charts. So there is one
+`lvc_set_clock(ms | LVC_CLOCK_REAL)` and `lvc_chart_frame` renders at the current clock. `lvc_chart_measure` is public
+because controlled-clock rendering (frame-by-frame export) needs it.
+
+**`lvc_chart_settle` is public.** Every headless host needs "wait until the chart is final", and doing it from
+outside needs a "has it measured yet?" signal that only the debug counters give. The engine-side settle is the exact
+procedure of Python's `lvc.settle` (frames every 5 ms until a measure ran and nothing changed for 150 ms), so hosts in
+any language get the same final frames as the Python output.
+
+**Events: queued from any thread, delivered on the host's.** LiveCharts measures on worker threads and raises events
+there. The C API never calls host code from those threads: the engine's event sink only enqueues (a lock-free queue,
+capped at 4096 with drop-oldest and a warning). Delivery happens on the calling thread, at the end of the calls that
+change or advance a chart (load, apply, pointer, frame, paint, settle) and in `lvc_dispatch_events`, in callback mode;
+or one by one through `lvc_poll_event` in poll mode (no callback). Callbacks may call back into the library (even
+destroy the document); events raised meanwhile are delivered after the callback returns, never recursively, and the
+outer call's last error is preserved. This is what the browser host and the Python package already did by hand;
+now it is part of the API.
+
+**Log callback.** It receives the init summary (info), every error (with its status name) and dropped-event warnings,
+on the host's thread, filtered by `log_level`.
+
+**Text backend option.** Only `LVC_TEXT_SKIA` exists natively (SkiaSharp 2.88.9 + HarfBuzz inside the library, the
+system fonts). The browser backend calls page imports and cannot work natively; a host-provided text backend (a table
+of callbacks: family lookup, metrics, shaping) is possible but is a large surface, so the option exists and other
+values return `LVC_ERR_UNSUPPORTED`.
+
+**What stays internal.** Dropped from the public API: `lvc_alloc`/`lvc_free` (the C API copies inputs; hosts never
+allocate library memory), `lvc_text`/`lvc_text_length` (replaced by results and `lvc_last_error`), `lvc_paint_buffer`
+(painting an arbitrary host buffer: test tooling), `lvc_paint_frame` (= `lvc_chart_buffer`), `lvc_native_version`.
+Behind `lvc_debug_`: `lvc_measure_ms`, `lvc_measure_count`, `lvc_measures`, `lvc_paint_ms` → one
+`lvc_debug_chart_stats`. `lvc_text_calls` (browser text backend only) is gone.
+
+**Old and new side by side.** The new exports have distinct names (`lvc_chart_spec_id`, not the legacy `lvc_chart_id`;
+`lvc_document_chart`, not `lvc_chart`...), so the legacy ABI is untouched and still exported. The two cannot be mixed in
+one process: whichever initializes first owns the engine (`lvc_init` after the legacy `lvc_native_init`/`lvc_load`
+returns `LVC_ERR_ALREADY_INITIALIZED`), and handles of one are not valid in the other.
+
+## Thread model
+
+From the header (THREADS):
+1. Versions, status names, option defaults and `lvc_last_error`: any thread, any time.
+2. Everything else: not thread-safe; calls must not overlap. One thread is simplest; several are fine with one lock
+   around the calls (the engine has no thread affinity).
+3. Chart measures run on the engine's worker threads (the update throttler, ~50 ms after a change); they never call
+   host code.
+4. Events and logs arrive only on the calling thread, inside `lvc_dispatch_events`, `lvc_poll_event`, and at the end
+   of `lvc_document_load`, `lvc_document_apply`, `lvc_chart_pointer`, `lvc_chart_frame`, `lvc_chart_paint`,
+   `lvc_chart_settle` (logs also inside failing calls and `lvc_init`).
+5. Callbacks may re-enter the library (not `lvc_init`); no recursive delivery.
+6. Pixels may be read by another thread while no `lvc_chart_paint` of that chart runs.
+7. One engine per process, process-wide clock, no shutdown (NativeAOT libraries cannot be unloaded).
+
+## Checks
+
+### C header test (`spec/C/run.sh`)
+
+`clang -std=c99 -pedantic -Wall -Wextra -Werror` on `header_test.c` (includes `lvc.h` only); the header alone also
+compiles with `-std=c89 -pedantic` and as C++11. The program:
+- reads the versions before init; a call before init gives `LVC_ERR_NOT_INITIALIZED` with a message;
+- inits with an event callback and a log callback (info): the second `lvc_init` fails;
+- error paths: bad JSON and an unknown chart kind (`LVC_ERR_SPEC`, the message names the problem), NULL out-param,
+  invalid UTF-8, a bogus handle, a chart passed as a document, an index out of range, an unknown chart id, scale 0,
+  PNG before painting, an update with an unknown target (`LVC_ERR_UPDATE`), a bad pointer kind, handles after destroy;
+- checks `lvc_chart_is_measured` (0 after load, 1 after settle) and that a pointer move before the first layout is
+  ignored, and that an array update names its failing op (`op 1: ...`);
+- loads `Events.AddPointOnClick.json`, resizes to 600×400 at scale 2, settles, checks the buffer header
+  (Begin 2 600 400), paints (1200×800 pixels), checks that an idle repaint reports no change, writes the PNG and
+  encodes one in memory;
+- applies `append` + the `pixelsToData` command and gets `[x, y]` back;
+- clicks: `pointerMove`, `dataPointerDown`, `pointerDown` arrive through the callback with the right document; switches
+  to poll mode and polls the next click's events; controls the clock; reads the debug stats; destroys.
+
+Result: `PASSED: 0 failure(s)`.
+
+### Rust (`spec/Rust/`, details in `spec/Rust/README.md`)
+
+Written by a separate agent that was given `lvc.h`, SPEC.md, BUFFER.md and the samples, and told not to read the
+engine, the C# exports, the Python wrapper or the C test. Unclear points were settled by calling the library
+(`examples/probe.rs`, one experiment per process).
+
+- **Bindings:** bindgen 0.72 in `build.rs`, on `lvc.h` (libclang from the Xcode command line tools), with bindgen's
+  layout tests for the structs. The library is linked by path with an rpath.
+- **Safe wrapper** (`src/lib.rs`): `Engine::init(options) -> Result<&'static Engine>` (not `Send`/`Sync`, so every call
+  stays on the thread that initialized it), `Document` (destroyed on `Drop`, owns its charts), `Chart` reachable only
+  through its document; `paint`/`frame`/`settle` take `&mut Chart` and `pixels()`/`buffer()` borrow `&Chart`, so the
+  borrow checker enforces the header's pixel and buffer lifetimes. `Result<T, Error { status, message }>`. Events by
+  closure (the C callback queues, the closure runs after the call returns; panics never cross FFI) or by polling.
+  `tests/wrapper.rs` checks the contract against the real library.
+- **Window demo** (`examples/window.rs`, winit 0.30 + softbuffer): native paint every frame, premultiplied pixels
+  composited over white into softbuffer's 0RGB; mouse move/down/up/leave/wheel; resize; HiDPI through winit's scale
+  factor (`lvc_chart_resize(w, h, scale)`); a 500 ms timer sending `append` + `remove` ops (General.RealTime gets "now"
+  dates and moving `customSeparators`). Flags: `--measure N`, `--screenshot PATH`, `--hover X,Y`, `--scale S`,
+  `--size WxH`, `--update MS`, `--poll`, `--events`.
+- **Headless** (`examples/headless.rs`): every `corpus/samples/*.json`, the `render_png.py` protocol (no animations,
+  900×600, `test` keys stripped, static pass with `test.pointer`, hover pass at the center), PNGs compared byte for byte
+  with `spec/Python/out/render/png`.
+
+| result | value |
+|---|---|
+| parity, headless vs Python native (after the header fixes) | **251/252 PNG files byte-identical**; the other is General.RealTime c0.hover (331 px: the tooltip shows a time relative to now). The agent's own first run: 249/252, the 2 extra being Axes.Shared hover, the known intermittent race (identical on 3 reruns) |
+| headless time | 111 specs in 91 s (~0.8 s per spec, mostly settle's 150 ms quiet periods; 4 settles per single-chart spec) |
+| demo binary (release, without the engine) | 1,332,272 B; 1,105,504 B `strip -x`; 1,006,080 B `strip` (engine: lvcengine 8.17 MB + libSkiaSharp 7.04 MB + libHarfBuzzSharp 1.37 MB) |
+| startup to first presented frame | median of 3: 138.5 ms from process launch (General.RealTime), 129.3 ms (Bars.Basic); `lvc_init` done ~4 ms after `main`, document loaded at ~25 ms, the rest is window creation, the ~50 ms first-layout throttle and the first paint; the first presented frame is already laid out |
+| fps, General.RealTime live + hovered, 900×600 | 60.1 presented fps, `lvc_chart_paint` median 0.63 ms / max 3.35 ms (rerun after the fixes: 0.57 / 1.90 ms) |
+| fps, same at `--scale 2` (1800×1200) | 60.1 fps, paint median 1.23 ms / max 4.93 ms |
+| Maps.World after its intro | 2 presented fps (only changed frames are presented; the loop ticks at 60 Hz), paint 2.0 ms median |
+
+The test display is 1920×1080 at scale factor 1, so HiDPI was exercised with `--scale 2` (the engine frame
+`realtime-hidpi.png` is 1800×1200), not on a Retina screen.
+
+**Screenshots** (`spec/Rust/screenshots/`): the `*-window.png` files are real window captures
+(`screencapture -x -o -l<CGWindowID>`, the window number read through the Objective-C runtime); the same names without
+`-window` are the engine's frame (`lvc_chart_save_png`).
+
+| file | shows |
+|---|---|
+| `realtime-window.png` | General.RealTime with live data |
+| `realtime-hover-window.png` | its tooltip on the line |
+| `bars-intro-animation-window.png` | Bars.Basic caught mid-intro animation |
+| `bars-tooltip-window.png` | a bar tooltip |
+| `map-hover-window.png` | Maps.World, hover tooltip ("Czechia") |
+| `resized-640x400-numbers-feed-window.png` | a 640×400 window with a numbers feed |
+| `realtime-hidpi.png` | the 1800×1200 frame at scale 2 (its `-window` capture is that frame shown in a 1x window) |
+
+## What the Rust check found in the header
+
+The header was enough: the crate was written without the C# sources. But the agent listed 27 places where it had to
+experiment. All are now answered in `lvc.h`. The ones that showed a real bug or a missing feature were fixed in the
+implementation too (the C test grew checks for them):
+
+| # | finding | resolution |
+|---|---|---|
+| 1 | a callback that calls `lvc_document_apply` overwrote the outer apply's `*out_result` (and it was cut to the outer length) | **fixed**: a call delivers its events *before* writing its out-values; the header says so |
+| 13 | `lvc_chart_pointer` MOVE/DOWN before the chart's first layout failed with `LVC_ERR_INTERNAL` ("Index was outside the bounds of the array"), with side effects. Every window gets it when the mouse is over it at startup. No API said whether a chart was laid out | **fixed**: such input is ignored (`LVC_OK`, no event); **new** `lvc_chart_is_measured`; settle and the demo use it instead of the debug counters |
+| 14 | the first layout ran at 900×600 when the host resized after ~50 ms (two layouts; a hover in between got 900×600 data) | **new** `width`/`height`/`scale` at the end of `lvc_load_options` (applied inside the load, before the throttled first layout); the old struct size still works (defaults), which also exercises `struct_size` |
+| 23 | a failing op of an array did not say which one, so the host could not tell how many were applied | **fixed**: `"op <i>: "` prefix (the C API applies the array's ops one by one, as the engine's runtime does) |
+| 6 | `resource_dir` NULL with a nonzero length was accepted | **fixed**: `LVC_ERR_INVALID_ARGUMENT`, as for every string; missing folders are documented as not checked |
+| 2 | what "the next call" means for transient outputs | the next status-returning call on that thread; THREADS-1 functions invalidate nothing |
+| 3 | are option strings copied? | yes, every input string; may be freed after the call |
+| 4 | `struct_size` behavior | < 8 rejected, missing fields take defaults, extra bytes ignored |
+| 5 | a failed `lvc_init` (bad options) can be retried, and its errors are not logged, contradicting THREADS 4 | documented (no log callback is installed yet) |
+| 7, 8, 12 | `destroy(NULL)` before init, the log format, `lvc_debug_stats` has no `struct_size` | documented |
+| 9 | the macros have no C type (bindgen guesses `u32`/`i32`; every binding casts) | documented per group; `LVC_API_VERSION` is now `uint32_t`; typed enums left for 1.0 (below) |
+| 10, 11 | linking (no `lib` prefix, `@rpath` install name, the two Skia dylibs next to it); `spec/CAPI.md` did not exist yet | "Linking" section in the header; this file |
+| 15, 16, 17 | pixel-size rounding (half away from zero of the float product), layout size vs the Begin op's `ceil`, the 16384 limit | documented |
+| 18, 19 | `propertyChanged` has no `"chart"`; map events have another shape | documented as exceptions (changing them is the loader's/engine's job, out of scope) |
+| 20 | pointer events do not carry the button | documented (engine limitation) |
+| 21 | event order and timing | documented: a call's own events before it returns, worker-thread events at the next call, the per-kind order |
+| 22 | the default chart id (`chart0`) is a valid op target | documented |
+| 24, 25 | `lvc_chart_settle` with a frozen clock always times out; any negative clock means real time | documented (settle is real-clock only; use measure + frame) |
+| 26, 27 | relative PNG paths resolve against the current directory; one wheel call = one step (trackpads accumulate); NaN positions rejected except for LEAVE | documented |
+
+Things the agent confirmed as specified: the per-thread last error, no thread affinity (calls from a second thread
+worked), destroying the document inside its own event callback, invalid/wrong-kind handles, RGBA native pixels with
+stride = width × 4 on macOS, and a second poll invalidating the first event's JSON.
+
+## Python and the wasm build
+
+- **Python** still uses the legacy exports (`lvc_native_init`, `lvc_load`, `lvc_paint`...): moving it to `lvc.h` is
+  possible (ctypes + UTF-8) but not needed to judge the API. The native project changed (`PaintTarget` extracted from
+  `NativePaint.cs`, `InitEngine` shared, `CApi.cs` added), so the parity was rerun on macOS:
+  - after the first C API build: **engine 245/252, painter 252/252, files 252/252, real 245/252, avalonia 31/85**, the
+    same as before; 251/252 PNG files byte-identical to the run before the change, the other being General.RealTime
+    c0.hover, one of the 7 frames that already differed from the references (it depends on the real time);
+  - after the header fixes (final build): 245/248, 248/248, 248/248, 245/248, 31/85: Axes.Shared hit its known
+    intermittent "The axis is not ready to be scaled" race in that run (14% of runs on macOS, spec/PYTHON.md); run
+    alone right after, it rendered with files 4/4 and the same 4 engine misses as always.
+- **wasm:** unaffected and not rebuilt. Nothing in `spec/Wasm/LvcEngine`, the shim, the loader or LiveChartsCore
+  changed; the new code is in `spec/Python/native`, which no wasm project references.
+
+## Before calling it stable (1.0)
+
+- **Typed constants.** C enums (or typed macros that bindgen evaluates) so bindings need no casts; parameters stay
+  `int32_t` for a fixed ABI.
+- **Readiness and events.** A "measured"/"ready" event so hosts need not poll `lvc_chart_is_measured`; `"chart"` on
+  every event (including `propertyChanged`); the button on pointer events; one point shape for maps and the other
+  charts; an event filter (every measure raises `updateStarted`, every move `pointerMove`).
+- **Threading.** Today the host serializes everything. A stable API should say whether different documents may be
+  used from different threads at once (they share the engine's statics, the recorder and the clock, so not yet), and
+  the Axes.Shared race (spec/PYTHON.md) must be fixed in LiveChartsCore before shared axes are reliable.
+- **Text and fonts.** A way to register font files (reproducible output across machines) and, if needed, a host text
+  backend (the `LVC_TEXT_*` slot exists).
+- **Shutdown and multiple engines.** No `lvc_shutdown`, one engine per process; a library meant to be embedded in
+  plugins needs at least a documented answer for unload.
+- **Clock per document** (or per chart), so a frozen-clock export can run while other charts animate.
+- **Python on the new API** (ctypes over `lvc.h`), so there is one ABI to keep, then drop the legacy exports.
+- **Platforms.** Build and run the C test and the Rust crate on Windows and Linux (the engine already builds there,
+  spec/PYTHON.md); the header's `__declspec(dllimport)` path and the BGRA native format are untested from C/Rust.
+- **ABI review and tests**: a test suite in C covering every function and error code (the header test covers most),
+  symbol visibility (the legacy `lvc_*` exports share the prefix), versioned symbol names or a function table if
+  minor versions must be detectable at run time, and the IVT/assembly-name hack (`LiveChartsCore.SkiaSharpView.Eto`)
+  replaced.
