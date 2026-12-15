@@ -23,7 +23,7 @@ unchanged: files 252/252). Two programs checked it:
 ## Run
 
 ```bash
-cd ~/dev/LiveCharts2-wasm-spike
+cd <the spike checkout>                    # history: these tools live in the spike, not here
 spec/Python/build.sh                      # the engine (NativeAOT, ~30 s) -> spec/Python/lvc/native/
 spec/C/run.sh                             # C header test: compile (C99/C89/C++) + run, prints PASSED
 
