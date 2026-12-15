@@ -77,6 +77,7 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 | `stream/data` | one chart lives on: a value appended to and the oldest removed from a line and a column series, measured and drawn until the animations end |
 | `stream/series` | a scatter series added, drawn, then removed |
 | `stream/hover` | the pointer moves over the chart (tooltips, hover states) |
+| `stream/delays` | a column series with per-point delays (`=index / count`) and an elastic easing, added with one more point each period, grown, then removed: every delay is new, so an easing table outside the visuals would grow |
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind

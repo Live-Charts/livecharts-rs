@@ -79,10 +79,14 @@ pub const STREAM: &str = r#"{"id": "chart", "series": [
     "xAxes": [{"type": "axis", "id": "x"}], "yAxes": [{"type": "axis", "id": "y"}]}"#;
 
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 3] = [
+pub const STREAMS: [(&str, &str); 4] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
+    (
+        "stream/delays",
+        "a column series with per-point delays and an elastic easing, one more point each period: every delay is new",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -130,6 +134,29 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                     )?;
                     settle(&mut clock)?;
                     api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": -1}"#)?;
+                    settle(&mut clock)?;
+                }
+                "stream/delays" => {
+                    // each period adds the series with one point more than the last, so the delays (index / count)
+                    // differ from every earlier period's: custom easings kept anywhere but in the visuals would grow
+                    if v == 0.0 {
+                        let count = 3 + i / PERIOD;
+                        let values: Vec<String> = (0..count).map(|k| (k % 7 + 1).to_string()).collect();
+                        api::apply(
+                            doc,
+                            &format!(
+                                r#"{{"op": "addSeries", "target": "chart", "value": {{"type": "column", "id": "delayed",
+                                    "values": [{}], "pointAnimation": {{"duration": 500,
+                                    "easing": "customElasticOut(1.1, 0.4)", "delay": "=index / count"}}}}}}"#,
+                                values.join(", ")
+                            ),
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": -1}"#)?;
+                    } else {
+                        // the count changes within the period too (a point is appended)
+                        api::apply(doc, &format!(r#"{{"op": "append", "target": "delayed", "values": [{v}]}}"#))?;
+                    }
                     settle(&mut clock)?;
                 }
                 _ => {
