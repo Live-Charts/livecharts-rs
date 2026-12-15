@@ -183,8 +183,15 @@ pub enum LayoutState {
     Stack(StackState),
     Table(TableState),
     Container(ContainerState),
-    /// CoreAbsoluteLayout's children (its Width and Height stay double.MaxValue: nothing sets them).
-    Absolute(Vec<GeomId>),
+    /// CoreAbsoluteLayout's children, Width and Height (double.MaxValue unless set: they bound its measure).
+    Absolute(AbsoluteState),
+}
+
+/// CoreAbsoluteLayout's state.
+pub struct AbsoluteState {
+    pub children: Vec<GeomId>,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// PopUpGeometry's settings.
@@ -313,6 +320,9 @@ pub enum KindState {
 pub struct DrawnState {
     pub program: Option<Rc<Program>>,
     pub vars: Vec<(String, Motion<f32>)>,
+    /// The vars' own transition table (each FloatMotionProperty holds its Animation: the geometry's table is
+    /// reset by its SetTransition, the vars keep theirs).
+    pub transitions: Transitions,
 }
 
 /// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
@@ -415,7 +425,7 @@ impl Geom {
                 m.geom_opt(c.content);
                 m.geom(c.shape);
             }
-            Some(LayoutState::Absolute(children)) => children.iter().for_each(|&c| m.geom(c)),
+            Some(LayoutState::Absolute(a)) => a.children.iter().for_each(|&c| m.geom(c)),
             None => {}
         }
         if let Some(t) = &self.states {
@@ -628,11 +638,6 @@ impl Geom {
                 }
             }
             KindState::Color(c) => used |= 1 << c.anim(),
-            KindState::Drawn(d) => {
-                for (_, m) in d.vars.iter() {
-                    used |= 1 << m.anim();
-                }
-            }
             _ => {}
         }
         used
@@ -703,6 +708,41 @@ impl Geom {
         v[i].set(value, self.now, &self.transitions, &mut self.valid)
     }
 
+    /// DrawnGeometry.DefineVariable: a var at a value (no transition).
+    pub fn define_var(&mut self, name: &str, value: f32) {
+        let KindState::Drawn(d) = &mut self.state else { panic!("a drawn geometry") };
+        // a Dictionary with OrdinalIgnoreCase: a name defined again replaces the var
+        match d.vars.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            Some((_, m)) => *m = Motion::new(value),
+            None => d.vars.push((name.to_string(), Motion::new(value))),
+        }
+    }
+
+    /// DrawnGeometry.HasVariable.
+    pub fn has_var(&self, name: &str) -> bool {
+        matches!(&self.state, KindState::Drawn(d) if d.vars.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)))
+    }
+
+    /// DrawnGeometry.SetVariable: SetMovement (a transition from where it is), and the geometry is not valid.
+    pub fn set_var(&mut self, name: &str, value: f32) {
+        let now = self.now;
+        let KindState::Drawn(d) = &mut self.state else { panic!("a drawn geometry") };
+        let Some((_, m)) = d.vars.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) else { return };
+        let mut valid = true;
+        m.set(value, now, &d.transitions, &mut valid);
+        self.valid = false;
+    }
+
+    /// DrawnGeometry.AnimateVariables: every var takes the animation (Animation = animation; Finish()).
+    pub fn animate_vars(&mut self, a: Anim) {
+        let KindState::Drawn(d) = &mut self.state else { panic!("a drawn geometry") };
+        let i = d.transitions.reset(Some(a));
+        for (_, m) in d.vars.iter_mut() {
+            m.set_anim(i);
+            m.finish();
+        }
+    }
+
     /// IVariableSvgPath.SVGPath is not null (a VariableSVGPathGeometry's path, a DrawnGeometry's program).
     pub fn has_svg(&self) -> bool {
         match &self.state {
@@ -724,6 +764,13 @@ impl Geom {
             }
             (KindState::Drawn(d), GeometrySvg::Program(new)) => d.program = Some(new.clone()),
             _ => {}
+        }
+    }
+
+    /// A VariableSVGPathGeometry's SVGPath set to data that does not parse: no path (nothing is drawn).
+    pub fn clear_svg(&mut self) {
+        if let KindState::Svg(p) = &mut self.state {
+            *p = None;
         }
     }
 
@@ -952,14 +999,23 @@ impl Scene {
     /// An AbsoluteLayout.
     pub fn absolute(&mut self) -> GeomId {
         let g = self.geom(Kind::Absolute);
-        self.geoms[g].state = KindState::Layout(Box::new(LayoutState::Absolute(Vec::new())));
+        self.geoms[g].state = KindState::Layout(Box::new(LayoutState::Absolute(AbsoluteState {
+            children: Vec::new(),
+            width: f64::MAX,
+            height: f64::MAX,
+        })));
         g
     }
 
     /// An AbsoluteLayout's children.
     pub fn absolute_mut(&mut self, g: GeomId) -> &mut Vec<GeomId> {
+        &mut self.absolute_state(g).children
+    }
+
+    /// An AbsoluteLayout's state.
+    pub fn absolute_state(&mut self, g: GeomId) -> &mut AbsoluteState {
         match self.geoms[g].layout_mut() {
-            Some(LayoutState::Absolute(c)) => c,
+            Some(LayoutState::Absolute(a)) => a,
             _ => panic!("not an absolute layout"),
         }
     }
@@ -1138,6 +1194,13 @@ impl Scene {
                     if s.1 > h {
                         h = s.1;
                     }
+                }
+                let a = self.absolute_state(g);
+                if w as f64 > a.width {
+                    w = a.width as f32;
+                }
+                if h as f64 > a.height {
+                    h = a.height as f32;
                 }
                 (w, h)
             }
@@ -2609,10 +2672,11 @@ impl Ctx<'_> {
         let (x, y) = (self.sc.x(g), self.sc.y(g));
         let gm = &mut self.sc.geoms[g];
         let (w, h) = (gm.width(), gm.height());
-        let (now, transitions) = (gm.now, &gm.transitions);
+        let now = gm.now;
         let KindState::Drawn(d) = &mut gm.state else { unreachable!() };
         let Some(program) = d.program.clone() else { return };
         let mut valid = true;
+        let transitions = &d.transitions;
         let vars: Vec<(String, f32)> =
             d.vars.iter_mut().map(|(k, m)| (k.clone(), m.get(now, transitions, &mut valid))).collect();
         if !valid {
