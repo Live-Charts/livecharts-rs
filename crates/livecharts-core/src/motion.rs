@@ -86,6 +86,8 @@ pub enum Easing {
     DelayedElasticOut(f32, f32, f32),
     /// EasingFunctions.QuadraticInOut (a globe's RotateTo).
     QuadraticInOut,
+    /// EasingFunctions.BounceOut (BounceEasingFunction.Out).
+    BounceOut,
 }
 
 impl Easing {
@@ -103,7 +105,34 @@ impl Easing {
             Easing::DelayedEaseOut(d) => (6, [b(d), 0, 0]),
             Easing::DelayedElasticOut(a, p, d) => (7, [b(a), b(p), b(d)]),
             Easing::QuadraticInOut => (8, [0; 3]),
+            Easing::BounceOut => (9, [0; 3]),
         }
+    }
+}
+
+/// BounceEasingFunction.Out, its constants computed in float as the static fields are.
+fn bounce_out(t: f32) -> f32 {
+    const B1: f32 = 4.0 / 11.0;
+    const B2: f32 = 6.0 / 11.0;
+    const B3: f32 = 8.0 / 11.0;
+    const B4: f32 = 3.0 / 4.0;
+    const B5: f32 = 9.0 / 11.0;
+    const B6: f32 = 10.0 / 11.0;
+    const B7: f32 = 15.0 / 16.0;
+    const B8: f32 = 21.0 / 22.0;
+    const B9: f32 = 63.0 / 64.0;
+    const B0: f32 = 1.0 / B1 / B1;
+    if t < B1 {
+        B0 * t * t
+    } else if t < B3 {
+        let t = t - B2;
+        B0 * t * t + B4
+    } else if t < B6 {
+        let t = t - B5;
+        B0 * t * t + B7
+    } else {
+        let t = t - B8;
+        B0 * t * t + B9
     }
 }
 
@@ -186,8 +215,9 @@ impl Easing {
             Easing::QuadraticOut | Easing::DelayedQuadraticOut(_) => Easing::DelayedQuadraticOut(delay),
             Easing::EaseOut | Easing::DelayedEaseOut(_) => Easing::DelayedEaseOut(delay),
             Easing::ElasticOut(a, p) | Easing::DelayedElasticOut(a, p, _) => Easing::DelayedElasticOut(a, p, delay),
-            // no series animates with it
+            // no series animates with them
             Easing::QuadraticInOut => Easing::QuadraticInOut,
+            Easing::BounceOut => Easing::BounceOut,
         }
     }
 
@@ -223,6 +253,7 @@ impl Easing {
     /// An undelayed easing.
     fn base(self, t: f32) -> f32 {
         match self {
+            Easing::BounceOut => bounce_out(t),
             Easing::ExponentialOut => 1.0 - tpmt(t),
             Easing::QuadraticOut => t * (2.0 - t),
             // ((t *= 2) <= 1 ? t * t : --t * (2 - t) + 1) / 2f

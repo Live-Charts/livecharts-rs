@@ -1130,7 +1130,7 @@ fn mapping_from(v: &Json) -> R<Mapping> {
 }
 
 /// An easing by name (oracle Animations.Easing): the ones the port has.
-fn easing_from(v: &Json) -> R<Easing> {
+pub(crate) fn easing_from(v: &Json) -> R<Easing> {
     let text = v.as_str().ok_or("an easing must be a name")?.trim();
     let (name, args) = match text.find('(') {
         Some(i) => (
@@ -1145,6 +1145,8 @@ fn easing_from(v: &Json) -> R<Easing> {
     match (name, args.as_slice()) {
         ("exponentialOut", []) => Ok(Easing::ExponentialOut),
         ("quadraticOut", []) => Ok(Easing::QuadraticOut),
+        ("bounceOut", []) => Ok(Easing::BounceOut),
+        ("easeOut", []) => Ok(Easing::EaseOut),
         ("customElasticOut", [a, p]) => Ok(Easing::elastic_out(*a, *p)),
         _ => Err(format!("easing '{text}' is not in the Rust port yet")),
     }
