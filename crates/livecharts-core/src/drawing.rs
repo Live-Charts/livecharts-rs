@@ -897,6 +897,31 @@ struct SkiaState {
     antialias: bool,
     miter: f32,
     cap: u8,
+    /// SKPaint.Shader: (shader object, start, end).
+    shader: Option<(u32, (f32, f32), (f32, f32))>,
+    /// SKPaint.ColorFilter: (filter object, color) of a BlendMode DstIn filter.
+    color_filter: Option<(u32, Color)>,
+    /// SKPaint.ImageFilter: (filter object, drop shadow).
+    image_filter: Option<(u32, Shadow)>,
+}
+
+/// SKImageFilter.CreateDropShadow's arguments (DropShadow image filter, IDrawnElement.DropShadow).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub sigma_x: f32,
+    pub sigma_y: f32,
+    pub color: Color,
+}
+
+/// LinearGradientPaint's stops and points (relative to the clip bounds).
+pub struct Gradient {
+    pub stops: Vec<Color>,
+    pub start: (f32, f32),
+    pub end: (f32, f32),
+    /// SKShaderTileMode.
+    pub tile: u8,
 }
 
 /// DashEffect (SkiaSharpView's PathEffect): the dash intervals and the phase.
@@ -942,6 +967,14 @@ pub struct Paint {
     pub typeface: RefCell<Option<Rc<text::Typeface>>>,
     pub geometries: RefCell<NetMap<u32, Rc<Geom>>>,
     skia: Cell<Option<SkiaState>>,
+    /// A LinearGradientPaint.
+    pub gradient: Option<Gradient>,
+    /// The cached shader: (shader object, the clip it was built for).
+    shader: Cell<Option<(u32, [f32; 4], (f32, f32), (f32, f32))>>,
+    /// LinearGradientPaint._opacityFilter: (alpha, filter object).
+    opacity_filter: Cell<Option<(u8, u32)>>,
+    /// SkiaPaint.ImageFilter (a DropShadow; its native filter is built once).
+    pub image_filter: Cell<Option<(Shadow, u32)>>,
 }
 
 impl Paint {
@@ -960,7 +993,39 @@ impl Paint {
             typeface: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
+            gradient: None,
+            shader: Cell::new(None),
+            opacity_filter: Cell::new(None),
+            image_filter: Cell::new(None),
         })
+    }
+
+    /// LinearGradientPaint(stops, start, end): the SKPaint's color is the default black.
+    pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Rc<Paint> {
+        Rc::new(Paint {
+            id: next_id(),
+            drawn_task: false,
+            valid: Cell::new(true),
+            style: Cell::new(0),
+            zindex: Cell::new(0.0),
+            color: Motion::new(Color::rgba(0, 0, 0, 255)),
+            stroke_thickness: Motion::new(1.0),
+            stroke_miter: Motion::new(0.0),
+            stroke_cap: Cell::new(0),
+            path_effect: RefCell::new(None),
+            typeface: RefCell::new(None),
+            geometries: RefCell::new(NetMap::new()),
+            skia: Cell::new(None),
+            gradient: Some(Gradient { stops, start, end, tile }),
+            shader: Cell::new(None),
+            opacity_filter: Cell::new(None),
+            image_filter: Cell::new(None),
+        })
+    }
+
+    /// SkiaPaint.ImageFilter = a DropShadow.
+    pub fn set_drop_shadow(&self, s: Option<Shadow>) {
+        self.image_filter.set(s.map(|s| (s, next_id())));
     }
 
     pub fn drawn_task(g: &Rc<Geom>) -> Rc<Paint> {
@@ -978,6 +1043,10 @@ impl Paint {
             typeface: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
+            gradient: None,
+            shader: Cell::new(None),
+            opacity_filter: Cell::new(None),
+            image_filter: Cell::new(None),
         });
         p.add_geometry(g);
         p
@@ -1025,11 +1094,15 @@ impl Paint {
             antialias: false,
             miter: 4.0,
             cap: 0,
+            shader: None,
+            color_filter: None,
+            image_filter: None,
         });
         s.antialias = true;
         s.cap = self.stroke_cap.get();
         s.miter = self.stroke_miter.get(&self.valid);
         s.stroke_width = self.stroke_thickness.get(&self.valid);
+        s.image_filter = self.image_filter.get().map(|(f, key)| (key, f));
         if let Some(e) = element {
             s.stroke_width = e.element_stroke_thickness();
         }
@@ -1037,12 +1110,69 @@ impl Paint {
         s
     }
 
-    /// SolidColorPaint.OnPaintStarted (UpdateSkiaPaint, then the color).
-    fn on_paint_started(&self, element: Option<&Geom>) {
+    /// SolidColorPaint.OnPaintStarted (UpdateSkiaPaint, then the color), LinearGradientPaint.OnPaintStarted
+    /// (UpdateSkiaPaint, then the shader for the canvas' local clip bounds).
+    fn on_paint_started(&self, element: Option<&Geom>, rec: &Recorder) {
         let mut s = self.update_skia(element);
-        let c = self.color_now();
-        if s.color != c {
-            s.color = c;
+        match &self.gradient {
+            None => {
+                let c = self.color_now();
+                if s.color != c {
+                    s.color = c;
+                }
+            }
+            Some(g) => {
+                let clip = rec.local_clip_bounds();
+                let shader = match self.shader.get() {
+                    Some((key, built, start, end)) if built == clip => (key, start, end),
+                    _ => {
+                        let (xf, yf) = (clip[0], clip[1]);
+                        let xt = xf + (clip[2] - clip[0]);
+                        let yt = yf + (clip[3] - clip[1]);
+                        let start = (xf + (xt - xf) * g.start.0, yf + (yt - yf) * g.start.1);
+                        let end = (xf + (xt - xf) * g.end.0, yf + (yt - yf) * g.end.1);
+                        let key = next_id();
+                        self.shader.set(Some((key, clip, start, end)));
+                        (key, start, end)
+                    }
+                };
+                s.shader = Some(shader);
+            }
+        }
+        self.skia.set(Some(s));
+    }
+
+    /// ApplyOpacityMask: a solid paint's color takes the opacity; a gradient takes a DstIn color filter (cached
+    /// by its alpha).
+    fn apply_opacity_mask(&self, opacity: f32) {
+        let Some(mut s) = self.skia.get() else { return };
+        if self.gradient.is_some() {
+            if opacity > 0.99 {
+                return;
+            }
+            let a = (255.0 * opacity) as u8;
+            let key = match self.opacity_filter.get() {
+                Some((alpha, key)) if alpha == a => key,
+                _ => {
+                    let key = next_id();
+                    self.opacity_filter.set(Some((a, key)));
+                    key
+                }
+            };
+            s.color_filter = Some((key, Color::rgba(255, 255, 255, a)));
+        } else {
+            let base = self.color_now();
+            s.color = Color::rgba(base.r, base.g, base.b, (base.a as f32 * opacity) as u8);
+        }
+        self.skia.set(Some(s));
+    }
+
+    fn restore_opacity_mask(&self) {
+        let Some(mut s) = self.skia.get() else { return };
+        if self.gradient.is_some() {
+            s.color_filter = None;
+        } else {
+            s.color = self.color_now();
         }
         self.skia.set(Some(s));
     }
@@ -1050,6 +1180,19 @@ impl Paint {
     /// The SKPaint as CommandBuffer.UsePaint reads it (its path effect defined in the frame on first use).
     fn state(&self, rec: &mut Recorder) -> PaintState {
         let s = self.skia.get().unwrap();
+        // CommandBuffer.UsePaint: the shader, the color filter, the image filter, the path effect
+        let shader = match (s.shader, &self.gradient) {
+            (Some((key, start, end)), Some(g)) => rec.linear_gradient(key, start, end, &g.stops, g.tile),
+            _ => -1,
+        };
+        let color_filter = match s.color_filter {
+            Some((key, c)) => rec.blend_color_filter(key, c, 6), // SKBlendMode.DstIn
+            None => -1,
+        };
+        let image_filter = match s.image_filter {
+            Some((key, f)) => rec.drop_shadow(key, f.dx, f.dy, f.sigma_x, f.sigma_y, f.color),
+            None => -1,
+        };
         let path_effect = match &*self.path_effect.borrow() {
             Some(e) if e.is_valid() => rec.dash_effect(self.id, &e.intervals, e.phase),
             _ => -1,
@@ -1062,6 +1205,9 @@ impl Paint {
             join: 0,
             miter: s.miter,
             antialias: s.antialias,
+            shader,
+            color_filter,
+            image_filter,
             path_effect,
         }
     }
@@ -1184,7 +1330,7 @@ impl Ctx<'_> {
             self.active_paint = None; // DrawnTask: the elements draw with their own paints
             return;
         }
-        paint.on_paint_started(element);
+        paint.on_paint_started(element, self.rec);
         self.active_skia = Some(paint.clone());
     }
 
@@ -1255,20 +1401,11 @@ impl Ctx<'_> {
     fn draw_element(&mut self, g: &Rc<Geom>, opacity: f32) {
         let has_geometry_opacity = self.active_paint.is_some() && opacity < 1.0;
         if has_geometry_opacity {
-            // SolidColorPaint.ApplyOpacityMask: the active paint's color with alpha * opacity
-            let base = self.active_paint.as_ref().unwrap().color_now();
-            let skia = self.active_skia.as_ref().unwrap();
-            let mut s = skia.skia.get().unwrap();
-            s.color = Color::rgba(base.r, base.g, base.b, (base.a as f32 * opacity) as u8);
-            skia.skia.set(Some(s));
+            self.active_paint.as_ref().unwrap().apply_opacity_mask(opacity);
         }
         self.draw_geometry(g);
         if has_geometry_opacity {
-            let c = self.active_paint.as_ref().unwrap().color_now();
-            let skia = self.active_skia.as_ref().unwrap();
-            let mut s = skia.skia.get().unwrap();
-            s.color = c;
-            skia.skia.set(Some(s));
+            self.active_paint.as_ref().unwrap().restore_opacity_mask();
         }
     }
 

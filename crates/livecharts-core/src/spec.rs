@@ -60,18 +60,39 @@ pub fn parse_color(s: &str) -> R<Color> {
 /// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
 /// "pathEffect", "fontFamily"} (the path effect a {"type": "dash", "array", "phase"}).
 fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
+    let mut gradient = None;
     let (color, thickness) = match v {
         Json::Null => return Ok(None),
         Json::Str(s) => (parse_color(s)?, 1.0),
         Json::Obj(_) => {
-            if v.get("type").and_then(|t| t.as_str()).unwrap_or("solid") != "solid" {
-                return Err(format!("'{what}': only solid paints are in the Rust port yet"));
-            }
+            let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("solid");
+            let allowed: &[&str] = match kind {
+                "solid" => &["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"],
+                "linearGradient" => &["type", "stops", "start", "end", "strokeThickness", "strokeCap"],
+                _ => return Err(format!("'{what}': '{kind}' paints are not in the Rust port yet")),
+            };
             for (k, _) in obj(v)? {
-                if !["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"].contains(&k.as_str())
-                {
+                if !allowed.contains(&k.as_str()) {
                     return Err(format!("'{what}': paint property '{k}' is not in the Rust port yet"));
                 }
+            }
+            if kind == "linearGradient" {
+                let stops = v.get("stops").and_then(|x| x.as_arr()).ok_or("a linear gradient needs \"stops\"")?;
+                let stops = stops
+                    .iter()
+                    .map(|c| c.as_str().ok_or_else(|| "a stop must be a color".to_string()).and_then(parse_color))
+                    .collect::<R<Vec<Color>>>()?;
+                let point = |key: &str, d: (f32, f32)| -> R<(f32, f32)> {
+                    match v.get(key) {
+                        None => Ok(d),
+                        Some(p) => {
+                            let a =
+                                p.as_arr().filter(|a| a.len() == 2).ok_or_else(|| format!("'{key}' must be [x, y]"))?;
+                            Ok((num(&a[0], key)? as f32, num(&a[1], key)? as f32))
+                        }
+                    }
+                };
+                gradient = Some((stops, point("start", (0.0, 0.5))?, point("end", (1.0, 0.5))?));
             }
             let c = match v.get("color") {
                 Some(Json::Str(s)) => parse_color(s)?,
@@ -85,7 +106,14 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
         }
         _ => return Err(format!("'{what}' must be a paint")),
     };
-    let p = crate::drawing::Paint::solid(color, thickness);
+    let p = match gradient {
+        None => crate::drawing::Paint::solid(color, thickness),
+        Some((stops, start, end)) => {
+            let p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
+            p.stroke_thickness.set(thickness, &p.valid);
+            p
+        }
+    };
     p.style.set(style);
     if let Some(cap) = v.get("strokeCap") {
         // SKStrokeCap (Enum.Parse, case-insensitive)
