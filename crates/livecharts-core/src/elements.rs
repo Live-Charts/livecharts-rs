@@ -2,10 +2,11 @@
 //! templated legend (or tooltip) builds for every item, with property values that are plain JSON, "$theme.*"
 //! paints, text templates ("{series}") or "=expressions" evaluated with the item's names.
 
-use crate::drawing::{Align, Geom, Kind, Orientation, Paint};
+use crate::drawing::{Align, Kind, Orientation};
 use crate::expr::{Expr, Val};
 use crate::json::Json;
 use crate::motion::Padding;
+use crate::scene::{GeomId, PaintId, Scene};
 use crate::series::Series;
 use crate::template::Template;
 use std::rc::Rc;
@@ -18,7 +19,7 @@ enum Value {
     Static(Json),
     /// "$theme.name": a paint of the theme.
     Theme(String),
-    /// A text template (a string property, with names).
+    /// A text template (a string property, with names); `Rc`: an immutable parsed template.
     Text(Rc<Template>),
     /// "=expression" (a number or a boolean property, with names).
     Expr(Expr),
@@ -40,10 +41,10 @@ pub struct ElementTemplate {
 
 /// The theme paints a template can name ("$theme.tooltipTextPaint").
 pub struct ThemePaints {
-    pub tooltip_text_paint: Rc<Paint>,
-    pub legend_text_paint: Rc<Paint>,
+    pub tooltip_text_paint: PaintId,
+    pub legend_text_paint: PaintId,
     /// The tooltip's background: (235, 235, 235, 230) with a drop shadow.
-    pub tooltip_background_paint: Rc<Paint>,
+    pub tooltip_background_paint: PaintId,
 }
 
 /// What a template is built with: the names of the item, its series (for "miniature") and the theme.
@@ -115,25 +116,26 @@ impl ElementTemplate {
     }
 
     /// Elements.Build: a new element (a series miniature for "miniature"), its children, then its properties.
-    pub fn build(&self, env: &Env) -> R<Rc<Geom>> {
+    pub fn build(&self, sc: &mut Scene, env: &Env) -> R<GeomId> {
         let g = match &self.kind {
             ElementKind::Stack => {
-                let s = Geom::stack(Orientation::Horizontal);
+                let s = sc.stack(Orientation::Horizontal);
                 // new StackLayout(): Orientation Horizontal, alignments Middle
                 for c in self.children.iter() {
-                    let child = c.build(env)?;
-                    s.with_stack(|st| st.children.push(child));
+                    let child = c.build(sc, env)?;
+                    sc.geoms[s].stack_mut().children.push(child);
                 }
                 s
             }
-            ElementKind::Label => Geom::new(Kind::Label),
-            ElementKind::Miniature => {
-                env.series.ok_or("\"miniature\" is only valid in tooltip and legend templates")?.miniature(env.point)
-            }
-            ElementKind::Geometry(k) => Geom::new(*k),
+            ElementKind::Label => sc.geom(Kind::Label),
+            ElementKind::Miniature => env
+                .series
+                .ok_or("\"miniature\" is only valid in tooltip and legend templates")?
+                .miniature(sc, env.point),
+            ElementKind::Geometry(k) => sc.geom(*k),
         };
         for (k, v) in self.props.iter() {
-            set_property(&g, k, v, env)?;
+            set_property(sc, g, k, v, env)?;
         }
         Ok(g)
     }
@@ -171,14 +173,14 @@ fn padding(v: &Json) -> R<Padding> {
 }
 
 /// A paint value: "$theme.*", or a paint the spec gives.
-fn paint_of(v: &Value, env: &Env, style: u8) -> R<Option<Rc<Paint>>> {
+fn paint_of(sc: &mut Scene, v: &Value, env: &Env, style: u8) -> R<Option<PaintId>> {
     match v {
         Value::Theme(name) => match name.as_str() {
-            "tooltipTextPaint" => Ok(Some(env.theme.tooltip_text_paint.clone())),
-            "legendTextPaint" => Ok(Some(env.theme.legend_text_paint.clone())),
+            "tooltipTextPaint" => Ok(Some(env.theme.tooltip_text_paint)),
+            "legendTextPaint" => Ok(Some(env.theme.legend_text_paint)),
             _ => Err(format!("the theme paint '{name}' is not in the Rust port yet")),
         },
-        Value::Static(j) => crate::spec::paint_value(j, style),
+        Value::Static(j) => crate::spec::paint_value(sc, j, style),
         _ => Err("a paint is expected".into()),
     }
 }
@@ -202,7 +204,8 @@ fn static_of(v: &Value) -> R<&Json> {
     }
 }
 
-fn set_property(g: &Rc<Geom>, k: &str, v: &Value, env: &Env) -> R<()> {
+fn set_property(sc: &mut Scene, id: GeomId, k: &str, v: &Value, env: &Env) -> R<()> {
+    let g = &mut sc.geoms[id];
     match k {
         "opacity" => g.set_opacity(number_of(v, env)? as f32),
         "x" => g.set_x(number_of(v, env)? as f32),
@@ -212,11 +215,17 @@ fn set_property(g: &Rc<Geom>, k: &str, v: &Value, env: &Env) -> R<()> {
         "strokeThickness" => g.set_stroke_thickness(number_of(v, env)? as f32),
         "textSize" => g.set_text_size(number_of(v, env)? as f32),
         "padding" => g.set_padding(padding(static_of(v)?)?),
-        "fill" => g.set_fill(paint_of(v, env, crate::drawing::STYLE_FILL)?),
-        "stroke" => g.set_stroke(paint_of(v, env, crate::drawing::STYLE_STROKE)?),
+        "fill" => {
+            let p = paint_of(sc, v, env, crate::drawing::STYLE_FILL)?;
+            sc.set_fill(id, p);
+        }
+        "stroke" => {
+            let p = paint_of(sc, v, env, crate::drawing::STYLE_STROKE)?;
+            sc.set_stroke(id, p);
+        }
         "paint" => {
-            let p = paint_of(v, env, crate::drawing::STYLE_TEXT)?;
-            g.with_label(|l| l.paint = p);
+            let p = paint_of(sc, v, env, crate::drawing::STYLE_TEXT)?;
+            sc.geoms[id].label_mut().paint = p;
         }
         "text" => {
             let text = match v {
@@ -224,44 +233,22 @@ fn set_property(g: &Rc<Geom>, k: &str, v: &Value, env: &Env) -> R<()> {
                 Value::Static(Json::Str(s)) => s.clone(),
                 _ => return Err("'text' must be a string".into()),
             };
-            g.with_label(|l| l.text = text);
+            g.label_mut().text = text;
         }
-        "verticalAlign" => {
-            let a = align(static_of(v)?)?;
-            g.with_label(|l| l.v_align = a);
-        }
-        "horizontalAlign" => {
-            let a = align(static_of(v)?)?;
-            g.with_label(|l| l.h_align = a);
-        }
-        "maxWidth" if g.kind == Kind::Label => {
-            let w = number_of(v, env)? as f32;
-            g.with_label(|l| l.max_width = w);
-        }
-        "maxWidth" => {
-            let w = number_of(v, env)?;
-            g.with_stack(|s| s.max_width = w);
-        }
-        "maxHeight" => {
-            let h = number_of(v, env)?;
-            g.with_stack(|s| s.max_height = h);
-        }
+        "verticalAlign" => g.label_mut().v_align = align(static_of(v)?)?,
+        "horizontalAlign" => g.label_mut().h_align = align(static_of(v)?)?,
+        "maxWidth" if g.kind == Kind::Label => g.label_mut().max_width = number_of(v, env)? as f32,
+        "maxWidth" => g.stack_mut().max_width = number_of(v, env)?,
+        "maxHeight" => g.stack_mut().max_height = number_of(v, env)?,
         "orientation" => {
-            let o = match static_of(v)?.as_str().map(|s| s.to_ascii_lowercase()).as_deref() {
+            g.stack_mut().orientation = match static_of(v)?.as_str().map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("horizontal") => Orientation::Horizontal,
                 Some("vertical") => Orientation::Vertical,
                 _ => return Err("'orientation' must be horizontal or vertical".into()),
             };
-            g.with_stack(|s| s.orientation = o);
         }
-        "horizontalAlignment" => {
-            let a = align(static_of(v)?)?;
-            g.with_stack(|s| s.h_align = a);
-        }
-        "verticalAlignment" => {
-            let a = align(static_of(v)?)?;
-            g.with_stack(|s| s.v_align = a);
-        }
+        "horizontalAlignment" => g.stack_mut().h_align = align(static_of(v)?)?,
+        "verticalAlignment" => g.stack_mut().v_align = align(static_of(v)?)?,
         _ => return Err(format!("the drawn element property '{k}' is not in the Rust port yet")),
     }
     Ok(())

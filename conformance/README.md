@@ -29,6 +29,10 @@ in the pull request.
 `LVC_DUMP=<dir>` writes the Rust frames of every failing suite in the references' `.frames` format, next to the
 oracle's, for a diff.
 
+`LVC_GC_STRESS=1` makes every chart's scene collect after every engine call (`api::set_gc_stress`) instead of when
+it allocated enough: an object the chart still uses but no longer reaches fails the next call instead of drawing
+something else. The output must not change; CI runs the suites a second time with it.
+
 ## The formatting table
 
 `formatting.tsv` is the formatting conformance table (spec/SPEC.md 4a.5): the spec's number, date and time span
@@ -76,7 +80,10 @@ its baseline, byte for byte (the counting allocator of the benchmark):
 
 Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
 the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind
-shows.
+shows. A chart's geometries, paints and segments live in its scene, which collects what the
+chart no longer reaches every so often (`crates/livecharts-core/src/scene.rs`): before a stream reads the heap, every
+scene collects (`api::collect`, as a .NET leak test runs `GC.Collect` first), so garbage not collected yet does not
+count as a leak.
 
 ```sh
 cargo run --profile bench-native -p conformance -- leak --references artifacts/references \

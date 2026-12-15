@@ -14,6 +14,7 @@ use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::json::{self, Json};
 use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
+use crate::scene::{PaintId, Scene};
 use crate::section::Section;
 use crate::series::{Entity, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
 use crate::template::{self, Template};
@@ -60,11 +61,12 @@ pub fn parse_color(s: &str) -> R<Color> {
 /// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
 /// "pathEffect", "fontFamily"} (the path effect a {"type": "dash", "array", "phase"}).
 /// A paint of a drawn element template (Spec.Convert).
-pub fn paint_value(v: &Json, style: u8) -> R<Option<Rc<crate::drawing::Paint>>> {
-    paint(v, style, "paint")
+pub fn paint_value(sc: &mut Scene, v: &Json, style: u8) -> R<Option<PaintId>> {
+    paint(sc, v, style, "paint")
 }
 
-fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
+/// A paint of the spec, created in the chart's scene.
+fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> {
     let mut gradient = None;
     let (color, thickness) = match v {
         Json::Null => return Ok(None),
@@ -111,31 +113,31 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
         }
         _ => return Err(format!("'{what}' must be a paint")),
     };
-    let p = match gradient {
+    let mut p = match gradient {
         None => crate::drawing::Paint::solid(color, thickness),
         Some((stops, start, end)) => {
-            let p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
-            p.stroke_thickness.set(thickness, &p.valid);
+            let mut p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
+            p.stroke_thickness.set(thickness, &mut p.valid);
             p
         }
     };
-    p.style.set(style);
+    p.style = style;
     if let Some(cap) = v.get("strokeCap") {
         // SKStrokeCap (Enum.Parse, case-insensitive)
-        p.stroke_cap.set(match cap.as_str().map(|c| c.to_ascii_lowercase()).as_deref() {
+        p.stroke_cap = match cap.as_str().map(|c| c.to_ascii_lowercase()).as_deref() {
             Some("butt") => 0,
             Some("round") => 1,
             Some("square") => 2,
             _ => return Err("'strokeCap' must be butt, round or square".into()),
-        });
+        };
     }
     match v.get("fontFamily") {
         None => {}
         // SkiaPaint.FontFamily: SKTypeface = null, or FromFamilyName(family, SKTypeface.Default.FontStyle)
-        Some(Json::Null) => *p.typeface.borrow_mut() = None,
+        Some(Json::Null) => p.typeface = None,
         Some(Json::Str(family)) => {
             let d = crate::text::default_typeface();
-            *p.typeface.borrow_mut() = Some(crate::text::from_family_name(family, d.weight, d.width, d.slant));
+            p.typeface = Some(crate::text::from_family_name(family, d.weight, d.width, d.slant));
         }
         Some(_) => return Err(format!("'{what}': 'fontFamily' must be a family name")),
     }
@@ -156,10 +158,10 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
                 Some(x) => num(x, "phase")? as f32,
                 None => 0.0,
             };
-            *p.path_effect.borrow_mut() = Some(Rc::new(DashEffect { intervals, phase }));
+            p.path_effect = Some(DashEffect { intervals, phase });
         }
     }
-    Ok(Some(p))
+    Ok(Some(sc.add_paint(p)))
 }
 
 /// Spec.Resolve: a "$name" string is the value of the spec's "resources" entry (anywhere in the tree, as the
@@ -300,7 +302,7 @@ const SKIP: [&str; 3] = ["$comment", "test", "type"];
 
 /// An axis: "axis", or the scaled axes as the XAML classes build them (Ext.Axes.cs): "dateTimeAxis" (interval,
 /// dateFormatter), "timeSpanAxis" (interval, timeFormatter), "logarithmicAxis" (logBase).
-fn axis_from(v: &Json) -> R<Axis> {
+fn axis_from(sc: &mut Scene, v: &Json) -> R<Axis> {
     let mut a = Axis::new();
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("axis");
     match kind {
@@ -349,23 +351,22 @@ fn axis_from(v: &Json) -> R<Axis> {
             a.spec_id = x.as_str().map(String::from);
             continue;
         }
-        axis_prop(&mut a, k, x)?;
+        axis_prop(sc, &mut a, k, x)?;
     }
     Ok(a)
 }
 
 /// An axis property (Axis.<name>); the paints are replaced through SetPaintProperty (the old one is removed from the
 /// canvas after the next measure).
-fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
+fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json) -> R<()> {
     use crate::drawing::{STYLE_STROKE, STYLE_TEXT};
-    let set_paint =
-        |a: &mut Axis, which: fn(&mut Axis) -> &mut Option<Rc<crate::drawing::Paint>>, style: u8| -> R<()> {
-            let p = paint(x, style, k)?;
-            let mut deleting = std::mem::take(&mut a.deleting);
-            Axis::replace_paint(which(a), p, &mut deleting);
-            a.deleting = deleting;
-            Ok(())
-        };
+    let mut set_paint = |a: &mut Axis, which: fn(&mut Axis) -> &mut Option<PaintId>, style: u8| -> R<()> {
+        let p = paint(sc, x, style, k)?;
+        let mut deleting = std::mem::take(&mut a.deleting);
+        Axis::replace_paint(which(a), p, &mut deleting);
+        a.deleting = deleting;
+        Ok(())
+    };
     let key: &'static str = match k {
         "labels" => {
             a.labels = if x.is_null() {
@@ -528,7 +529,7 @@ fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
 
 /// A "section" (RectangularSection): xi, xj, yi, yj (null = the draw margin edge), fill, stroke, label,
 /// labelSize, labelPaint, zIndex, isVisible.
-fn section_from(v: &Json) -> R<Section> {
+fn section_from(sc: &mut Scene, v: &Json) -> R<Section> {
     if v.get("type").and_then(|t| t.as_str()) != Some("section") {
         return Err("a section must be a \"section\" in the Rust port".into());
     }
@@ -543,9 +544,9 @@ fn section_from(v: &Json) -> R<Section> {
             "xj" => s.xj = limit(x)?,
             "yi" => s.yi = limit(x)?,
             "yj" => s.yj = limit(x)?,
-            "fill" => s.fill = paint(x, crate::drawing::STYLE_FILL, k)?,
-            "stroke" => s.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?,
-            "labelPaint" => s.label_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+            "fill" => s.fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
+            "stroke" => s.stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?,
+            "labelPaint" => s.label_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?,
             "label" => s.label = x.as_str().ok_or("'label' must be a string")?.to_string(),
             "labelSize" => s.label_size = num(x, k)? as f32,
             "zIndex" => s.zindex = if x.is_null() { None } else { Some(num(x, k)? as i32) },
@@ -876,7 +877,7 @@ const DEFAULT_KEYS: [&str; 13] = [
 ];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
-fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
+fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)]) -> R<Series> {
     let type_name = v.get("type").and_then(|t| t.as_str()).ok_or("a series needs a \"type\"")?;
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
@@ -890,10 +891,10 @@ fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
             if let Some((k, _)) = obj(d)?.iter().find(|(k, _)| SERIES_KEYS.contains(&k.as_str())) {
                 return Err(format!("'{k}' in \"defaults\" is not in the Rust port yet"));
             }
-            series_props(&mut s, d)?;
+            series_props(sc, &mut s, d)?;
         }
     }
-    series_props(&mut s, v)?;
+    series_props(sc, &mut s, v)?;
     if let Some(m) = v.get("mapping") {
         s.mapping = Some(mapping_from(m)?);
     } else if s.model == ModelKind::Object {
@@ -907,14 +908,14 @@ fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
         s.point_animation = Some(point_animation_from(pa)?);
     }
     if let Some(vs) = v.get("visualStates") {
-        s.spec_states = Some(Rc::new(visual_states_from(vs)?));
+        s.spec_states = Some(Rc::new(visual_states_from(sc, vs)?));
     }
     Ok(s)
 }
 
 /// The oracle's "visualStates" (Ext.VisualStates): named setters for the point visuals (or labels), set while
 /// their "when" expression is true.
-fn visual_states_from(v: &Json) -> R<Vec<crate::series::SpecState>> {
+fn visual_states_from(sc: &mut Scene, v: &Json) -> R<Vec<crate::series::SpecState>> {
     use crate::states::{Prop, Value};
     let mut out = Vec::new();
     for (name, st) in obj(v)? {
@@ -948,8 +949,8 @@ fn visual_states_from(v: &Json) -> R<Vec<crate::series::SpecState>> {
                 .ok_or_else(|| format!("the visual state property '{k}' is not in the Rust port yet"))?;
             let value = match prop {
                 Prop::Opacity | Prop::TextSize => Value::F32(num(x, k)? as f32),
-                Prop::Fill | Prop::Paint => Value::Paint(paint(x, crate::drawing::STYLE_FILL, k)?),
-                Prop::Stroke => Value::Paint(paint(x, crate::drawing::STYLE_STROKE, k)?),
+                Prop::Fill | Prop::Paint => Value::Paint(paint(sc, x, crate::drawing::STYLE_FILL, k)?),
+                Prop::Stroke => Value::Paint(paint(sc, x, crate::drawing::STYLE_STROKE, k)?),
                 Prop::DropShadow => Value::Shadow(match x {
                     Json::Null => None,
                     _ => Some(shadow_from(x)?),
@@ -1002,7 +1003,7 @@ fn check_mapping(s: &Series) -> R<()> {
     Ok(())
 }
 
-fn series_props(s: &mut Series, v: &Json) -> R<()> {
+fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
     let kind = s.kind;
     for (k, x) in obj(v)? {
         let only = |ok: bool| -> R<()> {
@@ -1048,11 +1049,11 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
                 }
             }
             "fill" => {
-                s.fill = paint(x, crate::drawing::STYLE_FILL, k)?;
+                s.fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?;
                 "fill"
             }
             "stroke" => {
-                s.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?;
+                s.stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?;
                 "stroke"
             }
             "isVisible" => {
@@ -1061,12 +1062,12 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
             }
             "geometryFill" => {
                 only(lines)?;
-                s.geometry_fill = paint(x, crate::drawing::STYLE_FILL, k)?;
+                s.geometry_fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?;
                 "geometryFill"
             }
             "geometryStroke" => {
                 only(lines)?;
-                s.geometry_stroke = paint(x, crate::drawing::STYLE_STROKE, k)?;
+                s.geometry_stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?;
                 "geometryStroke"
             }
             "geometrySize" => {
@@ -1157,7 +1158,7 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
             "dataLabelsPaint" => {
                 only(kind == SeriesKind::Column)?;
                 // the setter: a paint shows the labels
-                s.data_labels_paint = paint(x, crate::drawing::STYLE_TEXT, k)?;
+                s.data_labels_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
                 s.show_data_labels = s.data_labels_paint.is_some();
                 "dataLabelsPaint"
             }
@@ -1218,37 +1219,37 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
 }
 
 /// "drawMarginFrame": {"type": "drawMarginFrame", "fill", "stroke"}.
-fn frame_from(v: &Json) -> R<DrawMarginFrame> {
+fn frame_from(sc: &mut Scene, v: &Json) -> R<DrawMarginFrame> {
     let mut f = DrawMarginFrame::default();
     for (k, x) in obj(v)? {
         match k.as_str() {
             "type" | "$comment" => {}
-            "fill" => f.fill = paint(x, crate::drawing::STYLE_FILL, k)?,
-            "stroke" => f.stroke = paint(x, crate::drawing::STYLE_STROKE, k)?,
+            "fill" => f.fill = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
+            "stroke" => f.stroke = paint(sc, x, crate::drawing::STYLE_STROKE, k)?,
             _ => return Err(format!("drawMarginFrame property '{k}' is not in the Rust port yet")),
         }
     }
     Ok(f)
 }
 
-fn title_from(v: &Json) -> R<Title> {
+fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
     if v.get("type").and_then(|t| t.as_str()) != Some("label") {
         return Err("the title must be a \"label\" in the Rust slice".into());
     }
-    let mut t = Title::new();
+    let mut t = Title::new(sc);
     for (k, x) in obj(v)? {
         match k.as_str() {
             "type" | "$comment" => {}
             "text" => {
                 let s = x.as_str().ok_or("'text' must be a string")?.to_string();
-                t.label.with_label(|l| l.text = s);
+                sc.geoms[t.label].label_mut().text = s;
             }
-            "textSize" => t.label.set_text_size(num(x, k)? as f32),
-            "padding" => t.label.set_padding(padding(x)?),
+            "textSize" => sc.geoms[t.label].set_text_size(num(x, k)? as f32),
+            "padding" => sc.geoms[t.label].set_padding(padding(x)?),
             "paint" => {
-                let p = paint(x, crate::drawing::STYLE_TEXT, k)?;
+                let p = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
                 t.paint_user_set = true;
-                t.set_paint(p);
+                t.set_paint(sc, p);
             }
             _ => return Err(format!("label property '{k}' is not in the Rust slice")),
         }
@@ -1306,31 +1307,35 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             }
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {
-                    c.sections.push(section_from(sec)?);
+                    let sec = section_from(&mut c.st.scene, sec)?;
+                    c.sections.push(sec);
                 }
             }
-            "title" => c.title = Some(title_from(x)?),
+            "title" => c.title = Some(title_from(&mut c.st.scene, x)?),
             "drawMarginFrame" => {
                 if !x.is_null() {
                     if x.get("type").and_then(|t| t.as_str()) != Some("drawMarginFrame") {
                         return Err("the draw margin frame must be a \"drawMarginFrame\"".into());
                     }
-                    c.draw_margin_frame = Some(frame_from(x)?);
+                    c.draw_margin_frame = Some(frame_from(&mut c.st.scene, x)?);
                 }
             }
             "series" => {
                 for s in x.as_arr().ok_or("'series' must be an array")? {
-                    c.series.push(series_from(s, &c.defaults)?);
+                    let s = series_from(&mut c.st.scene, s, &c.defaults)?;
+                    c.series.push(s);
                 }
             }
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
-                    c.x_axes.push(axis_from(&with_defaults(a, &c.defaults)?)?);
+                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?)?;
+                    c.x_axes.push(a);
                 }
             }
             "yAxes" => {
                 for a in x.as_arr().ok_or("'yAxes' must be an array")? {
-                    c.y_axes.push(axis_from(&with_defaults(a, &c.defaults)?)?);
+                    let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?)?;
+                    c.y_axes.push(a);
                 }
             }
             "background" => c.background = Some(parse_color(x.as_str().ok_or("'background' must be a color")?)?),
@@ -1353,6 +1358,7 @@ fn with_defaults(v: &Json, defaults: &[(String, Json)]) -> R<Json> {
 
 /// The chart properties a "set" operation can change too.
 fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
+    let sc = &mut c.st.scene;
     match k {
         "legendPosition" => {
             c.legend_position = x
@@ -1360,18 +1366,18 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
                 .and_then(LegendPosition::parse)
                 .ok_or("'legendPosition' must be hidden, top, left, right or bottom")?
         }
-        "legendTextPaint" => c.legend_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+        "legendTextPaint" => c.legend_text_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?,
         "legendTextSize" => c.legend_text_size = num(x, k)?,
-        "legendBackgroundPaint" => c.legend_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        "legendBackgroundPaint" => c.legend_background_paint = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
         "tooltipPosition" => {
             c.tooltip_position = x
                 .as_str()
                 .and_then(crate::hover::TooltipPosition::parse)
                 .ok_or("'tooltipPosition' must be hidden, auto, top, bottom, left, right or center")?
         }
-        "tooltipTextPaint" => c.tooltip_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+        "tooltipTextPaint" => c.tooltip_text_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?,
         "tooltipTextSize" => c.tooltip_text_size = num(x, k)?,
-        "tooltipBackgroundPaint" => c.tooltip_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        "tooltipBackgroundPaint" => c.tooltip_background_paint = paint(sc, x, crate::drawing::STYLE_FILL, k)?,
         "findingStrategy" => {
             c.st.finding_strategy = x
                 .as_str()
@@ -1494,7 +1500,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
         let v = op.get("value").ok_or("'value' is required")?;
         let a = if matches!(t, Target::XAxis(_)) { &mut chart.x_axes[ai] } else { &mut chart.y_axes[ai] };
-        axis_prop(a, path, v)?;
+        axis_prop(&mut chart.st.scene, a, path, v)?;
         chart.pending = true; // a property changed -> Update
         return Ok(());
     }
@@ -1546,11 +1552,9 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             let s = &mut chart.series[si];
             let mut tmp = Series::of_type(&s.type_name).unwrap();
             if path != "values" {
-                series_props(&mut tmp, &Json::Obj(vec![(path.into(), v.clone())]))?;
+                series_props(&mut chart.st.scene, &mut tmp, &Json::Obj(vec![(path.into(), v.clone())]))?;
             }
-            let replace = |slot: &mut Option<Rc<crate::drawing::Paint>>,
-                           new: Option<Rc<crate::drawing::Paint>>,
-                           deleting: &mut Vec<Rc<crate::drawing::Paint>>| {
+            let replace = |slot: &mut Option<PaintId>, new: Option<PaintId>, deleting: &mut Vec<PaintId>| {
                 if let Some(old) = slot.take() {
                     deleting.push(old);
                 }
@@ -1599,7 +1603,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             Ok(())
         }
         ("addSeries", None) if t == Target::Chart => {
-            let s = series_from(op.get("value").ok_or("'value' is required")?, &chart.defaults)?;
+            let s = series_from(&mut chart.st.scene, op.get("value").ok_or("'value' is required")?, &chart.defaults)?;
             match op.get("index") {
                 Some(x) => {
                     let i = num(x, "index")? as usize;

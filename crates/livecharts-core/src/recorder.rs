@@ -232,7 +232,7 @@ impl Default for Recorder {
 
 impl Recorder {
     /// CommandBuffer.Reset + new SKCanvas(buffer, w, h).
-    pub fn reset(&mut self, width: i32, height: i32) {
+    pub fn reset(&mut self, width: i32, height: i32, track: bool) {
         self.data.clear();
         self.last_paint = None;
         self.next_id = 0;
@@ -243,7 +243,7 @@ impl Recorder {
         self.effects.clear();
         self.objects.clear();
         self.save_count = 1;
-        self.track = crate::drawing::gradients_alive();
+        self.track = track;
         self.matrix = IDENTITY;
         self.device = [0, 0, width, height];
         self.clip = self.device;

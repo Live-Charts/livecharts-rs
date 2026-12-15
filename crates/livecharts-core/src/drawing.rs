@@ -5,21 +5,9 @@
 use crate::motion::{Anim, Color, Motion, Padding, Pt};
 use crate::netset::NetMap;
 use crate::recorder::{verb, PaintState, Recorder};
+use crate::scene::{GeomId, Keys, Marker, PaintId, Scene, SegmentId};
 use crate::text::{self, BlobArray};
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-thread_local! {
-    static NEXT_ID: Cell<u32> = const { Cell::new(1) };
-}
-
-pub fn next_id() -> u32 {
-    NEXT_ID.with(|c| {
-        let v = c.get();
-        c.set(v + 1);
-        v
-    })
-}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align {
@@ -62,7 +50,7 @@ pub enum Orientation {
 
 /// CoreStackLayout's state.
 pub struct StackState {
-    pub children: Vec<Rc<Geom>>,
+    pub children: Vec<GeomId>,
     pub orientation: Orientation,
     pub v_align: Align,
     pub h_align: Align,
@@ -74,7 +62,7 @@ pub struct StackState {
 pub struct TableCell {
     pub row: i32,
     pub column: i32,
-    pub drawable: Rc<Geom>,
+    pub drawable: GeomId,
     pub v_align: Option<Align>,
     pub h_align: Option<Align>,
 }
@@ -92,7 +80,7 @@ pub struct TableState {
 
 impl TableState {
     /// CoreTableLayout.AddChild.
-    pub fn add_child(&mut self, child: Rc<Geom>, row: i32, column: i32, h: Option<Align>, v: Option<Align>) {
+    pub fn add_child(&mut self, child: GeomId, row: i32, column: i32, h: Option<Align>, v: Option<Align>) {
         let cell = TableCell { row, column, drawable: child, v_align: v, h_align: h };
         let r = match self.rows.iter().position(|(k, _)| *k == row) {
             Some(i) => i,
@@ -118,8 +106,8 @@ impl TableState {
 
 /// BaseContainer's state: its content and its shape (a RectangleGeometry, or a PopUpGeometry).
 pub struct ContainerState {
-    pub content: Option<Rc<Geom>>,
-    pub shape: Rc<Geom>,
+    pub content: Option<GeomId>,
+    pub shape: GeomId,
 }
 
 /// The drawn layouts (Layout subclasses).
@@ -159,20 +147,21 @@ pub struct LabelState {
     pub h_align: Align,
     pub v_align: Align,
     pub lines_alignment: Align,
-    pub paint: Option<Rc<Paint>>,
+    pub paint: Option<PaintId>,
     pub max_width: f32,
+    /// The laid-out text, shared with the callers that measure and draw it: `Rc` because it is immutable once
+    /// built and holds no scene ids (a cache, not a part of the scene graph).
     blobs: Option<Rc<BlobArray>>,
     key: Option<(String, u32, [u32; 4], u32)>,
-    prev_paint: u32,
+    prev_paint: Option<PaintId>,
 }
 
 /// One geometry. The motion properties of every kind live here; a kind only reads its own.
 pub struct Geom {
-    pub id: u32,
     pub kind: Kind,
-    pub valid: Cell<bool>,
-    pub remove_on_completed: Cell<bool>,
-    pub has_transform: Cell<bool>,
+    pub valid: bool,
+    pub remove_on_completed: bool,
+    pub has_transform: bool,
     pub x: Motion<f32>,
     pub y: Motion<f32>,
     pub opacity: Motion<f32>,
@@ -192,38 +181,37 @@ pub struct Geom {
     pub padding: Motion<Padding>,
     /// IDrawnElement.DropShadow (a motion property of geometries and labels), created when it is first set: until
     /// then it is null and keeps only its transition (few elements ever have a shadow).
-    drop_shadow: RefCell<Option<Box<Motion<Option<Shadow>>>>>,
-    drop_shadow_anim: Cell<Option<Anim>>,
-    pub label: RefCell<Option<LabelState>>,
-    pub commands: RefCell<Vec<Rc<Segment>>>,
+    drop_shadow: Option<Box<Motion<Option<Shadow>>>>,
+    drop_shadow_anim: Option<Anim>,
+    pub label: Option<Box<LabelState>>,
+    pub commands: Vec<SegmentId>,
     /// IBandVectorGeometry.LowCommands.
-    pub low_commands: RefCell<Vec<Rc<Segment>>>,
-    pub closing: Cell<Closing>,
-    /// IDrawnElement.Parent: X and Y are relative to it (the layouts set it when they draw).
-    parent: RefCell<Option<std::rc::Weak<Geom>>>,
-    has_parent: Cell<bool>,
+    pub low_commands: Vec<SegmentId>,
+    pub closing: Closing,
+    /// IDrawnElement.Parent: X and Y are relative to it (the layouts set it when they draw). Not traced by the
+    /// collector (a weak reference): a collected parent counts as none.
+    parent: Option<GeomId>,
     /// DrawnGeometry.Fill / Stroke: the element's own paints (a label's Fill is its Paint, in `label`).
-    pub fill: RefCell<Option<Rc<Paint>>>,
-    pub stroke: RefCell<Option<Rc<Paint>>>,
+    pub fill: Option<PaintId>,
+    pub stroke: Option<PaintId>,
     /// The layouts' state (Stack, Table, Container kinds).
-    pub layout: RefCell<Option<Box<LayoutState>>>,
+    pub layout: Option<Box<LayoutState>>,
     /// PopUpGeometry's settings (PopUp kind).
-    pub popup: Cell<PopUpState>,
+    pub popup: PopUpState,
     /// BaseLineGeometry.IsRelativeToLocation: X1 and Y1 are relative to X and Y.
-    pub relative: Cell<bool>,
+    pub relative: bool,
     /// Animatable._statesTracker: the visual states active on the element.
-    pub states: RefCell<Option<Box<crate::states::StatesTracker>>>,
+    pub states: Option<Box<crate::states::StatesTracker>>,
 }
 
 impl Geom {
-    pub fn new(kind: Kind) -> Rc<Geom> {
+    pub fn new(kind: Kind) -> Geom {
         let label = kind == Kind::Label;
-        Rc::new(Geom {
-            id: next_id(),
+        Geom {
             kind,
-            valid: Cell::new(true),
-            remove_on_completed: Cell::new(false),
-            has_transform: Cell::new(false),
+            valid: true,
+            remove_on_completed: false,
+            has_transform: false,
             x: Motion::new(0.0),
             y: Motion::new(0.0),
             opacity: Motion::new(1.0),
@@ -242,10 +230,10 @@ impl Geom {
             skew: Motion::new(Pt::new(1.0, 1.0)),
             border_radius: Motion::new(Pt::new(8.0, 8.0)),
             padding: Motion::new(Padding::all(0.0)),
-            drop_shadow: RefCell::new(None),
-            drop_shadow_anim: Cell::new(None),
-            label: RefCell::new(if label {
-                Some(LabelState {
+            drop_shadow: None,
+            drop_shadow_anim: None,
+            label: if label {
+                Some(Box::new(LabelState {
                     text: String::new(),
                     h_align: Align::Middle,
                     v_align: Align::Middle,
@@ -254,34 +242,286 @@ impl Geom {
                     max_width: f32::MAX,
                     blobs: None,
                     key: None,
-                    prev_paint: 0,
-                })
+                    prev_paint: None,
+                }))
             } else {
                 None
-            }),
-            commands: RefCell::new(Vec::new()),
-            low_commands: RefCell::new(Vec::new()),
-            closing: Cell::new(Closing::NotClosed),
-            parent: RefCell::new(None),
-            has_parent: Cell::new(false),
-            fill: RefCell::new(None),
-            stroke: RefCell::new(None),
-            layout: RefCell::new(None),
-            popup: Cell::new(PopUpState {
-                wedge: 15.0,
-                wedge_thickness: 2.0,
-                border_radius: 10.0,
-                placement: Placement::Bottom,
-            }),
-            relative: Cell::new(false),
-            states: RefCell::new(None),
-        })
+            },
+            commands: Vec::new(),
+            low_commands: Vec::new(),
+            closing: Closing::NotClosed,
+            parent: None,
+            fill: None,
+            stroke: None,
+            layout: None,
+            popup: PopUpState { wedge: 15.0, wedge_thickness: 2.0, border_radius: 10.0, placement: Placement::Bottom },
+            relative: false,
+            states: None,
+        }
+    }
+
+    /// The objects this geometry keeps alive (the collector's edges).
+    pub fn trace(&self, m: &mut Marker) {
+        m.paint_opt(self.fill);
+        m.paint_opt(self.stroke);
+        if let Some(l) = &self.label {
+            m.paint_opt(l.paint);
+        }
+        for &s in self.commands.iter().chain(self.low_commands.iter()) {
+            m.segment(s);
+        }
+        match self.layout.as_deref() {
+            Some(LayoutState::Stack(s)) => s.children.iter().for_each(|&c| m.geom(c)),
+            Some(LayoutState::Table(t)) => t.rows.iter().flat_map(|(_, r)| r.iter()).for_each(|c| m.geom(c.drawable)),
+            Some(LayoutState::Container(c)) => {
+                m.geom_opt(c.content);
+                m.geom(c.shape);
+            }
+            None => {}
+        }
+        if let Some(t) = &self.states {
+            t.trace(m);
+        }
+    }
+
+    pub fn is_layout(&self) -> bool {
+        matches!(self.kind, Kind::Stack | Kind::Table | Kind::Container)
+    }
+
+    /// The stack layout's state (panics for other kinds).
+    pub fn stack_mut(&mut self) -> &mut StackState {
+        match self.layout.as_deref_mut() {
+            Some(LayoutState::Stack(s)) => s,
+            _ => panic!("not a stack layout"),
+        }
+    }
+
+    pub fn table_mut(&mut self) -> &mut TableState {
+        match self.layout.as_deref_mut() {
+            Some(LayoutState::Table(s)) => s,
+            _ => panic!("not a table layout"),
+        }
+    }
+
+    /// The container's shape.
+    pub fn shape(&self) -> GeomId {
+        match self.layout.as_deref() {
+            Some(LayoutState::Container(c)) => c.shape,
+            _ => panic!("not a container"),
+        }
+    }
+
+    pub fn set_content(&mut self, content: Option<GeomId>) {
+        match self.layout.as_deref_mut() {
+            Some(LayoutState::Container(c)) => c.content = content,
+            _ => panic!("not a container"),
+        }
+    }
+
+    pub fn is_vector(&self) -> bool {
+        matches!(self.kind, Kind::Vector | Kind::StepVector | Kind::Band)
+    }
+
+    // ---- motion accessors (getter/setter pairs of the generated properties; X and Y with the parent are
+    // Scene::x and Scene::y)
+    pub fn set_x(&mut self, v: f32) {
+        self.x.set(v, &mut self.valid)
+    }
+    pub fn set_y(&mut self, v: f32) {
+        self.y.set(v, &mut self.valid)
+    }
+    pub fn set_x1(&mut self, v: f32) {
+        self.x1.set(v, &mut self.valid)
+    }
+    pub fn set_y1(&mut self, v: f32) {
+        self.y1.set(v, &mut self.valid)
+    }
+    pub fn opacity(&mut self) -> f32 {
+        self.opacity.get(&mut self.valid)
+    }
+    pub fn set_opacity(&mut self, v: f32) {
+        self.opacity.set(v, &mut self.valid)
+    }
+    pub fn width(&mut self) -> f32 {
+        self.width.get(&mut self.valid)
+    }
+    pub fn set_width(&mut self, v: f32) {
+        self.width.set(v, &mut self.valid)
+    }
+    pub fn height(&mut self) -> f32 {
+        self.height.get(&mut self.valid)
+    }
+    pub fn set_height(&mut self, v: f32) {
+        self.height.set(v, &mut self.valid)
+    }
+    pub fn set_pivot(&mut self, v: f32) {
+        self.pivot.set(v, &mut self.valid)
+    }
+    pub fn pivot(&mut self) -> f32 {
+        self.pivot.get(&mut self.valid)
+    }
+    pub fn set_text_size(&mut self, v: f32) {
+        self.text_size.set(v, &mut self.valid)
+    }
+    pub fn text_size(&mut self) -> f32 {
+        self.text_size.get(&mut self.valid)
+    }
+    pub fn padding(&mut self) -> Padding {
+        self.padding.get(&mut self.valid)
+    }
+    pub fn set_padding(&mut self, v: Padding) {
+        self.padding.set(v, &mut self.valid)
+    }
+    pub fn set_border_radius(&mut self, v: Pt) {
+        self.border_radius.set(v, &mut self.valid)
+    }
+    pub fn set_translate(&mut self, v: Pt) {
+        self.translate.set(v, &mut self.valid);
+        if !self.is_layout() {
+            self.has_transform = true;
+        }
+    }
+    pub fn set_stroke_thickness(&mut self, v: f32) {
+        self.stroke_thickness.set(v, &mut self.valid)
+    }
+    /// ScaleTransform (a geometry's OnScaleTransformChanged marks the transform; a layout's HasTransform stays false).
+    pub fn set_scale(&mut self, v: Pt) {
+        self.scale.set(v, &mut self.valid);
+        if !self.is_layout() {
+            self.has_transform = true;
+        }
+    }
+    pub fn set_skew(&mut self, v: Pt) {
+        self.skew.set(v, &mut self.valid);
+        if !self.is_layout() {
+            self.has_transform = true;
+        }
+    }
+    pub fn rotate(&mut self) -> f32 {
+        self.rotate.get(&mut self.valid)
+    }
+    /// RotateTransform (OnRotateTransformChanged: any set marks the transform).
+    pub fn set_rotate(&mut self, v: f32) {
+        self.rotate.set(v, &mut self.valid);
+        if !self.is_layout() {
+            self.has_transform = true;
+        }
+    }
+
+    fn all_motions_f32(&mut self) -> [&mut Motion<f32>; 11] {
+        [
+            &mut self.x,
+            &mut self.y,
+            &mut self.opacity,
+            &mut self.rotate,
+            &mut self.stroke_thickness,
+            &mut self.width,
+            &mut self.height,
+            &mut self.x1,
+            &mut self.y1,
+            &mut self.pivot,
+            &mut self.text_size,
+        ]
+    }
+
+    /// Animatable.SetTransition(animation) for every property (null property list).
+    pub fn set_transition_all(&mut self, a: Option<Anim>) {
+        for m in self.all_motions_f32() {
+            m.set_anim(a);
+        }
+        for m in [&mut self.origin, &mut self.translate, &mut self.scale, &mut self.skew, &mut self.border_radius] {
+            m.set_anim(a);
+        }
+        self.padding.set_anim(a);
+        self.drop_shadow_anim = a;
+        if let Some(m) = self.drop_shadow.as_mut() {
+            m.set_anim(a);
+        }
+    }
+
+    /// CompleteTransition(null) of the geometry's own properties (Scene::complete_transition_all completes a
+    /// vector geometry's segments too).
+    fn complete_own_transitions(&mut self) {
+        for m in self.all_motions_f32() {
+            m.finish();
+        }
+        for m in [&mut self.origin, &mut self.translate, &mut self.scale, &mut self.skew, &mut self.border_radius] {
+            m.finish();
+        }
+        self.padding.finish();
+        if let Some(m) = self.drop_shadow.as_mut() {
+            m.finish();
+        }
+    }
+
+    /// Animate(animation, X, Y): the section labels.
+    pub fn animate_xy(&mut self, a: Anim) {
+        for m in [&mut self.x, &mut self.y] {
+            m.set_anim(Some(a));
+            m.finish();
+        }
+    }
+
+    /// Animate(animation, X, Y, Opacity): the axis labels.
+    pub fn animate_xy_opacity(&mut self, a: Anim) {
+        for m in [&mut self.x, &mut self.y, &mut self.opacity] {
+            m.set_anim(Some(a));
+            m.finish();
+        }
+    }
+
+    /// DropShadow's getter.
+    pub fn drop_shadow(&mut self) -> Option<Shadow> {
+        let valid = &mut self.valid;
+        self.drop_shadow.as_mut().and_then(|m| m.get(valid))
+    }
+
+    /// DropShadow's motion target (ToValue).
+    pub fn drop_shadow_target(&self) -> Option<Shadow> {
+        self.drop_shadow.as_ref().and_then(|m| m.to_value())
+    }
+
+    /// DropShadow's setter (the motion starts from null, with the element's transition).
+    pub fn set_drop_shadow(&mut self, v: Option<Shadow>) {
+        let anim = self.drop_shadow_anim;
+        let m = self.drop_shadow.get_or_insert_with(|| {
+            let mut m = Motion::new(None);
+            m.set_anim(anim);
+            Box::new(m)
+        });
+        m.set(v, &mut self.valid);
+    }
+
+    /// IDrawnElement.StrokeThickness: a motion property of geometries, a constant 1 for labels.
+    fn element_stroke_thickness(&mut self) -> f32 {
+        if self.kind == Kind::Label {
+            1.0
+        } else {
+            self.stroke_thickness.get(&mut self.valid)
+        }
+    }
+
+    // ---- labels
+
+    pub fn label_mut(&mut self) -> &mut LabelState {
+        self.label.as_deref_mut().unwrap()
+    }
+
+    pub fn label_ref(&self) -> &LabelState {
+        self.label.as_deref().unwrap()
+    }
+}
+
+/// The geometries' operations that read other objects of the scene (the parent, the children, the paints).
+impl Scene {
+    pub fn geom(&mut self, kind: Kind) -> GeomId {
+        self.add_geom(Geom::new(kind))
     }
 
     /// A layout element: a StackLayout (vertical/horizontal, middle aligned, no max size).
-    pub fn stack(orientation: Orientation) -> Rc<Geom> {
-        let g = Geom::new(Kind::Stack);
-        *g.layout.borrow_mut() = Some(Box::new(LayoutState::Stack(StackState {
+    pub fn stack(&mut self, orientation: Orientation) -> GeomId {
+        let g = self.geom(Kind::Stack);
+        self.geoms[g].layout = Some(Box::new(LayoutState::Stack(StackState {
             children: Vec::new(),
             orientation,
             v_align: Align::Middle,
@@ -293,9 +533,9 @@ impl Geom {
     }
 
     /// A TableLayout (middle aligned).
-    pub fn table() -> Rc<Geom> {
-        let g = Geom::new(Kind::Table);
-        *g.layout.borrow_mut() = Some(Box::new(LayoutState::Table(TableState {
+    pub fn table(&mut self) -> GeomId {
+        let g = self.geom(Kind::Table);
+        self.geoms[g].layout = Some(Box::new(LayoutState::Table(TableState {
             rows: Vec::new(),
             h_align: Align::Middle,
             v_align: Align::Middle,
@@ -307,350 +547,173 @@ impl Geom {
     }
 
     /// A Container with a shape (Kind::Rect for Container, Kind::PopUp for the default tooltip).
-    pub fn container(shape: Kind) -> Rc<Geom> {
-        let g = Geom::new(Kind::Container);
-        *g.layout.borrow_mut() =
-            Some(Box::new(LayoutState::Container(ContainerState { content: None, shape: Geom::new(shape) })));
+    pub fn container(&mut self, shape: Kind) -> GeomId {
+        let shape = self.geom(shape);
+        let g = self.geom(Kind::Container);
+        self.geoms[g].layout = Some(Box::new(LayoutState::Container(ContainerState { content: None, shape })));
         g
     }
 
-    pub fn is_layout(&self) -> bool {
-        matches!(self.kind, Kind::Stack | Kind::Table | Kind::Container)
-    }
-
-    /// The stack layout's state (panics for other kinds).
-    pub fn with_stack<R>(&self, f: impl FnOnce(&mut StackState) -> R) -> R {
-        match self.layout.borrow_mut().as_deref_mut() {
-            Some(LayoutState::Stack(s)) => f(s),
-            _ => panic!("not a stack layout"),
-        }
-    }
-
-    pub fn with_table<R>(&self, f: impl FnOnce(&mut TableState) -> R) -> R {
-        match self.layout.borrow_mut().as_deref_mut() {
-            Some(LayoutState::Table(s)) => f(s),
-            _ => panic!("not a table layout"),
-        }
-    }
-
-    /// The container's shape.
-    pub fn shape(&self) -> Rc<Geom> {
-        match self.layout.borrow().as_deref() {
-            Some(LayoutState::Container(c)) => c.shape.clone(),
-            _ => panic!("not a container"),
-        }
-    }
-
-    pub fn set_content(&self, content: Option<Rc<Geom>>) {
-        match self.layout.borrow_mut().as_deref_mut() {
-            Some(LayoutState::Container(c)) => c.content = content,
-            _ => panic!("not a container"),
-        }
-    }
-
     /// IDrawnElement.Parent = parent.
-    pub fn set_parent(&self, parent: &Rc<Geom>) {
-        *self.parent.borrow_mut() = Some(Rc::downgrade(parent));
-        self.has_parent.set(true);
+    pub fn set_parent(&mut self, g: GeomId, parent: GeomId) {
+        self.geoms[g].parent = Some(parent);
     }
 
-    fn parent_geom(&self) -> Option<Rc<Geom>> {
-        if !self.has_parent.get() {
-            return None;
+    /// X, plus the parent's X when the element has a parent (while the parent is alive: the link is weak).
+    pub fn x(&mut self, g: GeomId) -> f32 {
+        let gm = &mut self.geoms[g];
+        let v = gm.x.get(&mut gm.valid);
+        let parent = gm.parent;
+        match parent {
+            Some(p) if self.geoms.contains(p) => v + self.x(p),
+            _ => v,
         }
-        self.parent.borrow().as_ref().and_then(|w| w.upgrade())
+    }
+
+    pub fn y(&mut self, g: GeomId) -> f32 {
+        let gm = &mut self.geoms[g];
+        let v = gm.y.get(&mut gm.valid);
+        let parent = gm.parent;
+        match parent {
+            Some(p) if self.geoms.contains(p) => v + self.y(p),
+            _ => v,
+        }
+    }
+
+    /// (X, Y) with one lookup: what x() and y() return (a motion read only changes its own object, so the order
+    /// of the reads does not matter).
+    #[inline]
+    pub fn xy(&mut self, g: GeomId) -> (f32, f32) {
+        let gm = &mut self.geoms[g];
+        let (x, y) = (gm.x.get(&mut gm.valid), gm.y.get(&mut gm.valid));
+        let parent = gm.parent;
+        match parent {
+            Some(p) if self.geoms.contains(p) => {
+                let (px, py) = self.xy(p);
+                (x + px, y + py)
+            }
+            _ => (x, y),
+        }
+    }
+
+    pub fn x1(&mut self, g: GeomId) -> f32 {
+        let gm = &mut self.geoms[g];
+        let v = gm.x1.get(&mut gm.valid);
+        if gm.relative {
+            v + self.x(g)
+        } else {
+            v
+        }
+    }
+
+    pub fn y1(&mut self, g: GeomId) -> f32 {
+        let gm = &mut self.geoms[g];
+        let v = gm.y1.get(&mut gm.valid);
+        if gm.relative {
+            v + self.y(g)
+        } else {
+            v
+        }
     }
 
     /// DrawnGeometry.Stroke = paint (the setter sets the paint's style).
-    pub fn set_stroke(&self, p: Option<Rc<Paint>>) {
-        if let Some(p) = &p {
-            p.style.set(STYLE_STROKE);
+    pub fn set_stroke(&mut self, g: GeomId, p: Option<PaintId>) {
+        if let Some(p) = p {
+            self.paints[p].style = STYLE_STROKE;
         }
-        *self.stroke.borrow_mut() = p;
+        self.geoms[g].stroke = p;
     }
 
     /// DrawnGeometry.Fill = paint (the setter sets the paint's style); a label's Fill is its Paint.
-    pub fn set_fill(&self, p: Option<Rc<Paint>>) {
-        if self.kind == Kind::Label {
+    pub fn set_fill(&mut self, g: GeomId, p: Option<PaintId>) {
+        let gm = &mut self.geoms[g];
+        if gm.kind == Kind::Label {
             // BaseLabelGeometry's Fill is its Paint (whose setter leaves the style)
-            self.with_label(|l| l.paint = p);
+            gm.label_mut().paint = p;
             return;
         }
-        if let Some(p) = &p {
-            p.style.set(STYLE_FILL);
-        }
-        *self.fill.borrow_mut() = p;
-    }
-
-    pub fn is_vector(&self) -> bool {
-        matches!(self.kind, Kind::Vector | Kind::StepVector | Kind::Band)
-    }
-
-    // ---- motion accessors (getter/setter pairs of the generated properties)
-    /// X, plus the parent's X when the element has a parent.
-    pub fn x(&self) -> f32 {
-        let v = self.x.get(&self.valid);
-        match self.parent_geom() {
-            None => v,
-            Some(p) => v + p.x(),
-        }
-    }
-    pub fn set_x(&self, v: f32) {
-        self.x.set(v, &self.valid)
-    }
-    pub fn y(&self) -> f32 {
-        let v = self.y.get(&self.valid);
-        match self.parent_geom() {
-            None => v,
-            Some(p) => v + p.y(),
-        }
-    }
-    pub fn set_y(&self, v: f32) {
-        self.y.set(v, &self.valid)
-    }
-    pub fn x1(&self) -> f32 {
-        if self.relative.get() {
-            self.x1.get(&self.valid) + self.x()
-        } else {
-            self.x1.get(&self.valid)
-        }
-    }
-    pub fn set_x1(&self, v: f32) {
-        self.x1.set(v, &self.valid)
-    }
-    pub fn y1(&self) -> f32 {
-        if self.relative.get() {
-            self.y1.get(&self.valid) + self.y()
-        } else {
-            self.y1.get(&self.valid)
-        }
-    }
-    pub fn set_y1(&self, v: f32) {
-        self.y1.set(v, &self.valid)
-    }
-    pub fn opacity(&self) -> f32 {
-        self.opacity.get(&self.valid)
-    }
-    pub fn set_opacity(&self, v: f32) {
-        self.opacity.set(v, &self.valid)
-    }
-    pub fn width(&self) -> f32 {
-        self.width.get(&self.valid)
-    }
-    pub fn set_width(&self, v: f32) {
-        self.width.set(v, &self.valid)
-    }
-    pub fn height(&self) -> f32 {
-        self.height.get(&self.valid)
-    }
-    pub fn set_height(&self, v: f32) {
-        self.height.set(v, &self.valid)
-    }
-    pub fn set_pivot(&self, v: f32) {
-        self.pivot.set(v, &self.valid)
-    }
-    pub fn set_text_size(&self, v: f32) {
-        self.text_size.set(v, &self.valid)
-    }
-    pub fn set_padding(&self, v: Padding) {
-        self.padding.set(v, &self.valid)
-    }
-    pub fn set_border_radius(&self, v: Pt) {
-        self.border_radius.set(v, &self.valid)
-    }
-    pub fn set_translate(&self, v: Pt) {
-        self.translate.set(v, &self.valid);
-        if !self.is_layout() {
-            self.has_transform.set(true);
-        }
-    }
-    pub fn set_stroke_thickness(&self, v: f32) {
-        self.stroke_thickness.set(v, &self.valid)
-    }
-    /// ScaleTransform (a geometry's OnScaleTransformChanged marks the transform; a layout's HasTransform stays false).
-    pub fn set_scale(&self, v: Pt) {
-        self.scale.set(v, &self.valid);
-        if !self.is_layout() {
-            self.has_transform.set(true);
-        }
-    }
-    pub fn set_skew(&self, v: Pt) {
-        self.skew.set(v, &self.valid);
-        if !self.is_layout() {
-            self.has_transform.set(true);
-        }
-    }
-    pub fn rotate(&self) -> f32 {
-        self.rotate.get(&self.valid)
-    }
-    /// RotateTransform (OnRotateTransformChanged: any set marks the transform).
-    pub fn set_rotate(&self, v: f32) {
-        self.rotate.set(v, &self.valid);
-        if !self.is_layout() {
-            self.has_transform.set(true);
-        }
-    }
-
-    fn all_motions_f32(&self) -> [&Motion<f32>; 11] {
-        [
-            &self.x,
-            &self.y,
-            &self.opacity,
-            &self.rotate,
-            &self.stroke_thickness,
-            &self.width,
-            &self.height,
-            &self.x1,
-            &self.y1,
-            &self.pivot,
-            &self.text_size,
-        ]
-    }
-
-    /// Animatable.SetTransition(animation) for every property (null property list).
-    pub fn set_transition_all(&self, a: Option<Anim>) {
-        for m in self.all_motions_f32() {
-            m.set_anim(a);
-        }
-        for m in [&self.origin, &self.translate, &self.scale, &self.skew, &self.border_radius] {
-            m.set_anim(a);
-        }
-        self.padding.set_anim(a);
-        self.drop_shadow_anim.set(a);
-        if let Some(m) = self.drop_shadow.borrow().as_ref() {
-            m.set_anim(a);
+        gm.fill = p;
+        if let Some(p) = p {
+            self.paints[p].style = STYLE_FILL;
         }
     }
 
     /// CompleteTransition(null) (a vector geometry completes its segments too).
-    pub fn complete_transition_all(&self) {
-        if self.is_vector() {
-            for s in self.commands.borrow().iter() {
-                s.complete_transition_all();
+    pub fn complete_transition_all(&mut self, g: GeomId) {
+        let gm = &mut self.geoms[g];
+        if gm.is_vector() {
+            for &s in gm.commands.iter() {
+                self.segments[s].complete_transition_all();
             }
         }
-        for m in self.all_motions_f32() {
-            m.finish();
-        }
-        for m in [&self.origin, &self.translate, &self.scale, &self.skew, &self.border_radius] {
-            m.finish();
-        }
-        self.padding.finish();
-        if let Some(m) = self.drop_shadow.borrow().as_ref() {
-            m.finish();
-        }
+        gm.complete_own_transitions();
     }
 
     /// Animatable.Animate(animation) = SetTransition + CompleteTransition, every property.
-    pub fn animate_all(&self, a: Anim) {
-        self.set_transition_all(Some(a));
-        self.complete_transition_all();
-    }
-
-    /// Animate(animation, X, Y): the section labels.
-    pub fn animate_xy(&self, a: Anim) {
-        for m in [&self.x, &self.y] {
-            m.set_anim(Some(a));
-            m.finish();
-        }
-    }
-
-    /// Animate(animation, X, Y, Opacity): the axis labels.
-    pub fn animate_xy_opacity(&self, a: Anim) {
-        for m in [&self.x, &self.y, &self.opacity] {
-            m.set_anim(Some(a));
-            m.finish();
-        }
-    }
-
-    /// DropShadow's getter.
-    pub fn drop_shadow(&self) -> Option<Shadow> {
-        self.drop_shadow.borrow().as_ref().and_then(|m| m.get(&self.valid))
-    }
-
-    /// DropShadow's motion target (ToValue).
-    pub fn drop_shadow_target(&self) -> Option<Shadow> {
-        self.drop_shadow.borrow().as_ref().and_then(|m| m.to_value())
-    }
-
-    /// DropShadow's setter (the motion starts from null, with the element's transition).
-    pub fn set_drop_shadow(&self, v: Option<Shadow>) {
-        let mut m = self.drop_shadow.borrow_mut();
-        let m = m.get_or_insert_with(|| {
-            let m = Motion::new(None);
-            m.set_anim(self.drop_shadow_anim.get());
-            Box::new(m)
-        });
-        m.set(v, &self.valid);
-    }
-
-    /// IDrawnElement.StrokeThickness: a motion property of geometries, a constant 1 for labels.
-    fn element_stroke_thickness(&self) -> f32 {
-        if self.kind == Kind::Label {
-            1.0
-        } else {
-            self.stroke_thickness.get(&self.valid)
-        }
-    }
-
-    // ---- labels
-
-    pub fn with_label<R>(&self, f: impl FnOnce(&mut LabelState) -> R) -> R {
-        f(self.label.borrow_mut().as_mut().unwrap())
+    pub fn animate_all(&mut self, g: GeomId, a: Anim) {
+        self.geoms[g].set_transition_all(Some(a));
+        self.complete_transition_all(g);
     }
 
     /// LabelGeometry.BlobArray: rebuilt when the (text, size, padding, max width) key or the paint changed, and
     /// never for an empty text (the previous blobs stay).
-    pub fn blob_array(&self) -> Rc<BlobArray> {
-        let text_size = self.text_size.get(&self.valid);
-        let padding = self.padding.get(&self.valid);
-        let mut ls = self.label.borrow_mut();
-        let ls = ls.as_mut().unwrap();
-        let paint_id = ls.paint.as_ref().map(|p| p.id).unwrap_or(0);
+    pub fn blob_array(&mut self, g: GeomId) -> Rc<BlobArray> {
+        let gm = &mut self.geoms[g];
+        let text_size = gm.text_size.get(&mut gm.valid);
+        let padding = gm.padding.get(&mut gm.valid);
+        let ls = gm.label.as_deref_mut().unwrap();
         let key = (
             ls.text.clone(),
             text_size.to_bits(),
             [padding.l.to_bits(), padding.t.to_bits(), padding.r.to_bits(), padding.b.to_bits()],
             ls.max_width.to_bits(),
         );
-        let changed = ls.blobs.is_none() || ls.key.as_ref() != Some(&key) || ls.prev_paint != paint_id;
+        let changed = ls.blobs.is_none() || ls.key.as_ref() != Some(&key) || ls.prev_paint != ls.paint;
         if !changed || ls.text.is_empty() {
             return ls.blobs.clone().unwrap_or_else(|| Rc::new(BlobArray::default()));
         }
-        let tf = ls.paint.as_ref().map(|p| p.typeface()).unwrap_or_else(text::default_typeface);
+        let tf = ls.paint.map(|p| self.paints[p].typeface()).unwrap_or_else(text::default_typeface);
         let b = Rc::new(text::blob_array(&ls.text, &tf, text_size, padding, ls.max_width));
         ls.blobs = Some(b.clone());
         ls.key = Some(key);
-        ls.prev_paint = paint_id;
+        ls.prev_paint = ls.paint;
         b
     }
 
     /// IDrawnElement.Measure().
-    pub fn measure(&self) -> (f32, f32) {
-        match self.kind {
+    pub fn measure(&mut self, g: GeomId) -> (f32, f32) {
+        match self.geoms[g].kind {
             Kind::Label => {
-                let b = self.blob_array();
-                rotated_size(b.width, b.height, self.rotate())
+                let b = self.blob_array(g);
+                rotated_size(b.width, b.height, self.geoms[g].rotate())
             }
-            Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
+            Kind::Line => {
+                let (x1, x) = (self.x1(g), self.x(g));
+                let (y1, y) = (self.y1(g), self.y(g));
+                ((x1 - x).abs(), (y1 - y).abs())
+            }
             Kind::Vector | Kind::StepVector | Kind::Band => (0.0, 0.0),
-            Kind::Stack => self.measure_stack(),
-            Kind::Table => self.measure_table(),
+            Kind::Stack => self.measure_stack(g),
+            Kind::Table => self.measure_table(g),
             Kind::Container => {
-                let content = match self.layout.borrow().as_deref() {
-                    Some(LayoutState::Container(c)) => c.content.clone(),
+                let content = match self.geoms[g].layout.as_deref() {
+                    Some(LayoutState::Container(c)) => c.content,
                     _ => None,
                 };
-                content.expect("Content not found").measure()
+                self.measure(content.expect("Content not found"))
             }
-            _ => (self.width(), self.height()),
+            _ => {
+                let gm = &mut self.geoms[g];
+                (gm.width(), gm.height())
+            }
         }
     }
 
     /// CoreStackLayout.Measure: places the children (X along the line, Y aligned in the line, or the transpose).
-    fn measure_stack(&self) -> (f32, f32) {
-        let padding = self.padding.get(&self.valid);
-        let (children, orientation, v_align, h_align, max_width, max_height) = match self.layout.borrow().as_deref() {
+    fn measure_stack(&mut self, g: GeomId) -> (f32, f32) {
+        let gm = &mut self.geoms[g];
+        let padding = gm.padding();
+        let (children, orientation, v_align, h_align, max_width, max_height) = match gm.layout.as_deref() {
             Some(LayoutState::Stack(s)) => {
                 (s.children.clone(), s.orientation, s.v_align, s.h_align, s.max_width, s.max_height)
             }
@@ -662,41 +725,45 @@ impl Geom {
         let mut column_width = -1f32;
         let mut mx = 0f32;
         let mut my = 0f32;
-        let mut line: Vec<(Rc<Geom>, (f32, f32))> = Vec::new();
-        let align_current_line =
-            |line: &mut Vec<(Rc<Geom>, (f32, f32))>, xl: f32, yl: f32, row_height: f32, column_width: f32| {
-                let mut mx = -1f32;
-                let mut my = -1f32;
-                for (child, size) in line.iter() {
-                    if orientation == Orientation::Horizontal {
-                        child.set_y(match v_align {
-                            Align::Start => yl,
-                            Align::Middle => yl + (row_height - size.1) / 2.0,
-                            Align::End => yl + row_height - size.1,
-                        });
-                    } else {
-                        child.set_x(match h_align {
-                            Align::Start => xl,
-                            Align::Middle => xl + (column_width - size.0) / 2.0,
-                            Align::End => xl + column_width - size.0,
-                        });
-                    }
-                    let cs = child.measure();
-                    if cs.0 > mx {
-                        mx = cs.0;
-                    }
-                    if cs.1 > my {
-                        my = cs.1;
-                    }
+        let mut line: Vec<(GeomId, (f32, f32))> = Vec::new();
+        let align_current_line = |sc: &mut Scene,
+                                  line: &mut Vec<(GeomId, (f32, f32))>,
+                                  xl: f32,
+                                  yl: f32,
+                                  row_height: f32,
+                                  column_width: f32| {
+            let mut mx = -1f32;
+            let mut my = -1f32;
+            for &(child, size) in line.iter() {
+                if orientation == Orientation::Horizontal {
+                    sc.geoms[child].set_y(match v_align {
+                        Align::Start => yl,
+                        Align::Middle => yl + (row_height - size.1) / 2.0,
+                        Align::End => yl + row_height - size.1,
+                    });
+                } else {
+                    sc.geoms[child].set_x(match h_align {
+                        Align::Start => xl,
+                        Align::Middle => xl + (column_width - size.0) / 2.0,
+                        Align::End => xl + column_width - size.0,
+                    });
                 }
-                line.clear();
-                (mx, my)
-            };
-        for child in children.iter() {
-            let cs = child.measure();
+                let cs = sc.measure(child);
+                if cs.0 > mx {
+                    mx = cs.0;
+                }
+                if cs.1 > my {
+                    my = cs.1;
+                }
+            }
+            line.clear();
+            (mx, my)
+        };
+        for &child in children.iter() {
+            let cs = self.measure(child);
             if orientation == Orientation::Horizontal {
                 if ((xl + cs.0) as f64) > max_width {
-                    let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+                    let ls = align_current_line(self, &mut line, xl, yl, row_height, column_width);
                     xl = padding.l;
                     yl += ls.1;
                     row_height = -1.0;
@@ -704,11 +771,11 @@ impl Geom {
                 if row_height < cs.1 {
                     row_height = cs.1;
                 }
-                child.set_x(xl);
+                self.geoms[child].set_x(xl);
                 xl += cs.0;
             } else {
                 if ((yl + cs.1) as f64) > max_height {
-                    let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+                    let ls = align_current_line(self, &mut line, xl, yl, row_height, column_width);
                     yl = padding.t;
                     xl += ls.0;
                     column_width = -1.0;
@@ -716,7 +783,7 @@ impl Geom {
                 if column_width < cs.0 {
                     column_width = cs.0;
                 }
-                child.set_y(yl);
+                self.geoms[child].set_y(yl);
                 yl += cs.1;
             }
             if xl > mx {
@@ -725,10 +792,10 @@ impl Geom {
             if yl > my {
                 my = yl;
             }
-            line.push((child.clone(), cs));
+            line.push((child, cs));
         }
         if !line.is_empty() {
-            let ls = align_current_line(&mut line, xl, yl, row_height, column_width);
+            let ls = align_current_line(self, &mut line, xl, yl, row_height, column_width);
             if orientation == Orientation::Horizontal {
                 yl += ls.1;
             } else {
@@ -745,29 +812,29 @@ impl Geom {
     }
 
     /// CoreTableLayout.Measure: the size of every cell, row (last column) and column (last row).
-    fn measure_table(&self) -> (f32, f32) {
-        let padding = self.padding.get(&self.valid);
-        let mut layout = self.layout.borrow_mut();
-        let t = match layout.as_deref_mut() {
-            Some(LayoutState::Table(t)) => t,
-            _ => unreachable!(),
+    fn measure_table(&mut self, g: GeomId) -> (f32, f32) {
+        let padding = self.geoms[g].padding();
+        let (max_row, max_column, cells) = {
+            let t = self.geoms[g].table_mut();
+            let cells: Vec<(i32, Vec<(i32, GeomId)>)> =
+                t.rows.iter().map(|(k, r)| (*k, r.iter().map(|c| (c.column, c.drawable)).collect())).collect();
+            (t.max_row, t.max_column, cells)
         };
-        let (max_row, max_column) = (t.max_row, t.max_column);
         let cols = (max_column + 2) as usize;
         let mut sizes = vec![(0f32, 0f32); ((max_row + 2) as usize) * cols];
         let mut max_h = padding.t;
         let mr = (max_row + 1) as usize;
         let mc = (max_column + 1) as usize;
         for r in 0..=max_row {
-            let Some((_, row)) = t.rows.iter().find(|(k, _)| *k == r) else { continue };
+            let Some((_, row)) = cells.iter().find(|(k, _)| *k == r) else { continue };
             let ru = r as usize;
             for c in 0..=max_column {
                 let cu = c as usize;
                 let cell_size = sizes[ru * cols + cu];
                 let row_size = sizes[ru * cols + mc];
                 let column_size = sizes[mr * cols + cu];
-                let Some(cell) = row.iter().find(|x| x.column == c) else { continue };
-                let child = cell.drawable.measure();
+                let Some(&(_, drawable)) = row.iter().find(|x| x.0 == c) else { continue };
+                let child = self.measure(drawable);
                 if cell_size.0 < child.0 {
                     sizes[ru * cols + cu] = (child.0, sizes[ru * cols + cu].1);
                 }
@@ -787,16 +854,17 @@ impl Geom {
         for c in 0..=max_column {
             max_w += sizes[mr * cols + c as usize].0;
         }
-        t.sizes = sizes;
+        self.geoms[g].table_mut().sizes = sizes;
         (max_w + padding.r, max_h + padding.b)
     }
 }
 
 /// Segment / CubicBezierSegment.
+#[derive(Clone)]
 pub struct Segment {
-    pub id: Cell<i32>,
-    pub valid: Cell<bool>,
-    pub remove_on_completed: Cell<bool>,
+    pub id: i32,
+    pub valid: bool,
+    pub remove_on_completed: bool,
     pub xi: Motion<f32>,
     pub yi: Motion<f32>,
     pub xm: Motion<f32>,
@@ -806,43 +874,73 @@ pub struct Segment {
 }
 
 impl Segment {
-    pub fn new() -> Rc<Segment> {
-        Rc::new(Segment {
-            id: Cell::new(0),
-            valid: Cell::new(true),
-            remove_on_completed: Cell::new(false),
+    pub fn new() -> Segment {
+        Segment {
+            id: 0,
+            valid: true,
+            remove_on_completed: false,
             xi: Motion::new(0.0),
             yi: Motion::new(0.0),
             xm: Motion::new(0.0),
             ym: Motion::new(0.0),
             xj: Motion::new(0.0),
             yj: Motion::new(0.0),
-        })
+        }
     }
-    fn all(&self) -> [&Motion<f32>; 6] {
-        [&self.xi, &self.yi, &self.xm, &self.ym, &self.xj, &self.yj]
+    fn all(&mut self) -> [&mut Motion<f32>; 6] {
+        [&mut self.xi, &mut self.yi, &mut self.xm, &mut self.ym, &mut self.xj, &mut self.yj]
     }
-    pub fn animate_all(&self, a: Anim) {
+    pub fn animate_all(&mut self, a: Anim) {
         for m in self.all() {
             m.set_anim(Some(a));
         }
         self.complete_transition_all();
     }
-    pub fn complete_transition_all(&self) {
+    pub fn complete_transition_all(&mut self) {
         for m in self.all() {
             m.finish();
         }
     }
-    pub fn set(&self, m: &Motion<f32>, v: f32) {
-        m.set(v, &self.valid)
+    pub fn xi(&mut self) -> f32 {
+        self.xi.get(&mut self.valid)
     }
-    pub fn get(&self, m: &Motion<f32>) -> f32 {
-        m.get(&self.valid)
+    pub fn yi(&mut self) -> f32 {
+        self.yi.get(&mut self.valid)
+    }
+    pub fn xm(&mut self) -> f32 {
+        self.xm.get(&mut self.valid)
+    }
+    pub fn ym(&mut self) -> f32 {
+        self.ym.get(&mut self.valid)
+    }
+    pub fn xj(&mut self) -> f32 {
+        self.xj.get(&mut self.valid)
+    }
+    pub fn yj(&mut self) -> f32 {
+        self.yj.get(&mut self.valid)
+    }
+    pub fn set_xi(&mut self, v: f32) {
+        self.xi.set(v, &mut self.valid)
+    }
+    pub fn set_yi(&mut self, v: f32) {
+        self.yi.set(v, &mut self.valid)
+    }
+    pub fn set_xm(&mut self, v: f32) {
+        self.xm.set(v, &mut self.valid)
+    }
+    pub fn set_ym(&mut self, v: f32) {
+        self.ym.set(v, &mut self.valid)
+    }
+    pub fn set_xj(&mut self, v: f32) {
+        self.xj.set(v, &mut self.valid)
+    }
+    pub fn set_yj(&mut self, v: f32) {
+        self.yj.set(v, &mut self.valid)
     }
     /// CubicBezierSegment.Follows(segment).
-    pub fn follows(&self, s: &Segment) {
-        self.valid.set(s.valid.get());
-        self.remove_on_completed.set(s.remove_on_completed.get());
+    pub fn follows(&mut self, s: &Segment) {
+        self.valid = s.valid;
+        self.remove_on_completed = s.remove_on_completed;
         self.xi.copy_from(&s.xj);
         self.xj.copy_from(&s.xj);
         self.yi.copy_from(&s.yj);
@@ -851,9 +949,9 @@ impl Segment {
         self.ym.copy_from(&s.yj);
     }
     /// CubicBezierSegment.Copy(segment).
-    pub fn copy(&self, s: &Segment) {
-        self.valid.set(s.valid.get());
-        self.remove_on_completed.set(s.remove_on_completed.get());
+    pub fn copy(&mut self, s: &Segment) {
+        self.valid = s.valid;
+        self.remove_on_completed = s.remove_on_completed;
         self.xi.copy_from(&s.xi);
         self.xj.copy_from(&s.xj);
         self.yi.copy_from(&s.yi);
@@ -865,76 +963,73 @@ impl Segment {
 
 /// VectorManager over a geometry's Commands (a LinkedList in C#, a Vec here; `last` is _lastTouched).
 pub struct VectorManager {
-    pub geom: Rc<Geom>,
+    pub geom: GeomId,
     last: Option<usize>,
     /// Over the band's LowCommands instead of its Commands.
     low: bool,
 }
 
 impl VectorManager {
-    pub fn new(geom: Rc<Geom>) -> VectorManager {
+    pub fn new(geom: GeomId) -> VectorManager {
         VectorManager { geom, last: None, low: false }
     }
 
     /// new VectorManager(band.LowCommands).
-    pub fn new_low(geom: Rc<Geom>) -> VectorManager {
+    pub fn new_low(geom: GeomId) -> VectorManager {
         VectorManager { geom, last: None, low: true }
     }
 
-    fn list(&self) -> std::cell::RefMut<'_, Vec<Rc<Segment>>> {
-        if self.low {
-            self.geom.low_commands.borrow_mut()
-        } else {
-            self.geom.commands.borrow_mut()
-        }
-    }
-
-    pub fn add_consecutive_segment(&mut self, segment: &Rc<Segment>, is_new: bool) {
-        let geom = self.geom.clone();
-        let mut list = if self.low { geom.low_commands.borrow_mut() } else { geom.commands.borrow_mut() };
+    pub fn add_consecutive_segment(&mut self, sc: &mut Scene, segment: SegmentId, is_new: bool) {
+        let Scene { geoms, segments, .. } = sc;
+        let g = &mut geoms[self.geom];
+        let list = if self.low { &mut g.low_commands } else { &mut g.commands };
         let cur = match self.last {
             None => 0,
             Some(i) => i + 1,
         };
+        let segment_id = segments[segment].id;
         while cur < list.len() {
-            if Rc::ptr_eq(&list[cur], segment) {
+            if list[cur] == segment {
                 self.last = Some(cur);
                 return;
             }
-            if list[cur].id.get() >= segment.id.get() {
+            if segments[list[cur]].id >= segment_id {
                 break;
             }
             list.remove(cur);
         }
         let mut did_copy = false;
-        if cur < list.len() && list[cur].id.get() == segment.id.get() {
+        if cur < list.len() && segments[list[cur]].id == segment_id {
             if is_new {
-                segment.copy(&list[cur]);
+                let src = segments[list[cur]].clone();
+                segments[segment].copy(&src);
                 did_copy = true;
             }
             list.remove(cur);
         }
         if cur >= list.len() {
             if is_new && !did_copy {
-                if let Some(last) = list.last() {
-                    segment.follows(last);
+                if let Some(&last) = list.last() {
+                    let src = segments[last].clone();
+                    segments[segment].follows(&src);
                 }
             }
-            list.push(segment.clone());
+            list.push(segment);
             self.last = Some(list.len() - 1);
         } else {
             if is_new && !did_copy && cur > 0 {
-                let prev = list[cur - 1].clone();
-                segment.follows(&prev);
+                let src = segments[list[cur - 1]].clone();
+                segments[segment].follows(&src);
             }
-            list.insert(cur, segment.clone());
+            list.insert(cur, segment);
             self.last = Some(cur);
         }
     }
 
-    pub fn trim_tail(&mut self) {
+    pub fn trim_tail(&mut self, sc: &mut Scene) {
         if let Some(i) = self.last {
-            self.list().truncate(i + 1);
+            let g = &mut sc.geoms[self.geom];
+            if self.low { &mut g.low_commands } else { &mut g.commands }.truncate(i + 1);
         }
         self.last = None;
     }
@@ -961,25 +1056,6 @@ struct SkiaState {
     color_filter: Option<(u32, Color)>,
     /// SKPaint.ImageFilter: (filter object, drop shadow).
     image_filter: Option<(u32, Shadow)>,
-}
-
-thread_local! {
-    /// The gradient paints alive on this thread: while there are none, no paint reads the canvas' local clip bounds,
-    /// and the recorder skips tracking the canvas matrix and clip (a frame's cost, mostly the per-geometry transforms).
-    static LIVE_GRADIENTS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Whether a paint may read the canvas' local clip bounds (a gradient paint is alive).
-pub fn gradients_alive() -> bool {
-    LIVE_GRADIENTS.with(|c| c.get() > 0)
-}
-
-impl Drop for Paint {
-    fn drop(&mut self) {
-        if self.gradient.is_some() {
-            LIVE_GRADIENTS.with(|c| c.set(c.get() - 1));
-        }
-    }
 }
 
 /// SKImageFilter.CreateDropShadow's arguments (DropShadow image filter, IDrawnElement.DropShadow).
@@ -1047,145 +1123,121 @@ impl DashEffect {
 
 /// SolidColorPaint (or a DrawnTask when `drawn_task`).
 pub struct Paint {
-    pub id: u32,
     pub drawn_task: bool,
-    pub valid: Cell<bool>,
-    pub style: Cell<u8>,
-    pub zindex: Cell<f64>,
+    pub valid: bool,
+    pub style: u8,
+    pub zindex: f64,
     pub color: Motion<Color>,
     pub stroke_thickness: Motion<f32>,
     pub stroke_miter: Motion<f32>,
     /// SKStrokeCap: 0 butt, 1 round, 2 square.
-    pub stroke_cap: Cell<u8>,
+    pub stroke_cap: u8,
     /// SkiaPaint.PathEffect (dashes only); the native effect is keyed by the paint.
-    pub path_effect: RefCell<Option<Rc<DashEffect>>>,
-    /// SkiaPaint.SKTypeface (null = the fallback, the default typeface).
-    pub typeface: RefCell<Option<Rc<text::Typeface>>>,
-    pub geometries: RefCell<NetMap<u32, Rc<Geom>>>,
-    skia: Cell<Option<SkiaState>>,
+    pub path_effect: Option<DashEffect>,
+    /// SkiaPaint.SKTypeface (null = the fallback, the default typeface). An interned typeface: immutable, shared.
+    pub typeface: Option<Rc<text::Typeface>>,
+    /// The geometries the paint draws (a set: the enumeration order is LiveCharts' draw order).
+    pub geometries: NetMap<GeomId, ()>,
+    skia: Option<SkiaState>,
     /// A LinearGradientPaint.
     pub gradient: Option<Gradient>,
     /// The cached shader: (shader object, the clip it was built for).
-    shader: Cell<Option<(u32, [f32; 4], (f32, f32), (f32, f32))>>,
+    shader: Option<(u32, [f32; 4], (f32, f32), (f32, f32))>,
     /// LinearGradientPaint._opacityFilter: (alpha, filter object).
-    opacity_filter: Cell<Option<(u8, u32)>>,
+    opacity_filter: Option<(u8, u32)>,
     /// SkiaPaint.ImageFilter (a DropShadow; its native filter is built once).
-    pub image_filter: Cell<Option<(Shadow, u32)>>,
+    pub image_filter: Option<(Shadow, u32)>,
 }
 
 impl Paint {
-    pub fn solid(color: Color, stroke_thickness: f32) -> Rc<Paint> {
-        Rc::new(Paint {
-            id: next_id(),
+    fn base(color: Color, stroke_thickness: f32) -> Paint {
+        Paint {
             drawn_task: false,
-            valid: Cell::new(true),
-            style: Cell::new(0),
-            zindex: Cell::new(0.0),
+            valid: true,
+            style: 0,
+            zindex: 0.0,
             color: Motion::new(color),
             stroke_thickness: Motion::new(stroke_thickness),
             stroke_miter: Motion::new(0.0),
-            stroke_cap: Cell::new(0),
-            path_effect: RefCell::new(None),
-            typeface: RefCell::new(None),
-            geometries: RefCell::new(NetMap::new()),
-            skia: Cell::new(None),
+            stroke_cap: 0,
+            path_effect: None,
+            typeface: None,
+            geometries: NetMap::new(),
+            skia: None,
             gradient: None,
-            shader: Cell::new(None),
-            opacity_filter: Cell::new(None),
-            image_filter: Cell::new(None),
-        })
+            shader: None,
+            opacity_filter: None,
+            image_filter: None,
+        }
+    }
+
+    pub fn solid(color: Color, stroke_thickness: f32) -> Paint {
+        Paint::base(color, stroke_thickness)
     }
 
     /// LinearGradientPaint(stops, start, end): the SKPaint's color is the default black.
-    pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Rc<Paint> {
-        LIVE_GRADIENTS.with(|c| c.set(c.get() + 1));
-        Rc::new(Paint {
-            id: next_id(),
-            drawn_task: false,
-            valid: Cell::new(true),
-            style: Cell::new(0),
-            zindex: Cell::new(0.0),
-            color: Motion::new(Color::rgba(0, 0, 0, 255)),
-            stroke_thickness: Motion::new(1.0),
-            stroke_miter: Motion::new(0.0),
-            stroke_cap: Cell::new(0),
-            path_effect: RefCell::new(None),
-            typeface: RefCell::new(None),
-            geometries: RefCell::new(NetMap::new()),
-            skia: Cell::new(None),
-            gradient: Some(Gradient { stops, start, end, tile }),
-            shader: Cell::new(None),
-            opacity_filter: Cell::new(None),
-            image_filter: Cell::new(None),
-        })
+    pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Paint {
+        let mut p = Paint::base(Color::rgba(0, 0, 0, 255), 1.0);
+        p.gradient = Some(Gradient { stops, start, end, tile });
+        p
     }
 
-    /// SkiaPaint.ImageFilter = a DropShadow.
-    pub fn set_drop_shadow(&self, s: Option<Shadow>) {
-        self.image_filter.set(s.map(|s| (s, next_id())));
-    }
-
-    pub fn drawn_task(g: &Rc<Geom>) -> Rc<Paint> {
-        let p = Rc::new(Paint {
-            id: next_id(),
-            drawn_task: true,
-            valid: Cell::new(true),
-            style: Cell::new(0),
-            zindex: Cell::new(0.0),
-            color: Motion::new(Color::default()),
-            stroke_thickness: Motion::new(1.0),
-            stroke_miter: Motion::new(0.0),
-            stroke_cap: Cell::new(0),
-            path_effect: RefCell::new(None),
-            typeface: RefCell::new(None),
-            geometries: RefCell::new(NetMap::new()),
-            skia: Cell::new(None),
-            gradient: None,
-            shader: Cell::new(None),
-            opacity_filter: Cell::new(None),
-            image_filter: Cell::new(None),
-        });
+    /// A DrawnTask: the paint of one drawn element (a layout), which draws with its own paints.
+    pub fn drawn_task(g: GeomId) -> Paint {
+        let mut p = Paint::base(Color::default(), 1.0);
+        p.drawn_task = true;
         p.add_geometry(g);
         p
     }
 
+    /// The objects this paint keeps alive (the collector's edges).
+    pub fn trace(&self, m: &mut Marker) {
+        for (&g, _) in self.geometries.iter() {
+            m.geom(g);
+        }
+    }
+
+    /// SkiaPaint.ImageFilter = a DropShadow.
+    pub fn set_drop_shadow(&mut self, s: Option<Shadow>, keys: &mut Keys) {
+        self.image_filter = s.map(|s| (s, keys.take()));
+    }
+
     /// SkiaPaint.GetSKTypeface(): the paint's typeface, or the fallback (the default typeface).
     pub fn typeface(&self) -> Rc<text::Typeface> {
-        self.typeface.borrow().clone().unwrap_or_else(text::default_typeface)
+        self.typeface.clone().unwrap_or_else(text::default_typeface)
     }
 
-    pub fn add_geometry(&self, g: &Rc<Geom>) {
-        self.geometries.borrow_mut().add(g.id, g.clone());
-        self.valid.set(false);
+    pub fn add_geometry(&mut self, g: GeomId) {
+        self.geometries.add(g, ());
+        self.valid = false;
     }
 
-    pub fn remove_geometry(&self, g: &Geom) {
-        self.geometries.borrow_mut().remove(&g.id);
-        self.valid.set(false);
+    pub fn remove_geometry(&mut self, g: GeomId) {
+        self.geometries.remove(&g);
+        self.valid = false;
     }
 
     /// Paint.ReleaseCanvas: the paint forgets its geometry set for the canvas.
-    pub fn release_canvas(&self) {
-        *self.geometries.borrow_mut() = NetMap::new();
+    pub fn release_canvas(&mut self) {
+        self.geometries = NetMap::new();
     }
 
-    pub fn clear_geometries(&self) {
-        let mut gs = self.geometries.borrow_mut();
-        if gs.is_empty() {
+    pub fn clear_geometries(&mut self) {
+        if self.geometries.is_empty() {
             return;
         }
-        gs.clear();
-        self.valid.set(false);
+        self.geometries.clear();
+        self.valid = false;
     }
 
-    fn color_now(&self) -> Color {
-        self.color.get(&self.valid)
+    fn color_now(&mut self) -> Color {
+        self.color.get(&mut self.valid)
     }
 
-    /// SkiaPaint.UpdateSkiaPaint(context, drawnElement).
-    fn update_skia(&self, element: Option<&Geom>) -> SkiaState {
-        let mut s = self.skia.get().unwrap_or(SkiaState {
-            style: if self.style.get() & STYLE_STROKE != 0 { 1 } else { 0 },
+    /// SkiaPaint.UpdateSkiaPaint(context, drawnElement): `element_stroke` is the drawn element's StrokeThickness.
+    fn update_skia(&mut self, element_stroke: Option<f32>) -> SkiaState {
+        let mut s = self.skia.unwrap_or(SkiaState {
+            style: if self.style & STYLE_STROKE != 0 { 1 } else { 0 },
             color: Color::rgba(0, 0, 0, 255),
             stroke_width: 0.0,
             antialias: false,
@@ -1196,63 +1248,60 @@ impl Paint {
             image_filter: None,
         });
         s.antialias = true;
-        s.cap = self.stroke_cap.get();
-        s.miter = self.stroke_miter.get(&self.valid);
-        s.stroke_width = self.stroke_thickness.get(&self.valid);
-        s.image_filter = self.image_filter.get().map(|(f, key)| (key, f));
-        if let Some(e) = element {
-            s.stroke_width = e.element_stroke_thickness();
+        s.cap = self.stroke_cap;
+        s.miter = self.stroke_miter.get(&mut self.valid);
+        s.stroke_width = self.stroke_thickness.get(&mut self.valid);
+        s.image_filter = self.image_filter.map(|(f, key)| (key, f));
+        if let Some(w) = element_stroke {
+            s.stroke_width = w;
         }
-        self.skia.set(Some(s));
+        self.skia = Some(s);
         s
     }
 
     /// SolidColorPaint.OnPaintStarted (UpdateSkiaPaint, then the color), LinearGradientPaint.OnPaintStarted
     /// (UpdateSkiaPaint, then the shader for the canvas' local clip bounds).
-    fn on_paint_started(&self, element: Option<&Geom>, rec: &Recorder) {
-        let mut s = self.update_skia(element);
-        match &self.gradient {
-            None => {
-                let c = self.color_now();
-                if s.color != c {
-                    s.color = c;
+    fn on_paint_started(&mut self, element_stroke: Option<f32>, rec: &Recorder, keys: &mut Keys) {
+        let mut s = self.update_skia(element_stroke);
+        if let Some(g) = &self.gradient {
+            let clip = rec.local_clip_bounds();
+            let shader = match self.shader {
+                Some((key, built, start, end)) if built == clip => (key, start, end),
+                _ => {
+                    let (xf, yf) = (clip[0], clip[1]);
+                    let xt = xf + (clip[2] - clip[0]);
+                    let yt = yf + (clip[3] - clip[1]);
+                    let start = (xf + (xt - xf) * g.start.0, yf + (yt - yf) * g.start.1);
+                    let end = (xf + (xt - xf) * g.end.0, yf + (yt - yf) * g.end.1);
+                    let key = keys.take();
+                    self.shader = Some((key, clip, start, end));
+                    (key, start, end)
                 }
-            }
-            Some(g) => {
-                let clip = rec.local_clip_bounds();
-                let shader = match self.shader.get() {
-                    Some((key, built, start, end)) if built == clip => (key, start, end),
-                    _ => {
-                        let (xf, yf) = (clip[0], clip[1]);
-                        let xt = xf + (clip[2] - clip[0]);
-                        let yt = yf + (clip[3] - clip[1]);
-                        let start = (xf + (xt - xf) * g.start.0, yf + (yt - yf) * g.start.1);
-                        let end = (xf + (xt - xf) * g.end.0, yf + (yt - yf) * g.end.1);
-                        let key = next_id();
-                        self.shader.set(Some((key, clip, start, end)));
-                        (key, start, end)
-                    }
-                };
-                s.shader = Some(shader);
+            };
+            s.shader = Some(shader);
+        } else {
+            let c = self.color_now();
+            if s.color != c {
+                s.color = c;
             }
         }
-        self.skia.set(Some(s));
+        self.skia = Some(s);
     }
 
     /// ApplyOpacityMask: a solid paint's color takes the opacity; a gradient takes a DstIn color filter (cached
     /// by its alpha).
-    fn apply_opacity_mask(&self, opacity: f32) {
-        let Some(mut s) = self.skia.get() else { return };
+    fn apply_opacity_mask(&mut self, opacity: f32, keys: &mut Keys) {
+        let Some(mut s) = self.skia else { return };
         if self.gradient.is_some() {
             if opacity > 0.99 {
                 return;
             }
             let a = (255.0 * opacity) as u8;
-            let key = match self.opacity_filter.get() {
+            let key = match self.opacity_filter {
                 Some((alpha, key)) if alpha == a => key,
                 _ => {
-                    let key = next_id();
-                    self.opacity_filter.set(Some((a, key)));
+                    let key = keys.take();
+                    self.opacity_filter = Some((a, key));
                     key
                 }
             };
@@ -1261,17 +1310,17 @@ impl Paint {
             let base = self.color_now();
             s.color = Color::rgba(base.r, base.g, base.b, (base.a as f32 * opacity) as u8);
         }
-        self.skia.set(Some(s));
+        self.skia = Some(s);
     }
 
     /// DrawElement's per-element shadow: a new SKImageFilter on the native paint (floored by the paint's own drop
     /// shadow: its radius grows from the base's, the offset and color are the base's). Returns the filter it
     /// replaced.
-    fn element_shadow(&self, shadow: Shadow) -> Option<(u32, Shadow)> {
-        let mut s = self.skia.get()?;
+    fn element_shadow(&mut self, shadow: Shadow, keys: &mut Keys) -> Option<(u32, Shadow)> {
+        let mut s = self.skia?;
         let original = s.image_filter;
         let mut f = shadow;
-        if let Some((base, _)) = self.image_filter.get() {
+        if let Some((base, _)) = self.image_filter {
             // Math.Max(float, float): NaN wins
             let max = |a: f32, b: f32| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) };
             f.sigma_x = max(f.sigma_x, base.sigma_x);
@@ -1280,30 +1329,31 @@ impl Paint {
             f.dy = base.dy;
             f.color = base.color;
         }
-        s.image_filter = Some((next_id(), f));
-        self.skia.set(Some(s));
+        s.image_filter = Some((keys.take(), f));
+        self.skia = Some(s);
         original
     }
 
-    fn restore_image_filter(&self, original: Option<(u32, Shadow)>) {
-        let Some(mut s) = self.skia.get() else { return };
+    fn restore_image_filter(&mut self, original: Option<(u32, Shadow)>) {
+        let Some(mut s) = self.skia else { return };
         s.image_filter = original;
-        self.skia.set(Some(s));
+        self.skia = Some(s);
     }
 
-    fn restore_opacity_mask(&self) {
-        let Some(mut s) = self.skia.get() else { return };
+    fn restore_opacity_mask(&mut self) {
+        let Some(mut s) = self.skia else { return };
         if self.gradient.is_some() {
             s.color_filter = None;
         } else {
             s.color = self.color_now();
         }
-        self.skia.set(Some(s));
+        self.skia = Some(s);
     }
 
-    /// The SKPaint as CommandBuffer.UsePaint reads it (its path effect defined in the frame on first use).
-    fn state(&self, rec: &mut Recorder) -> PaintState {
-        let s = self.skia.get().unwrap();
+    /// The SKPaint as CommandBuffer.UsePaint reads it (its path effect defined in the frame on first use; `key` is
+    /// the paint's, unique among the frame's paints).
+    fn state(&self, key: u32, rec: &mut Recorder) -> PaintState {
+        let s = self.skia.unwrap();
         // CommandBuffer.UsePaint: the shader, the color filter, the image filter, the path effect
         let shader = match (s.shader, &self.gradient) {
             (Some((key, start, end)), Some(g)) => rec.linear_gradient(key, start, end, &g.stops, g.tile),
@@ -1317,8 +1367,8 @@ impl Paint {
             Some((key, f)) => rec.drop_shadow(key, f.dx, f.dy, f.sigma_x, f.sigma_y, f.color),
             None => -1,
         };
-        let path_effect = match &*self.path_effect.borrow() {
-            Some(e) if e.is_valid() => rec.dash_effect(self.id, &e.intervals, e.phase),
+        let path_effect = match &self.path_effect {
+            Some(e) if e.is_valid() => rec.dash_effect(key, &e.intervals, e.phase),
             _ => -1,
         };
         PaintState {
@@ -1336,7 +1386,7 @@ impl Paint {
         }
     }
 
-    pub fn complete_transition_all(&self) {
+    pub fn complete_transition_all(&mut self) {
         self.color.finish();
         self.stroke_thickness.finish();
         self.stroke_miter.finish();
@@ -1356,7 +1406,7 @@ const DRAW_ORDER: [usize; 6] = [5, 0, 1, 2, 3, 4];
 #[derive(Default)]
 pub struct Zone {
     pub clip: Option<(f32, f32, f32, f32)>, // x, y, w, h; None = LvcRectangle.Empty
-    pub tasks: NetMap<u32, Rc<Paint>>,
+    pub tasks: NetMap<PaintId, ()>,
 }
 
 /// CoreMotionCanvas.
@@ -1368,13 +1418,13 @@ pub struct MotionCanvas {
 }
 
 impl MotionCanvas {
-    pub fn add_task(&mut self, task: &Rc<Paint>, zone: usize) {
-        self.zones[zone].tasks.add(task.id, task.clone());
+    pub fn add_task(&mut self, task: PaintId, zone: usize) {
+        self.zones[zone].tasks.add(task, ());
     }
 
-    pub fn remove_task(&mut self, task: &Paint) {
+    pub fn remove_task(&mut self, task: PaintId) {
         for z in self.zones.iter_mut() {
-            if z.tasks.remove(&task.id).is_some() {
+            if z.tasks.remove(&task).is_some() {
                 break;
             }
         }
@@ -1384,12 +1434,23 @@ impl MotionCanvas {
         self.valid = false;
     }
 
+    /// The paints the canvas draws (the collector's roots).
+    pub fn trace(&self, m: &mut Marker) {
+        for z in self.zones.iter() {
+            for (&p, _) in z.tasks.iter() {
+                m.paint(p);
+            }
+        }
+    }
+
     /// CoreMotionCanvas.DrawFrame with a SkiaSharpDrawingContext (background cleared first).
-    pub fn draw_frame(&mut self, rec: &mut Recorder, background: Color) {
+    pub fn draw_frame(&mut self, sc: &mut Scene, rec: &mut Recorder, background: Color) {
         rec.clear(background); // OnBeginDraw: an opaque background is Clear(color)
-        let mut ctx = Ctx { rec, active_paint: None, active_skia: None, active_opacity: 1.0 };
+        let mut ctx = Ctx { rec, sc, active_paint: None, active_skia: None, active_opacity: 1.0 };
         let mut is_valid = true;
-        let mut to_remove: Vec<(Rc<Paint>, Rc<Geom>)> = Vec::new();
+        let mut to_remove: Vec<(PaintId, GeomId)> = Vec::new();
+        let mut tasks: Vec<PaintId> = Vec::new();
+        let mut geoms: Vec<GeomId> = Vec::new();
         for &zi in DRAW_ORDER.iter() {
             let zone = &self.zones[zi];
             let mut state_id = 0;
@@ -1398,28 +1459,35 @@ impl MotionCanvas {
                 ctx.rec.clip_rect(x, y, x + w, y + h);
             }
             // EnumerateTasks: the zone's paints ordered by ZIndex (a stable sort of the set's order)
-            let mut tasks: Vec<Rc<Paint>> = zone.tasks.values().cloned().collect();
-            tasks.sort_by(|a, b| a.zindex.get().partial_cmp(&b.zindex.get()).unwrap_or(std::cmp::Ordering::Equal));
-            for task in tasks.iter() {
+            tasks.clear();
+            tasks.extend(zone.tasks.iter().map(|(&p, _)| p));
+            let paints = &ctx.sc.paints;
+            tasks
+                .sort_by(|&a, &b| paints[a].zindex.partial_cmp(&paints[b].zindex).unwrap_or(std::cmp::Ordering::Equal));
+            for &task in tasks.iter() {
+                let t = &mut ctx.sc.paints[task];
                 if self.disable_animations {
-                    task.complete_transition_all();
+                    t.complete_transition_all();
                 }
-                task.valid.set(true);
+                t.valid = true;
                 ctx.select_paint(task);
-                let geoms: Vec<Rc<Geom>> = task.geometries.borrow().values().cloned().collect();
-                for g in geoms.iter() {
+                geoms.clear();
+                geoms.extend(ctx.sc.paints[task].geometries.iter().map(|(&g, _)| g));
+                for &g in geoms.iter() {
                     if self.disable_animations {
-                        g.complete_transition_all();
+                        ctx.sc.complete_transition_all(g);
                     }
-                    g.valid.set(true);
-                    ctx.active_opacity = g.opacity();
+                    let gm = &mut ctx.sc.geoms[g];
+                    gm.valid = true;
+                    ctx.active_opacity = gm.opacity();
                     ctx.draw(g);
-                    is_valid = is_valid && g.valid.get();
-                    if g.valid.get() && g.remove_on_completed.get() {
-                        to_remove.push((task.clone(), g.clone()));
+                    let gm = &ctx.sc.geoms[g];
+                    is_valid = is_valid && gm.valid;
+                    if gm.valid && gm.remove_on_completed {
+                        to_remove.push((task, g));
                     }
                 }
-                is_valid = is_valid && task.valid.get();
+                is_valid = is_valid && ctx.sc.paints[task].valid;
                 ctx.active_paint = None;
                 ctx.active_skia = None;
             }
@@ -1428,7 +1496,7 @@ impl MotionCanvas {
             }
         }
         for (task, g) in to_remove {
-            task.remove_geometry(&g);
+            ctx.sc.paints[task].remove_geometry(g);
             is_valid = false;
         }
         self.valid = is_valid;
@@ -1438,65 +1506,70 @@ impl MotionCanvas {
 /// SkiaSharpDrawingContext's drawing state.
 struct Ctx<'a> {
     rec: &'a mut Recorder,
-    active_paint: Option<Rc<Paint>>,
-    active_skia: Option<Rc<Paint>>,
+    sc: &'a mut Scene,
+    active_paint: Option<PaintId>,
+    active_skia: Option<PaintId>,
     active_opacity: f32,
 }
 
 impl Ctx<'_> {
-    fn select_paint(&mut self, paint: &Rc<Paint>) {
-        self.active_paint = Some(paint.clone());
+    fn select_paint(&mut self, paint: PaintId) {
+        self.active_paint = Some(paint);
         self.on_paint_started(paint, None);
     }
 
-    fn on_paint_started(&mut self, paint: &Rc<Paint>, element: Option<&Geom>) {
-        if paint.drawn_task {
+    fn on_paint_started(&mut self, paint: PaintId, element: Option<GeomId>) {
+        if self.sc.paints[paint].drawn_task {
             self.active_paint = None; // DrawnTask: the elements draw with their own paints
             return;
         }
-        paint.on_paint_started(element, self.rec);
-        self.active_skia = Some(paint.clone());
+        let element_stroke = element.map(|e| self.sc.geoms[e].element_stroke_thickness());
+        let Scene { paints, keys, .. } = &mut *self.sc;
+        paints[paint].on_paint_started(element_stroke, self.rec, keys);
+        self.active_skia = Some(paint);
     }
 
     fn skia_state(&mut self) -> PaintState {
-        self.active_skia.as_ref().unwrap().state(self.rec)
+        let p = self.active_skia.unwrap();
+        self.sc.paints[p].state(p.key(), self.rec)
     }
 
-    fn draw(&mut self, g: &Rc<Geom>) {
+    fn draw(&mut self, g: GeomId) {
         let opacity = self.active_opacity;
         let mut canvas_state = 0;
-        let has_transform = g.has_transform.get();
+        let has_transform = self.sc.geoms[g].has_transform;
         if has_transform {
             canvas_state = self.rec.save();
-            let m = build_transform(g);
+            let m = build_transform(self.sc, g);
             self.rec.concat(&m);
         }
-        if g.is_layout() {
+        let gm = &self.sc.geoms[g];
+        if gm.is_layout() {
             // a layout's Stroke is MeasureTask.Instance (its Fill and Paint are null): DrawByPaint(MeasureTask) draws
             // the element without starting a paint (the layouts are drawn by drawn tasks, no active paint)
             self.draw_element(g, opacity);
         } else {
             // element.Fill (a label's Paint), element.Stroke, element.Paint (a label's is its Fill: drawn once)
-            let fill = if g.kind == Kind::Label { g.with_label(|l| l.paint.clone()) } else { g.fill.borrow().clone() };
-            let stroke = g.stroke.borrow().clone();
-            match self.active_paint.as_ref().map(|p| p.style.get()) {
+            let fill = if gm.kind == Kind::Label { gm.label_ref().paint } else { gm.fill };
+            let stroke = gm.stroke;
+            match self.active_paint.map(|p| self.sc.paints[p].style) {
                 None => {
                     if let Some(fill) = fill {
-                        self.draw_by_paint(&fill, g, opacity);
+                        self.draw_by_paint(fill, g, opacity);
                     }
                     if let Some(stroke) = stroke {
-                        self.draw_by_paint(&stroke, g, opacity);
+                        self.draw_by_paint(stroke, g, opacity);
                     }
                 }
                 Some(style) => {
                     if style & STYLE_FILL != 0 {
-                        match &fill {
+                        match fill {
                             None => self.draw_element(g, opacity),
                             Some(fill) => self.draw_by_paint(fill, g, opacity),
                         }
                     }
                     if style & STYLE_STROKE != 0 {
-                        match &stroke {
+                        match stroke {
                             None => self.draw_element(g, opacity),
                             Some(stroke) => self.draw_by_paint(stroke, g, opacity),
                         }
@@ -1509,62 +1582,68 @@ impl Ctx<'_> {
         }
     }
 
-    fn draw_by_paint(&mut self, paint: &Rc<Paint>, g: &Rc<Geom>, opacity: f32) {
-        let original_skia = self.active_skia.clone();
-        let original_task = self.active_paint.clone();
-        self.active_paint = Some(paint.clone());
-        paint.valid.set(true);
+    fn draw_by_paint(&mut self, paint: PaintId, g: GeomId, opacity: f32) {
+        let original_skia = self.active_skia;
+        let original_task = self.active_paint;
+        self.active_paint = Some(paint);
+        self.sc.paints[paint].valid = true;
         self.on_paint_started(paint, Some(g));
         self.draw_element(g, opacity);
-        g.valid.set(g.valid.get() && paint.valid.get());
+        let paint_valid = self.sc.paints[paint].valid;
+        let gm = &mut self.sc.geoms[g];
+        gm.valid = gm.valid && paint_valid;
         self.active_skia = original_skia;
         self.active_paint = original_task;
     }
 
-    fn draw_element(&mut self, g: &Rc<Geom>, opacity: f32) {
+    fn draw_element(&mut self, g: GeomId, opacity: f32) {
         let has_geometry_opacity = self.active_paint.is_some() && opacity < 1.0;
         // `DropShadow != LvcDropShadow.Empty` compares references: any shadow
-        let shadow = if self.active_paint.is_some() { g.drop_shadow() } else { None };
+        let shadow = if self.active_paint.is_some() { self.sc.geoms[g].drop_shadow() } else { None };
+        let Scene { paints, keys, .. } = &mut *self.sc;
         if has_geometry_opacity {
-            self.active_paint.as_ref().unwrap().apply_opacity_mask(opacity);
+            paints[self.active_paint.unwrap()].apply_opacity_mask(opacity, keys);
         }
         let mut original_filter = None;
         if let Some(shadow) = shadow {
-            let paint = self.active_paint.as_ref().unwrap();
-            original_filter = Some(paint.element_shadow(shadow));
+            original_filter = Some(paints[self.active_paint.unwrap()].element_shadow(shadow, keys));
         }
         self.draw_geometry(g);
         if let Some(original) = original_filter {
-            self.active_paint.as_ref().unwrap().restore_image_filter(original);
+            self.sc.paints[self.active_paint.unwrap()].restore_image_filter(original);
         }
         if has_geometry_opacity {
-            self.active_paint.as_ref().unwrap().restore_opacity_mask();
+            self.sc.paints[self.active_paint.unwrap()].restore_opacity_mask();
         }
     }
 
     /// The geometries' Draw(context).
-    fn draw_geometry(&mut self, g: &Rc<Geom>) {
-        match g.kind {
+    fn draw_geometry(&mut self, g: GeomId) {
+        match self.sc.geoms[g].kind {
             Kind::Line => {
-                let (x, y, x1, y1) = (g.x(), g.y(), g.x1(), g.y1());
+                let (x, y, x1, y1) = (self.sc.x(g), self.sc.y(g), self.sc.x1(g), self.sc.y1(g));
                 let p = self.skia_state();
                 self.rec.draw_line(&p, x, y, x1, y1);
             }
             Kind::Circle => {
-                let rx = g.width() / 2.0;
-                let (x, y) = (g.x(), g.y());
+                let (x, y) = self.sc.xy(g);
+                let rx = self.sc.geoms[g].width() / 2.0;
                 let p = self.skia_state();
                 self.rec.draw_circle(&p, x + rx, y + rx, rx);
             }
             Kind::RoundRect => {
-                let br = g.border_radius.get(&g.valid);
-                let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+                let (x, y) = self.sc.xy(g);
+                let gm = &mut self.sc.geoms[g];
+                let br = gm.border_radius.get(&mut gm.valid);
+                let (w, h) = (gm.width(), gm.height());
                 let p = self.skia_state();
                 self.rec.draw_round_rect(&p, x, y, x + w, y + h, br.x, br.y);
             }
             Kind::Rect => {
                 // RectangleGeometry: new SKRect { Top = Y, Left = X, Size = (Width, Height) }
-                let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+                let (x, y) = self.sc.xy(g);
+                let gm = &mut self.sc.geoms[g];
+                let (w, h) = (gm.width(), gm.height());
                 let p = self.skia_state();
                 self.rec.draw_rect(&p, x, y, x + w, y + h);
             }
@@ -1581,22 +1660,24 @@ impl Ctx<'_> {
     }
 
     /// CoreStackLayout.Draw.
-    fn draw_stack(&mut self, g: &Rc<Geom>) {
-        let _ = g.measure();
+    fn draw_stack(&mut self, g: GeomId) {
+        let _ = self.sc.measure(g);
         let active_opacity = self.active_opacity;
-        let children = g.with_stack(|s| s.children.clone());
-        for child in children.iter() {
-            child.set_parent(g);
-            self.active_opacity = active_opacity * child.opacity();
+        let children = self.sc.geoms[g].stack_mut().children.clone();
+        for &child in children.iter() {
+            self.sc.set_parent(child, g);
+            self.active_opacity = active_opacity * self.sc.geoms[child].opacity();
             self.draw(child);
         }
     }
 
     /// CoreTableLayout.Draw: places every cell, then draws the children in the dictionaries' order.
-    fn draw_table(&mut self, g: &Rc<Geom>) {
-        let _ = g.measure();
-        let padding = g.padding.get(&g.valid);
-        let children: Vec<Rc<Geom>> = g.with_table(|t| {
+    fn draw_table(&mut self, g: GeomId) {
+        let _ = self.sc.measure(g);
+        let padding = self.sc.geoms[g].padding();
+        let mut placed: Vec<(GeomId, f32, f32)> = Vec::new();
+        let children: Vec<GeomId> = {
+            let t = self.sc.geoms[g].table_mut();
             let cols = (t.max_column + 2) as usize;
             let mr = (t.max_row + 1) as usize;
             let mc = (t.max_column + 1) as usize;
@@ -1614,58 +1695,66 @@ impl Ctx<'_> {
                         continue;
                     };
                     let size = t.sizes[ru * cols + cu];
-                    cell.drawable.set_x(match cell.h_align.unwrap_or(t.h_align) {
+                    let x = match cell.h_align.unwrap_or(t.h_align) {
                         Align::Start => w,
                         Align::Middle => w + (column_width - size.0) * 0.5,
                         Align::End => w + column_width - size.0,
-                    });
-                    cell.drawable.set_y(match cell.v_align.unwrap_or(t.v_align) {
+                    };
+                    let y = match cell.v_align.unwrap_or(t.v_align) {
                         Align::Start => h,
                         Align::Middle => h + (row_height - size.1) * 0.5,
                         Align::End => h + row_height - size.1,
-                    });
-                    cell.drawable.set_parent(g);
+                    };
+                    placed.push((cell.drawable, x, y));
                     w += column_width;
                 }
                 h += row_height;
             }
-            t.rows.iter().flat_map(|(_, cells)| cells.iter().map(|c| c.drawable.clone())).collect()
-        });
+            t.rows.iter().flat_map(|(_, cells)| cells.iter().map(|c| c.drawable)).collect()
+        };
+        for (child, x, y) in placed {
+            let c = &mut self.sc.geoms[child];
+            c.set_x(x);
+            c.set_y(y);
+            self.sc.set_parent(child, g);
+        }
         let active_opacity = self.active_opacity;
-        for child in children.iter() {
-            child.set_parent(g);
-            self.active_opacity = active_opacity * child.opacity();
+        for &child in children.iter() {
+            self.sc.set_parent(child, g);
+            self.active_opacity = active_opacity * self.sc.geoms[child].opacity();
             self.draw(child);
         }
     }
 
     /// BaseContainer.Draw: the shape at the content's size, then the content.
-    fn draw_container(&mut self, g: &Rc<Geom>) {
-        let (content, shape) = match g.layout.borrow().as_deref() {
-            Some(LayoutState::Container(c)) => (c.content.clone().expect("Content not found"), c.shape.clone()),
+    fn draw_container(&mut self, g: GeomId) {
+        let (content, shape) = match self.sc.geoms[g].layout.as_deref() {
+            Some(LayoutState::Container(c)) => (c.content.expect("Content not found"), c.shape),
             _ => unreachable!(),
         };
-        let size = content.measure();
-        shape.set_parent(g);
-        shape.set_width(size.0);
-        shape.set_height(size.1);
-        self.draw(&shape);
-        content.set_parent(g);
-        self.draw(&content);
+        let size = self.sc.measure(content);
+        self.sc.set_parent(shape, g);
+        let s = &mut self.sc.geoms[shape];
+        s.set_width(size.0);
+        s.set_height(size.1);
+        self.draw(shape);
+        self.sc.set_parent(content, g);
+        self.draw(content);
     }
 
     /// PopUpGeometry.Draw: a rounded rectangle with a wedge on the side of its placement.
-    fn draw_popup(&mut self, g: &Rc<Geom>) {
-        let st = g.popup.get();
+    fn draw_popup(&mut self, g: GeomId) {
+        let st = self.sc.geoms[g].popup;
         let wedge = st.wedge as f32;
         let br = st.border_radius as f32;
         let wf = st.wedge_thickness as f32;
         let pl = st.placement;
         let one = |b: bool| if b { 1.0f32 } else { 0.0 };
-        let x = g.x() + one(pl == Placement::Right) * wedge;
-        let y = g.y() + one(pl == Placement::Bottom) * wedge;
-        let w = g.width() - one(matches!(pl, Placement::Right | Placement::Left)) * wedge;
-        let h = g.height() - one(matches!(pl, Placement::Bottom | Placement::Top)) * wedge;
+        let x = self.sc.x(g) + one(pl == Placement::Right) * wedge;
+        let y = self.sc.y(g) + one(pl == Placement::Bottom) * wedge;
+        let gm = &mut self.sc.geoms[g];
+        let w = gm.width() - one(matches!(pl, Placement::Right | Placement::Left)) * wedge;
+        let h = gm.height() - one(matches!(pl, Placement::Bottom | Placement::Top)) * wedge;
         let mut c: Vec<f32> = Vec::with_capacity(96);
         c.extend_from_slice(&[verb::MOVE, x + br, y]);
         if pl == Placement::Bottom {
@@ -1703,8 +1792,10 @@ impl Ctx<'_> {
     }
 
     /// Svg.Draw (FitToSize false): fit the path's tight bounds to the max dimension.
-    fn draw_svg(&mut self, g: &Rc<Geom>) {
-        let (x, y, w, h) = (g.x(), g.y(), g.width(), g.height());
+    fn draw_svg(&mut self, g: GeomId) {
+        let (x, y) = (self.sc.x(g), self.sc.y(g));
+        let gm = &mut self.sc.geoms[g];
+        let (w, h) = (gm.width(), gm.height());
         let stroke_width = self.skia_state().stroke_width;
         self.rec.save();
         let b = star_bounds();
@@ -1722,199 +1813,217 @@ impl Ctx<'_> {
         self.rec.restore();
     }
 
+    /// Removes the completed segments a vector geometry drew (from its Commands and LowCommands).
+    fn remove_segments(&mut self, g: GeomId, to_remove: &[SegmentId]) {
+        let gm = &mut self.sc.geoms[g];
+        for s in to_remove {
+            for list in [&mut gm.commands, &mut gm.low_commands] {
+                if let Some(i) = list.iter().position(|x| x == s) {
+                    list.remove(i);
+                }
+            }
+        }
+    }
+
     /// VectorGeometry.Draw with CubicBezierAreaGeometry's open / segment / close.
-    fn draw_vector(&mut self, g: &Rc<Geom>) {
-        let segments: Vec<Rc<Segment>> = g.commands.borrow().clone();
+    fn draw_vector(&mut self, g: GeomId) {
+        let segments: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
         if segments.is_empty() {
             return;
         }
         let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 7 + 8);
         let mut is_valid = true;
-        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
-        let closing = g.closing.get();
-        for (i, s) in segments.iter().enumerate() {
-            s.valid.set(true);
+        let mut to_remove: Vec<SegmentId> = Vec::new();
+        let closing = self.sc.geoms[g].closing;
+        for (i, &sid) in segments.iter().enumerate() {
+            let s = &mut self.sc.segments[sid];
+            s.valid = true;
             if i == 0 {
                 match closing {
                     Closing::NotClosed => {
-                        let (xi, yi) = (s.get(&s.xi), s.get(&s.yi));
+                        let (xi, yi) = (s.xi(), s.yi());
                         cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
                     }
                     Closing::CloseToPivot => {
-                        let xi = s.get(&s.xi);
-                        let pivot = g.pivot.get(&g.valid);
+                        let xi = s.xi();
+                        let pivot = self.sc.geoms[g].pivot();
                         cmds.extend_from_slice(&[verb::MOVE, xi, pivot]);
-                        let (xi, yi) = (s.get(&s.xi), s.get(&s.yi));
+                        let s = &mut self.sc.segments[sid];
+                        let (xi, yi) = (s.xi(), s.yi());
                         cmds.extend_from_slice(&[verb::LINE, xi, yi]);
                     }
                 }
             }
-            let (xi, yi, xm, ym, xj, yj) =
-                (s.get(&s.xi), s.get(&s.yi), s.get(&s.xm), s.get(&s.ym), s.get(&s.xj), s.get(&s.yj));
+            let s = &mut self.sc.segments[sid];
+            let (xi, yi, xm, ym, xj, yj) = (s.xi(), s.yi(), s.xm(), s.ym(), s.xj(), s.yj());
             cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
-            is_valid = is_valid && s.valid.get();
-            if s.valid.get() && s.remove_on_completed.get() {
-                to_remove.push(s.clone());
+            is_valid = is_valid && s.valid;
+            if s.valid && s.remove_on_completed {
+                to_remove.push(sid);
             }
         }
         if !to_remove.is_empty() {
-            let mut list = g.commands.borrow_mut();
+            let list = &mut self.sc.geoms[g].commands;
             for s in to_remove {
-                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
+                if let Some(i) = list.iter().position(|&x| x == s) {
                     list.remove(i);
                 }
                 is_valid = false;
             }
         }
-        let last = segments.last().unwrap();
+        let last = *segments.last().unwrap();
         if closing == Closing::CloseToPivot {
-            let xj = last.get(&last.xj);
-            let pivot = g.pivot.get(&g.valid);
+            let xj = self.sc.segments[last].xj();
+            let pivot = self.sc.geoms[g].pivot();
             cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
         }
         let id = self.rec.path(&cmds);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
-            g.valid.set(false);
+            self.sc.geoms[g].valid = false;
         }
     }
 
     /// CubicBezierBandGeometry.Draw: the high curve, a line to the low curve's end, the low curve backwards, closed.
-    fn draw_band(&mut self, g: &Rc<Geom>) {
-        let high: Vec<Rc<Segment>> = g.commands.borrow().clone();
-        let low: Vec<Rc<Segment>> = g.low_commands.borrow().clone();
+    fn draw_band(&mut self, g: GeomId) {
+        let high: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
+        let low: Vec<SegmentId> = self.sc.geoms[g].low_commands.clone();
         if high.is_empty() || low.is_empty() {
             return;
         }
         let mut cmds: Vec<f32> = Vec::with_capacity((high.len() + low.len()) * 7 + 8);
         let mut is_valid = true;
-        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
-        for (i, s) in high.iter().enumerate() {
-            s.valid.set(true);
-            let (xi, yi, xm, ym, xj, yj) =
-                (s.get(&s.xi), s.get(&s.yi), s.get(&s.xm), s.get(&s.ym), s.get(&s.xj), s.get(&s.yj));
+        let mut to_remove: Vec<SegmentId> = Vec::new();
+        let segs = &mut self.sc.segments;
+        for (i, &sid) in high.iter().enumerate() {
+            let s = &mut segs[sid];
+            s.valid = true;
+            let (xi, yi, xm, ym, xj, yj) = (s.xi(), s.yi(), s.xm(), s.ym(), s.xj(), s.yj());
             if i == 0 {
                 cmds.extend_from_slice(&[verb::MOVE, xi, yi]);
             }
             cmds.extend_from_slice(&[verb::CUBIC, xi, yi, xm, ym, xj, yj]);
-            is_valid = is_valid && s.valid.get();
-            if s.valid.get() && s.remove_on_completed.get() {
-                to_remove.push(s.clone());
+            is_valid = is_valid && s.valid;
+            if s.valid && s.remove_on_completed {
+                to_remove.push(sid);
             }
         }
-        let last_low = low.last().unwrap();
-        let (lx, ly) = (last_low.get(&last_low.xj), last_low.get(&last_low.yj));
+        let last_low = &mut segs[*low.last().unwrap()];
+        let (lx, ly) = (last_low.xj(), last_low.yj());
         cmds.extend_from_slice(&[verb::LINE, lx, ly]);
         for k in (0..low.len()).rev() {
-            let s = &low[k];
-            s.valid.set(true);
+            segs[low[k]].valid = true;
             let (end_x, end_y) = match k {
-                0 => (s.get(&s.xi), s.get(&s.yi)),
+                0 => {
+                    let s = &mut segs[low[k]];
+                    (s.xi(), s.yi())
+                }
                 _ => {
-                    let prev = &low[k - 1];
-                    (prev.get(&prev.xj), prev.get(&prev.yj))
+                    let prev = &mut segs[low[k - 1]];
+                    (prev.xj(), prev.yj())
                 }
             };
-            let (xm, ym, xi, yi) = (s.get(&s.xm), s.get(&s.ym), s.get(&s.xi), s.get(&s.yi));
+            let s = &mut segs[low[k]];
+            let (xm, ym, xi, yi) = (s.xm(), s.ym(), s.xi(), s.yi());
             cmds.extend_from_slice(&[verb::CUBIC, xm, ym, xi, yi, end_x, end_y]);
-            is_valid = is_valid && s.valid.get();
-            if s.valid.get() && s.remove_on_completed.get() {
-                to_remove.push(s.clone());
+            is_valid = is_valid && s.valid;
+            if s.valid && s.remove_on_completed {
+                to_remove.push(low[k]);
             }
         }
         cmds.push(verb::CLOSE);
-        for s in to_remove {
-            for list in [&g.commands, &g.low_commands] {
-                let mut list = list.borrow_mut();
-                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
-                    list.remove(i);
-                }
-            }
+        if !to_remove.is_empty() {
+            self.remove_segments(g, &to_remove);
             is_valid = false;
         }
         let id = self.rec.path(&cmds);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
-            g.valid.set(false);
+            self.sc.geoms[g].valid = false;
         }
     }
 
     /// VectorGeometry.Draw with StepLineAreaGeometry's open / segment / close: the first segment only opens the
     /// path (at its end point), the next ones draw a horizontal then a vertical line to their end.
-    fn draw_step_vector(&mut self, g: &Rc<Geom>) {
-        let segments: Vec<Rc<Segment>> = g.commands.borrow().clone();
+    fn draw_step_vector(&mut self, g: GeomId) {
+        let segments: Vec<SegmentId> = self.sc.geoms[g].commands.clone();
         if segments.is_empty() {
             return;
         }
         let mut cmds: Vec<f32> = Vec::with_capacity(segments.len() * 6 + 8);
         let mut is_valid = true;
-        let mut to_remove: Vec<Rc<Segment>> = Vec::new();
-        let closing = g.closing.get();
-        for (i, s) in segments.iter().enumerate() {
-            s.valid.set(true);
+        let mut to_remove: Vec<SegmentId> = Vec::new();
+        let closing = self.sc.geoms[g].closing;
+        for (i, &sid) in segments.iter().enumerate() {
+            let s = &mut self.sc.segments[sid];
+            s.valid = true;
             if i == 0 {
                 match closing {
                     Closing::NotClosed => {
-                        let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                        let (xj, yj) = (s.xj(), s.yj());
                         cmds.extend_from_slice(&[verb::MOVE, xj, yj]);
                     }
                     Closing::CloseToPivot => {
-                        let xj = s.get(&s.xj);
-                        let pivot = g.pivot.get(&g.valid);
+                        let xj = s.xj();
+                        let pivot = self.sc.geoms[g].pivot();
                         cmds.extend_from_slice(&[verb::MOVE, xj, pivot]);
-                        let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                        let s = &mut self.sc.segments[sid];
+                        let (xj, yj) = (s.xj(), s.yj());
                         cmds.extend_from_slice(&[verb::LINE, xj, yj]);
                     }
                 }
             } else {
-                let (xj, yi) = (s.get(&s.xj), s.get(&s.yi));
+                let (xj, yi) = (s.xj(), s.yi());
                 cmds.extend_from_slice(&[verb::LINE, xj, yi]);
-                let (xj, yj) = (s.get(&s.xj), s.get(&s.yj));
+                let (xj, yj) = (s.xj(), s.yj());
                 cmds.extend_from_slice(&[verb::LINE, xj, yj]);
             }
-            is_valid = is_valid && s.valid.get();
-            if s.valid.get() && s.remove_on_completed.get() {
-                to_remove.push(s.clone());
+            let s = &self.sc.segments[sid];
+            is_valid = is_valid && s.valid;
+            if s.valid && s.remove_on_completed {
+                to_remove.push(sid);
             }
         }
         if !to_remove.is_empty() {
-            let mut list = g.commands.borrow_mut();
+            let list = &mut self.sc.geoms[g].commands;
             for s in to_remove {
-                if let Some(i) = list.iter().position(|x| Rc::ptr_eq(x, &s)) {
+                if let Some(i) = list.iter().position(|&x| x == s) {
                     list.remove(i);
                 }
                 is_valid = false;
             }
         }
-        let last = segments.last().unwrap();
+        let last = *segments.last().unwrap();
         if closing == Closing::CloseToPivot {
-            let xj = last.get(&last.xj);
-            let pivot = g.pivot.get(&g.valid);
+            let xj = self.sc.segments[last].xj();
+            let pivot = self.sc.geoms[g].pivot();
             cmds.extend_from_slice(&[verb::LINE, xj, pivot, verb::CLOSE]);
         }
         let id = self.rec.path(&cmds);
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         if !is_valid {
-            g.valid.set(false);
+            self.sc.geoms[g].valid = false;
         }
     }
 
     /// DrawingTextExtensions.DrawLabel (no background, LTR).
-    fn draw_label(&mut self, g: &Rc<Geom>) {
-        let paint = g.with_label(|l| l.paint.clone()).expect("a paint is required to draw a label");
+    fn draw_label(&mut self, g: GeomId) {
+        let paint = self.sc.geoms[g].label_ref().paint.expect("a paint is required to draw a label");
         // PeekPaintInfo: UpdateSkiaPaint(null, null) + the font builder (the font only)
-        let mut s = paint.update_skia(None);
-        if let Some(cur) = paint.skia.get() {
+        let p = &mut self.sc.paints[paint];
+        let mut s = p.update_skia(None);
+        if let Some(cur) = p.skia {
             s.color = cur.color;
         }
-        paint.skia.set(Some(s));
-        let blobs = g.blob_array();
+        p.skia = Some(s);
+        let blobs = self.sc.blob_array(g);
         let (w, h) = (blobs.width, blobs.height);
-        let (x, y) = (g.x(), g.y());
-        let (h_align, v_align, lines_alignment) = g.with_label(|l| (l.h_align, l.v_align, l.lines_alignment));
+        let (x, y) = (self.sc.x(g), self.sc.y(g));
+        let l = self.sc.geoms[g].label_ref();
+        let (h_align, v_align, lines_alignment) = (l.h_align, l.v_align, l.lines_alignment);
         let rha = match h_align {
             Align::Start => 0.0,
             Align::Middle => -w / 2.0,
@@ -1927,9 +2036,9 @@ impl Ctx<'_> {
         };
         let rax = x + rha;
         let ray = y + rva;
-        let pad = g.padding.get(&g.valid);
+        let pad = self.sc.geoms[g].padding();
         let content_width = w - pad.l - pad.r;
-        let state = paint.state(self.rec);
+        let state = self.sc.paints[paint].state(paint.key(), self.rec);
         for pb in blobs.blobs.iter() {
             if pb.is_new_line {
                 continue;
@@ -2040,29 +2149,31 @@ fn translation(x: f32, y: f32) -> [f32; 9] {
 
 /// SkiaSharpDrawingContext.BuildTransform: translate, then rotate, scale and skew about the transform origin (the
 /// origin is measured only when one of these needs it: measuring has no effect of its own).
-fn build_transform(g: &Geom) -> [f32; 9] {
+fn build_transform(sc: &mut Scene, g: GeomId) -> [f32; 9] {
     let mut m = IDENTITY;
-    let t = g.translate.get(&g.valid);
+    let gm = &mut sc.geoms[g];
+    let t = gm.translate.get(&mut gm.valid);
     if t.x != 0.0 || t.y != 0.0 {
         m = concat(&m, &translation(t.x, t.y));
     }
-    let r = g.rotate.get(&g.valid);
-    let sc = g.scale.get(&g.valid);
-    let sk = g.skew.get(&g.valid);
+    let r = gm.rotate.get(&mut gm.valid);
+    let scale = gm.scale.get(&mut gm.valid);
+    let sk = gm.skew.get(&mut gm.valid);
     let has_rotation = r.abs() > 0.0;
-    let has_scale = sc.x != 1.0 || sc.y != 1.0;
+    let has_scale = scale.x != 1.0 || scale.y != 1.0;
     let has_skew = sk.x != 1.0 || sk.y != 1.0;
     if !(has_rotation || has_scale || has_skew) {
         return m;
     }
-    let (mw, mh) = g.measure();
-    let o = g.origin.get(&g.valid);
-    let origin = (g.x() + mw * o.x, g.y() + mh * o.y);
+    let (mw, mh) = sc.measure(g);
+    let gm = &mut sc.geoms[g];
+    let o = gm.origin.get(&mut gm.valid);
+    let origin = (sc.x(g) + mw * o.x, sc.y(g) + mh * o.y);
     if has_rotation {
         m = concat(&m, &rotation_degrees(r, origin.0, origin.1));
     }
     if has_scale {
-        m = concat(&m, &scale_matrix(sc.x, sc.y, origin.0, origin.1));
+        m = concat(&m, &scale_matrix(scale.x, scale.y, origin.0, origin.1));
     }
     if has_skew {
         let skew = [
@@ -2099,20 +2210,13 @@ fn star_commands() -> Vec<f32> {
     c
 }
 
-thread_local! {
-    static STAR_BOUNDS: Cell<Option<(f32, f32, f32, f32)>> = const { Cell::new(None) };
-}
+static STAR_BOUNDS: std::sync::OnceLock<(f32, f32, f32, f32)> = std::sync::OnceLock::new();
 
 /// SKPath.GetTightBounds of the star (SkPathOps' TightBounds): the path is not "well behaved" (control points
 /// outside the end points), so each segment's bounds count: a line by its end points, a cubic by its end points
 /// and its extrema (derivative roots in double), each segment's bounds cast to float; joined with the move point.
 fn star_bounds() -> (f32, f32, f32, f32) {
-    if let Some(b) = STAR_BOUNDS.with(|c| c.get()) {
-        return b;
-    }
-    let b = compute_svg_tight_bounds(STAR_SVG);
-    STAR_BOUNDS.with(|c| c.set(Some(b)));
-    b
+    *STAR_BOUNDS.get_or_init(|| compute_svg_tight_bounds(STAR_SVG))
 }
 
 pub fn compute_svg_tight_bounds(svg: &str) -> (f32, f32, f32, f32) {

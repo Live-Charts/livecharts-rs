@@ -32,6 +32,7 @@ pub mod legend;
 pub mod motion;
 pub mod netset;
 pub mod recorder;
+pub mod scene;
 pub mod section;
 pub mod series;
 pub mod spec;
@@ -54,6 +55,30 @@ pub struct Engine {
     pub documents: Vec<Option<Document>>,
     pub charts: Vec<Option<Chart>>,
     pub recorder: Recorder,
+    /// Collect every chart's scene after every engine call (a test switch, [`api::set_gc_stress`]).
+    pub gc_stress: bool,
+}
+
+impl Engine {
+    /// The end of an engine call on a chart: its scene collects what it no longer reaches (always under the
+    /// stress switch, otherwise when it allocated enough since the last collection).
+    fn collect(&mut self, h: usize) {
+        let force = self.gc_stress;
+        if let Some(Some(c)) = self.charts.get_mut(h) {
+            c.collect(force);
+        }
+    }
+
+    /// The end of an engine call on a document: every chart of it collects.
+    fn collect_document(&mut self, doc: usize) {
+        let charts = match self.documents.get(doc).and_then(|d| d.as_ref()) {
+            Some(d) => d.charts.clone(),
+            None => return,
+        };
+        for h in charts {
+            self.collect(h);
+        }
+    }
 }
 
 thread_local! {
@@ -107,7 +132,11 @@ pub mod api {
     /// Loads a spec (one chart or a layout); returns the document id. `animations: false` = every frame is the
     /// final state. A spec that uses something this engine has not ported fails here.
     pub fn load(json: &str, animations: bool) -> Result<usize, Error> {
-        with(|e| spec::load(e, json, animations).map_err(Error::not_ported))?
+        with(|e| {
+            let doc = spec::load(e, json, animations).map_err(Error::not_ported)?;
+            e.collect_document(doc);
+            Ok(doc)
+        })?
     }
 
     /// The chart handles of a document, in spec order.
@@ -139,6 +168,7 @@ pub mod api {
                 c.height = height;
                 c.pending = true;
             }
+            e.collect(h);
             Ok(())
         })?
     }
@@ -149,7 +179,9 @@ pub mod api {
             let c = chart(e, h)?;
             c.pending = false;
             c.measure();
-            if c.crosshair_not_ported {
+            let crosshair = c.crosshair_not_ported;
+            e.collect(h);
+            if crosshair {
                 return Err(Error::not_ported("crosshairs (a measure with the pointer in the chart draws them)"));
             }
             Ok(())
@@ -167,13 +199,19 @@ pub mod api {
         with(|e| {
             let Engine { charts, recorder, .. } = e;
             let c = charts.get_mut(h).and_then(|c| c.as_mut()).ok_or_else(|| Error::other(format!("no chart {h}")))?;
-            Ok(if c.frame(recorder) { Some(f(&recorder.data)) } else { None })
+            let r = if c.frame(recorder) { Some(f(&recorder.data)) } else { None };
+            e.collect(h);
+            Ok(r)
         })?
     }
 
     /// Applies update operations (one JSON object, or an array applied in order).
     pub fn apply(doc: usize, json: &str) -> Result<(), Error> {
-        with(|e| spec::apply(e, doc as i32, json).map_err(Error::not_ported))?
+        with(|e| {
+            let r = spec::apply(e, doc as i32, json).map_err(Error::not_ported);
+            e.collect_document(doc);
+            r
+        })?
     }
 
     /// Pointer input as a host forwards it (0 move, 1 down, 2 up, 3 leave, 4 wheel). A move runs the hover pipeline
@@ -184,6 +222,7 @@ pub mod api {
         }
         with(|e| {
             chart(e, h)?.move_pointer(x, y);
+            e.collect(h);
             Ok(())
         })?
     }
@@ -203,6 +242,33 @@ pub mod api {
         })?
     }
 
+    /// The collector's stress switch: every chart's scene collects after every engine call (instead of when it
+    /// allocated enough), so an object the chart still uses but does not reach fails the next call. A test switch:
+    /// slower, same output.
+    pub fn set_gc_stress(on: bool) -> Result<(), Error> {
+        with(|e| e.gc_stress = on)
+    }
+
+    /// Collects every chart's scene now (what a leak test runs before it reads the heap, as a .NET one runs
+    /// GC.Collect).
+    pub fn collect() -> Result<(), Error> {
+        with(|e| {
+            for c in e.charts.iter_mut().flatten() {
+                c.collect(true);
+            }
+        })
+    }
+
+    /// Scene statistics of a chart: (live geometries, live paints, live segments, collections run).
+    pub fn scene_stats(h: usize) -> Result<(usize, usize, usize, u32), Error> {
+        with(|e| {
+            chart(e, h).map(|c| {
+                let s = &c.st.scene;
+                (s.geoms.len(), s.paints.len(), s.segments.len(), s.collections)
+            })
+        })?
+    }
+
     /// LiveCharts' animation clock: `ms >= 0` freezes it there, a negative value (or NaN) = real time.
     pub fn set_clock(ms: f64) {
         motion::set_clock(if ms >= 0.0 && !ms.is_nan() { ms } else { -1.0 });
@@ -216,7 +282,10 @@ pub mod api {
     /// Drops every document and chart, and the text caches (a fresh engine; the conformance runner calls it
     /// between specs).
     pub fn reset() -> Result<(), Error> {
-        with(|e| *e = Engine::default())?;
+        with(|e| {
+            let gc_stress = e.gc_stress;
+            *e = Engine { gc_stress, ..Engine::default() };
+        })?;
         text::reset();
         motion::set_clock(-1.0);
         Ok(())
@@ -230,6 +299,39 @@ mod tests {
     use crate::functions;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    /// The stress switch collects after every engine call; without it, a small chart that only animates never
+    /// collects. Removed points' visuals go once their animation ends, and the frames stay the same.
+    #[test]
+    fn gc_stress_collects_after_every_call() {
+        let spec = r#"{"series": [{"type": "column", "id": "s", "values": [1, 2, 3]}]}"#;
+        let run = |stress: bool| {
+            api::reset().unwrap();
+            api::set_gc_stress(stress).unwrap();
+            api::set_clock(0.0);
+            let doc = api::load(spec, true).unwrap();
+            let h = api::charts(doc).unwrap()[0];
+            let mut frames = Vec::new();
+            api::measure(h).unwrap();
+            frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            api::apply(doc, r#"{"op": "remove", "target": "s", "index": 0}"#).unwrap();
+            api::measure(h).unwrap();
+            for t in [100.0, 2000.0] {
+                api::set_clock(t);
+                frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            }
+            let stats = api::scene_stats(h).unwrap();
+            api::set_gc_stress(false).unwrap();
+            api::reset().unwrap();
+            (frames, stats)
+        };
+        let (plain, (geoms, _, _, collections)) = run(false);
+        let (stressed, (stressed_geoms, _, _, stressed_collections)) = run(true);
+        assert_eq!(plain, stressed);
+        assert_eq!(collections, 0);
+        assert!(stressed_collections >= 6, "{stressed_collections} collections");
+        assert!(stressed_geoms < geoms, "the removed bar's geometry is collected: {stressed_geoms} vs {geoms}");
+    }
 
     /// A host function as an axis labeler ("@name", SPEC.md 4a tier 3): the load fails until the host registers it,
     /// then the engine calls it per label with the label's value and draws the text it returns.

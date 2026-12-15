@@ -21,6 +21,7 @@ pub enum Val {
     Null,
     Num(f64),
     Bool(bool),
+    /// A text: `Rc<str>`, an immutable value copied by every name that reads it.
     Str(Rc<str>),
     /// A DateTime, by its ticks.
     Date(i64),
