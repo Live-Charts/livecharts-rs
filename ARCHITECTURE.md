@@ -10,7 +10,7 @@ LiveCharts onto it.
 
 ```
 host (wasm page, native app, the conformance runner)
-  │  messages in: load, resize, measure, apply, pointer, clock, remove
+  │  messages in: load, resize, measure, apply, pointer, detach/attach, clock, remove
   ▼
 api (the FFI edge: one Engine per thread, try_borrow guard, catch_unwind)
   ▼
@@ -88,6 +88,36 @@ A host sends messages and reads state back. During an engine call, nothing calls
 - **At the FFI edge**, `api::with` uses `try_borrow_mut`, so a nested call (a host function that calls an `lvc_*`
   export) gets "the engine is busy" instead of a second borrow. The step-3 re-entrancy tests check this.
 
+### Events and behaviors (step 8)
+
+LiveCharts raises its events (`DataPointerDown`, `HoveredPointsChanged`, `UpdateStarted`, a property's
+`PropertyChanged`) synchronously, in the middle of the chart code, and the spec's behaviors (SPEC.md 5d: `"on"` maps an
+event to update operations) are handlers of those events (`Runtime.Handle` in the oracle). The port keeps the messages
+in, state out rule:
+
+- **A chart only records its events.** `Chart::raise` pushes `{"event", "chart", ...}` (JSON, SPEC.md 5b) to the
+  chart's `events` list; nothing is called. The payload is built from the chart's state at that moment (the points
+  under the pointer, their models, the pixels-to-data conversion), so a handler needs nothing else.
+- **The engine runs the handlers between the chart's steps**, never inside them. After the chart call that raised
+  events returns, `Engine::dispatch` moves each event, in order, to the document's outbox and runs its handler's
+  operations (`Behaviors::resolve` evaluates every `=expr` first, as `Runtime.Handle` does; `forEach` expands, `if`
+  skips, `state` changes the behaviors' state, the rest are update operations on the document). Events the operations
+  raise are handled the same way, up to `MAX_DEPTH` (4) levels, as the C# guard. `Behaviors` is a plain value owned
+  by the document: no new `Rc`, `RefCell` or `Cell`.
+- **Where LiveCharts raises an event mid-call, the call is split there.** `Chart.DrawToolTip` raises
+  `HoveredPointsChanged` after the hover states changed and before the tooltip shows, and a handler can restyle the
+  points the tooltip then reads; so the hover pipeline is `Chart::hover_enter` (states, the event) and
+  `Chart::hover_show` (the tooltip), and the engine dispatches in between. A measure is `Chart::measure` (the layout),
+  then the open tooltip's hover pipeline, then `Chart::measured` (`UpdateStarted`). The pointer handlers return before
+  the hover they request, and the spec's pointer events (`pointerDown`, `pointerMove`, `pointerUp`) are raised last,
+  as the oracle's `Runtime.Pointer` does after the chart's own handlers.
+- **The host reads events after the call**: `Engine::events` (the wasm `lvc_events` export) drains the outbox. A host
+  that never drains keeps the newest 4,096 (`EVENT_CAPACITY`, lvc.h's queue).
+
+The one ordering difference from LiveCharts: a C# handler of `HoveredPointsChanged` or `UpdateStarted` runs while the
+chart's call is on the stack, so an operation that requests an update joins that call's update; here it runs after
+the chart's step, and requests a new one. The conformance suites drive both the same way, and every frame matches.
+
 ## Motion and the clock
 
 The engine owns the clock (`motion::Clock`): a controlled time in milliseconds, or a stopwatch over the host's real
@@ -144,6 +174,11 @@ changing any output:
 | `now()` under a controlled clock (epoch + clock, the oracle's `HostEngine.SetClock`) | `motion.rs` thread-locals | `motion::Time::now_ticks` |
 | the real-time stopwatch | started at the process's first property read | started at an engine's first call |
 | EaseOut's table | built lazily (as the C# `Lazy`) | built at compile time, bit for bit the same |
+
+Step 8 copies these: an object twice in a series' values is one point, but the bounds count it at both positions
+(`DataFactory.Fetch` is lazy, so the bounds see each position's coordinate; `Series::fetch_each`); setting a
+chart's series collection restarts the series ids (`ResetNextSeriesId`: the themed colors start over), so a polar
+chart's visuals collector keys series by a separate uid.
 
 Quirks 4b left as they are: a reused `RectangleHoverArea` keeps its suggested location; a series removed while
 hovered is found by index in the hover cleanup, so it can find a different series (the point id itself stays

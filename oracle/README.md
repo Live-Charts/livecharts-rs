@@ -25,7 +25,7 @@ dotnet oracle/Oracle/bin/Release/net10.0/oracle.dll references --out artifacts/r
 diff references/manifest.tsv artifacts/references/manifest.tsv   # empty: the references did not change
 ```
 
-It needs the .NET 10 SDK. A full run takes about 10 seconds after the build: 142 specs, 426 suites, 5,351
+It needs the .NET 10 SDK. A full run takes about 10 seconds after the build: 142 specs, 439 suites, 6,440
 frames. `--png` also paints the settled and hover frames to `artifacts/references/png/`. Name specs
 (`samples/Lines.Basic`) to run only those.
 
@@ -122,10 +122,10 @@ question.
 
 | | size |
 |---|---:|
-| all references (142 specs, 426 suites, 5,351 frames) | 62 MB raw (`perf/Lines.10k` alone is 38 MB) |
+| all references (142 specs, 439 suites, 6,440 frames) | 64 MB raw (`perf/Lines.10k` alone is 38 MB) |
 | compressed | 16 MB gzip -9, 4.5 MB zstd -19 |
 | the PNGs (`--png`, settled and hover) | 12 MB |
-| `manifest.tsv` (committed) | 25 KB |
+| `manifest.tsv` (committed) | 26 KB |
 
 The references are regenerated in CI: about 10 seconds after a 1 to 2 minute build. They are cached by a key made
 of the LiveCharts pin, the oracle's sources, the fonts and the corpus. Committing them would add tens of MB of

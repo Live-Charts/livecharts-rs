@@ -239,10 +239,20 @@ The engine emits JSON messages `{"event": ..., "chart": id, ...}`:
 - `propertyChanged` — for `"watch": [{"target": id, "properties": ["minLimit", "maxLimit"]}]` (axis limits after zoom/pan...).
 A point is `{"series": id-or-null, "seriesName", "index", "value", "secondary", "model"}`.
 
+**Delivery (the Rust engine).** Events never call into the host mid-call. The engine queues them per document and runs
+the spec's own handlers (5d) when the chart call that raised them reaches a point where LiveCharts' handler would run:
+after a pointer handler, between the hover states and the tooltip (`hoveredPointsChanged`), at the end of a measure
+(`updateStarted`). The host then drains them, oldest first (`Engine::events`; the wasm export `lvc_events`; lvc.h's
+`lvc_poll_event`), after the call returns; at most 4,096 wait, the oldest are dropped. One difference from C#: an
+operation a handler runs that requests an update requests a new one, instead of joining the update of the call that
+raised the event.
+
 **Dynamic tests** (`corpus/dynamic/*.json`, `LVC_SPEC_DIR=dynamic python3 spec/compare.py`): the real sample and the
 spec run side by side; the spec side only uses the update API and events, as a real host would.
 `"test": {"steps": [...], "on": {...}, "crop": true, "inject": true}`:
-- a step: `{"ref": {"invoke": "AddItem"} | {"set": "Prop", "value": v}, "spec": [ops], "click"|"move": [x,y], "drag": [[x1,y1],[x2,y2]], "wait": ms}`;
+- a step: `{"ref": {"invoke": "AddItem"} | {"set": "Prop", "value": v}, "spec": [ops], "click"|"move": [x,y], "drag": [[x1,y1],[x2,y2]], "wait": ms, "reattach": true}`;
+  `reattach` takes every chart out of the view and puts it back (Unload, then Load: the chart disposes its canvas and
+  measures again, as when a tab is switched; the host form is `detach` then `attach`);
 - event handlers are the spec's own `"on"` (section 5d), run by the engine; the test only drives input;
 - `"$ref.c.s"` / `"$ref.c.s.i"` = series values / one item of the real sample after the step's ref action;
   `"$vm.Name"` = a view-model property (random colors...). The op shape is the spec's; only data the sample
