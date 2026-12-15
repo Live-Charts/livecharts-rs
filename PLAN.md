@@ -265,8 +265,8 @@ specs pass their settled, hover and animation suites, with and without GC stress
 more long-lived charts (`stream/financial`: candles and error columns appended and removed while hovered on a
 scrolling date axis, a box series added and removed; `stream/heat`), and every case returns to its baseline. The
 financial stream first grew 544 bytes once, cycles after the warm-up, then stayed flat for 60 cycles: an axis
-paint's geometry set churned its hash index until it grew one size. `NetMap` now keeps room for twice its peak, so
-its size follows the peak alone (a series is 1328 -> 1336 bytes). The ownership counts did not change. Data labels
+paint's geometry set churned its hash index until it grew one size. Once it has removed an entry, a `NetMap` now
+keeps room for twice its peak, so its size follows the peak alone (a series is 1328 -> 1336 bytes). The ownership counts did not change. Data labels
 on the new kinds stay unported (no spec covers them). Nothing was deferred.
 
 ### 8. Updates, events and behaviors (the dynamic suites)
