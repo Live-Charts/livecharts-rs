@@ -81,7 +81,7 @@ dynamic/Events.Tutorial	steps	ok	81	66018	dd648a4f4641ac2a
 dynamic/General.Scrollable	settled	ok	2	603	91a676a3b7fba395
 dynamic/General.Scrollable	hover	ok	2	603	1ba0e668ba7adb33
 dynamic/General.Scrollable	anim	ok	50	10854	c2bf34195d10e474
-dynamic/General.Scrollable	steps	error	0	0	fe2da56ce22d1802
+dynamic/General.Scrollable	steps	ok	122	57773	358f79ebe91c9730
 dynamic/Lines.AutoUpdate	settled	ok	1	974	1d797b66cfabcfe5
 dynamic/Lines.AutoUpdate	hover	ok	1	1249	ae810b0dcf766da8
 dynamic/Lines.AutoUpdate	anim	ok	25	17412	a750fcdda1790eb6
@@ -128,6 +128,7 @@ samples/Axes.Logarithmic	anim	ok	25	28982	22747beea57459a2
 samples/Axes.MatchScale	settled	ok	1	7876	49b5d44d21e6ecb8
 samples/Axes.MatchScale	hover	ok	1	7876	bbd73974ca64cfce
 samples/Axes.MatchScale	anim	ok	25	141768	9c51fbbeb547b5c2
+samples/Axes.MatchScale	steps	ok	81	631249	c923ff26bcff1ffa
 samples/Axes.Multiple	settled	ok	1	5376	d921907321424f04
 samples/Axes.Multiple	hover	ok	1	5921	dd990fb67cf67ebe
 samples/Axes.Multiple	anim	ok	25	97184	1ce7f30c36939b20
@@ -137,9 +138,11 @@ samples/Axes.NamedLabels	anim	ok	25	15472	aeaf689eefadaa4e
 samples/Axes.Paging	settled	ok	1	553	81286ec99a920367
 samples/Axes.Paging	hover	ok	1	737	4f33ff13c72d8557
 samples/Axes.Paging	anim	ok	25	9954	0a64face8bc406b6
+samples/Axes.Paging	steps	ok	101	115378	b368791d97072d96
 samples/Axes.Shared	settled	ok	2	1603	f1649405e56e6a98
 samples/Axes.Shared	hover	ok	2	1603	a103ba89193ffd0d
 samples/Axes.Shared	anim	ok	50	28694	9dca87a8dd70ab09
+samples/Axes.Shared	steps	ok	202	233426	178c715c7ff10b21
 samples/Axes.Style	settled	ok	1	9727	44a9ce936106043e
 samples/Axes.Style	hover	ok	1	9727	670fa35b1dafe0b1
 samples/Axes.Style	anim	ok	25	175086	a39271e20b2e9eb8
@@ -243,6 +246,7 @@ samples/General.RealTime	steps	ok	59	29118	2c24b78366689f88
 samples/General.Scrollable	settled	ok	2	799	d5f266e959a64b6c
 samples/General.Scrollable	hover	ok	2	799	6afbe35049628e02
 samples/General.Scrollable	anim	ok	50	14382	91bf475edf2fcf7c
+samples/General.Scrollable	steps	ok	122	65721	0f2c6a378f582002
 samples/General.Sections	settled	ok	1	562	d5aedaebefa4e765
 samples/General.Sections	hover	ok	1	562	060fd8e0fc3ed78c
 samples/General.Sections	anim	ok	25	10116	6de2b11b9993e1ab
@@ -303,6 +307,7 @@ samples/Lines.XY	anim	ok	25	13868	98754fd7eb87f987
 samples/Lines.Zoom	settled	ok	1	5375	318c62f0f6d7a7b0
 samples/Lines.Zoom	hover	ok	1	5546	d005604b37dbc0e2
 samples/Lines.Zoom	anim	ok	25	94750	5dcf66004f1abd57
+samples/Lines.Zoom	steps	ok	143	822363	9d7951cc16ae8215
 samples/Maps.CustomMap	settled	ok	1	65779	91976e4b6cf6ed05
 samples/Maps.CustomMap	hover	ok	1	66093	bf5b984618b04cbd
 samples/Maps.CustomMap	anim	ok	25	65779	b6af6e92c5eb4f11
@@ -417,6 +422,7 @@ samples/StepLines.Properties	anim	ok	25	15538	a2add1f809a181b0
 samples/StepLines.Zoom	settled	ok	1	5163	cbc0285c356460be
 samples/StepLines.Zoom	hover	ok	1	5334	25599b5ae2981028
 samples/StepLines.Zoom	anim	ok	25	90934	d09b695b633a1fc1
+samples/StepLines.Zoom	steps	ok	71	369048	43130881abc8e03f
 samples/Test.ChangeSeriesInstance	settled	ok	4	37629	5dfabaf30f753b47
 samples/Test.ChangeSeriesInstance	hover	ok	4	37793	46112f3dde306e02
 samples/Test.ChangeSeriesInstance	anim	ok	100	79814	cf3497c2d600ba78
@@ -439,4 +445,5 @@ samples/VisualTest.Tabs	anim	ok	25	11808	f3f40fd22f825b66
 samples/VisualTest.TwoChartsOneSeries	settled	ok	2	1550	9cec0b7c31c579cb
 samples/VisualTest.TwoChartsOneSeries	hover	ok	2	1884	1681810a14a22515
 samples/VisualTest.TwoChartsOneSeries	anim	ok	50	27700	b7bacdfbfa04088a
-text.json	text	ok	0	0	e952fc1f6e1d6864
+samples/VisualTest.TwoChartsOneSeries	steps	ok	142	115268	5112839e303a633c
+text.json	text	ok	0	0	b374d9085f77add6
