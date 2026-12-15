@@ -907,7 +907,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)]) -> R<Serie
         s.point_animation = Some(point_animation_from(pa)?);
     }
     if let Some(vs) = v.get("visualStates") {
-        s.spec_states = Some(Rc::new(visual_states_from(sc, vs)?));
+        s.spec_states = Some(visual_states_from(sc, vs)?);
     }
     Ok(s)
 }

@@ -12,7 +12,6 @@ use crate::json::Json;
 use crate::motion::{Anim, Color, Easing, Pt};
 use crate::netset::{FastMap, NetMap};
 use crate::scene::{Arena, GeomId, Id, Marker, PaintId, Scene, SegmentId};
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -533,10 +532,10 @@ pub struct Series {
     /// ISeries.IsHoverable.
     pub is_hoverable: bool,
     /// Series.VisualStates.
-    pub visual_states: RefCell<crate::states::VisualStates>,
+    pub visual_states: crate::states::VisualStates,
     /// The spec's "visualStates" (registered when the first point is measured).
-    pub spec_states: Option<Rc<Vec<SpecState>>>,
-    spec_states_registered: Cell<bool>,
+    pub spec_states: Option<Vec<SpecState>>,
+    spec_states_registered: bool,
     /// XToolTipLabelFormatter / YToolTipLabelFormatter (the spec's templates).
     pub x_tooltip_formatter: Option<Rc<crate::template::Template>>,
     pub y_tooltip_formatter: Option<Rc<crate::template::Template>>,
@@ -745,7 +744,7 @@ impl Series {
             is_hoverable: true,
             visual_states: Default::default(),
             spec_states: None,
-            spec_states_registered: Cell::new(false),
+            spec_states_registered: false,
             x_tooltip_formatter: None,
             y_tooltip_formatter: None,
             miniature_shape_size: 12.0,
@@ -822,7 +821,7 @@ impl Series {
         for e in self.entities.values() {
             m.point_opt(e.point);
         }
-        self.visual_states.borrow().trace(m);
+        self.visual_states.trace(m);
     }
 
     /// Frees the entities no value holds any more (they were replaced or removed). Runs before the scene's
@@ -849,14 +848,14 @@ impl Series {
             self.data_labels_paint = Some(crate::axis::text_paint(sc, Color::rgb(45, 45, 45)));
         }
         use crate::states::{Prop, State, Value};
-        self.visual_states.get_mut().has_state(State {
+        self.visual_states.has_state(State {
             name: "Hover".into(),
             setters: vec![(Prop::Opacity, Value::F32(0.8))],
             internal: true,
         });
         match self.kind {
             SeriesKind::Line | SeriesKind::StepLine => {
-                self.visual_states.get_mut().has_state(State {
+                self.visual_states.has_state(State {
                     name: "Hover".into(),
                     setters: vec![(Prop::ScaleTransform, Value::Pt(Pt::new(1.35, 1.35)))],
                     internal: true,
@@ -1029,7 +1028,7 @@ impl Series {
     /// Series.OnPointerEnter: the visual takes the "Hover" state.
     pub fn on_pointer_enter(&self, sc: &mut Scene, point: PointId) {
         if let Some(v) = sc.points[point].visual {
-            self.visual_states.borrow().set_state("Hover", sc, v);
+            self.visual_states.set_state("Hover", sc, v);
         }
     }
 
@@ -1041,7 +1040,7 @@ impl Series {
             sc.geoms[v].set_scale(Pt::new(1.0, 1.0));
         }
         if let Some(v) = v {
-            self.visual_states.borrow().clear_state("Hover", sc, v);
+            self.visual_states.clear_state("Hover", sc, v);
         }
     }
 
@@ -1242,12 +1241,12 @@ impl Series {
 
     /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
     /// visual takes the point's transition).
-    fn on_point_measured(&self, sc: &mut Scene, point: PointId) {
+    fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
         if !self.point_style.is_empty() {
             self.apply_point_style(sc, point);
         }
-        if let Some(states) = &self.spec_states {
-            self.apply_spec_states(sc, states, point);
+        if self.spec_states.is_some() {
+            self.apply_spec_states(sc, point);
         }
         let point = &sc.points[point];
         let Some(pa) = &self.point_animation else { return };
@@ -1273,18 +1272,19 @@ impl Series {
 
     /// The oracle's "visualStates" handler: the states are defined when the first point is measured (a state whose
     /// element the point does not have is skipped), then each state with a "when" is set or cleared.
-    fn apply_spec_states(&self, sc: &mut Scene, states: &[SpecState], point: PointId) {
+    fn apply_spec_states(&mut self, sc: &mut Scene, point: PointId) {
+        let Some(states) = &self.spec_states else { return };
         let (label, visual) = (sc.points[point].label, sc.points[point].visual);
         let element = |s: &SpecState| if s.on_label { label } else { visual };
-        if !self.spec_states_registered.get() {
-            let mut vs = self.visual_states.borrow_mut();
+        if !self.spec_states_registered {
             for s in states.iter() {
                 if element(s).is_none() {
                     continue;
                 }
-                vs.insert(crate::states::State { name: s.name.clone(), setters: s.setters.clone(), internal: false });
+                let state = crate::states::State { name: s.name.clone(), setters: s.setters.clone(), internal: false };
+                self.visual_states.insert(state);
             }
-            self.spec_states_registered.set(true);
+            self.spec_states_registered = true;
         }
         for s in states.iter() {
             let Some(when) = &s.when else { continue };
@@ -1292,9 +1292,9 @@ impl Series {
             let p = &sc.points[point];
             let on = when.eval(&|h, m| self.point_name(p, h, m)).and_then(|v| v.truthy()).unwrap_or(false);
             if on {
-                self.visual_states.borrow().set_state(&s.name, sc, e);
+                self.visual_states.set_state(&s.name, sc, e);
             } else {
-                self.visual_states.borrow().clear_state(&s.name, sc, e);
+                self.visual_states.clear_state(&s.name, sc, e);
             }
         }
     }
