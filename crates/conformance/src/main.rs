@@ -9,6 +9,12 @@
 //!       LVC_DUMP=<dir> writes the Rust frames of every failing suite (.frames format) for inspection.
 //!   conformance bench --references <dir> [--corpus corpus] --out <file> [--runs 5] (--passing <results.json> | spec ...)
 //!   conformance specs --passing <results.json>       the specs whose settled and anim suites pass (the bench list)
+//!   conformance leak --references <dir> [--corpus corpus] [--cycles 4] [--out <file>] [--expected <file>]
+//!                    (--passing <results.json> | spec ...)
+//!       The leak test (leak.rs): each spec's anim suite, loaded, updated and removed repeatedly on one engine, and
+//!       charts whose data, series and pointer change for a long time. With --expected, fails (exit 1) on any
+//!       difference from the expected-leaks list (a case outside it that does not return to its baseline, or a
+//!       listed case that does now).
 //!   conformance size --wasm <file> --glue <file> --out <file>
 //!   conformance report --head <results.json> [--base ..] [--dotnet ..] [--dotnet-aot ..] [--rust-head ..] [--rust-base ..]
 //!                      [--size-head ..] [--size-base ..] --out <comment.md> [--fail-on-regression]
@@ -17,6 +23,7 @@ mod alloc;
 mod bench;
 mod drive;
 mod formats;
+mod leak;
 mod refs;
 mod report;
 mod table;
@@ -65,7 +72,7 @@ fn read_json(path: Option<String>) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-fn fail(msg: impl std::fmt::Display) -> ! {
+pub(crate) fn fail(msg: impl std::fmt::Display) -> ! {
     eprintln!("conformance: {msg}");
     std::process::exit(2)
 }
@@ -75,6 +82,7 @@ fn main() {
     let code = match args.0.first().map(String::as_str) {
         Some("run") => run(&args),
         Some("bench") => bench(&args),
+        Some("leak") => leak_test(&args),
         Some("specs") => {
             for s in passing(&read_json(args.get("--passing")).unwrap_or_else(|| fail("--passing <results.json>"))) {
                 println!("{s}");
@@ -84,7 +92,7 @@ fn main() {
         Some("size") => size(&args),
         Some("report") => report(&args),
         _ => {
-            eprintln!("usage: conformance run|bench|specs|size|report (see src/main.rs)");
+            eprintln!("usage: conformance run|bench|specs|leak|size|report (see src/main.rs)");
             2
         }
     };
@@ -259,6 +267,75 @@ fn bench(args: &Args) -> i32 {
     std::fs::write(&out, serde_json::to_string_pretty(&result).unwrap() + "\n").unwrap_or_else(|e| fail(e));
     println!("bench: {} specs x {runs} runs -> {out}", specs.len());
     0
+}
+
+fn leak_test(args: &Args) -> i32 {
+    let refs_dir = args.path("--references", "artifacts/references");
+    let corpus = args.path("--corpus", "corpus");
+    let table = host(&refs_dir);
+    let names = match read_json(args.get("--passing")) {
+        Some(r) => passing(&r),
+        None => args.positional(),
+    };
+    let cycles: usize = args.get("--cycles").and_then(|r| r.parse().ok()).unwrap_or(4);
+    let mut leaks = leak::run(&refs_dir, &corpus, &names, cycles);
+    for (name, _) in leak::STREAMS {
+        leaks.push(leak::stream(name, cycles));
+    }
+    table.take_misses();
+    for l in &leaks {
+        let growth: Vec<String> = l.growth.iter().map(|g| g.to_string()).collect();
+        let state = match (&l.error, l.leaks()) {
+            (Some(e), _) => format!("ERROR {e}"),
+            (None, true) => "LEAK".to_string(),
+            (None, false) => "ok".to_string(),
+        };
+        println!("{:<48} {state:<6} bytes over the baseline after each cycle: {}", l.name, growth.join(", "));
+    }
+    let leaking: Vec<&leak::SpecLeak> = leaks.iter().filter(|l| l.leaks()).collect();
+    let errors = leaks.iter().filter(|l| l.error.is_some()).count();
+    println!(
+        "\nleak test: {} cases x {cycles} cycles after the warm-up: {} return to the baseline, {} leak, {errors} error(s)",
+        leaks.len(),
+        leaks.len() - leaking.len() - errors,
+        leaking.len()
+    );
+    if let Some(out) = args.get("--out") {
+        let v = leak::to_json(&leaks, cycles);
+        std::fs::write(&out, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap_or_else(|e| fail(e));
+    }
+    // the expected-leaks list: every case not in it must return to the baseline; every case in it must still leak
+    let listed: std::collections::BTreeSet<String> = match args.get("--expected") {
+        Some(path) => std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split('\t').next().map(|n| n.trim().to_string()))
+            .collect(),
+        None => Default::default(),
+    };
+    let mut problems = Vec::new();
+    for l in &leaks {
+        match (l.leaks(), listed.contains(&l.name)) {
+            (true, false) => problems.push(format!("{}: leaks, and is not in the expected-leaks list", l.name)),
+            (false, true) if l.error.is_none() => problems
+                .push(format!("{}: returns to the baseline now, remove it from the expected-leaks list", l.name)),
+            _ => {}
+        }
+        if let Some(e) = &l.error {
+            problems.push(format!("{}: {e}", l.name));
+        }
+    }
+    if problems.is_empty() {
+        println!("expected-leaks list ({} cases): up to date", listed.len());
+        0
+    } else {
+        println!("\n{} problem(s):", problems.len());
+        for p in &problems {
+            println!("  {p}");
+        }
+        1
+    }
 }
 
 fn brotli_size(data: &[u8]) -> usize {

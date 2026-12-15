@@ -61,3 +61,27 @@ suites pass), with text answered from the same table:
 CI runs 5 runs per spec, twice (the first round warms the machine), for this branch, the pull request's base,
 .NET JIT and .NET NativeAOT. The report's noise gate, the same as LiveCharts' `benchmarks.yml`, counts a head vs base
 change only when it is beyond 15% **and** 3 combined standard errors of the mean.
+
+## The leak test
+
+`conformance leak` creates, updates and removes charts repeatedly on one engine and checks that the heap returns to
+its baseline, byte for byte (the counting allocator of the benchmark):
+
+| case | one cycle |
+|---|---|
+| each benchmarked spec | its anim suite (load with animations, the schedule's operations and pointer input, every frame), then the document is removed |
+| `stream/data` | one chart lives on: a value appended to and the oldest removed from a line and a column series, measured and drawn until the animations end |
+| `stream/series` | a scatter series added, drawn, then removed |
+| `stream/hover` | the pointer moves over the chart (tooltips, hover states) |
+
+Two warm-up cycles fill the engine's caches (text shapes, easings, the frame buffer); then every cycle must end on
+the baseline. The engine is never reset in between, so anything a removed document, point or series leaves behind
+shows.
+
+```sh
+cargo run --profile bench-native -p conformance -- leak --references artifacts/references \
+    --passing results.json --expected conformance/expected-leaks.tsv
+```
+
+`expected-leaks.tsv` lists the cases that do not return to their baseline yet, with the reason. CI fails when a case
+outside the list leaks, and when a listed case stops leaking (remove its line). PLAN.md step 4b empties it.

@@ -42,7 +42,7 @@ pub fn run(r: &Reference, suite: &str, spec_json: &str, table: &TableHost) -> Ou
     table.take_misses();
     let mut frames: Vec<(String, Vec<f32>)> = Vec::new();
     let result = match suite {
-        "anim" => animated(r, spec_json, &mut frames),
+        "anim" => animated(r, spec_json, &mut frames).map(|_| ()),
         _ => settled(r, suite, spec_json, &mut frames),
     };
     api::set_clock(-1.0);
@@ -134,7 +134,9 @@ fn settled(r: &Reference, suite: &str, json: &str, out: &mut Vec<(String, Vec<f3
     Ok(())
 }
 
-fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<(), Error> {
+/// The anim suite: loads the spec with animations, runs the schedule's operations and pointer input, and records
+/// its frames; returns the document (still loaded).
+pub fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Result<usize, Error> {
     let s = &r.doc["schedule"];
     let (from, to, step) =
         (s["from"].as_i64().unwrap_or(0), s["to"].as_i64().unwrap_or(0), s["step"].as_i64().unwrap_or(50));
@@ -186,7 +188,7 @@ fn animated(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> Res
         }
         time += step;
     }
-    Ok(())
+    Ok(doc)
 }
 
 fn compare(r: &Reference, suite: &str, frames: &[(String, Vec<f32>)]) -> Outcome {
