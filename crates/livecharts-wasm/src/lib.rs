@@ -287,7 +287,7 @@ pub extern "C" fn lvc_run_update(h: i32) -> i32 {
         let _ = api::measure(h as usize);
     }
     let spent = host::now_ms() - start;
-    with(|e| {
+    let _ = with(|e| {
         if let Some(Some(c)) = e.charts.get_mut(h as usize) {
             c.measure_ms += spent;
             c.measure_count += 1;
@@ -307,7 +307,8 @@ pub extern "C" fn lvc_pending() -> i32 {
             .filter(|(_, c)| c.as_ref().map(|c| c.pending).unwrap_or(false))
             .map(|(i, _)| i as u16)
             .collect()
-    });
+    })
+    .unwrap_or_default();
     EXPORTS.with(|x| {
         let mut x = x.borrow_mut();
         x.pending = list;

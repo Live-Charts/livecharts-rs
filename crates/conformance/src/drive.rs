@@ -36,7 +36,9 @@ pub fn run(r: &Reference, suite: &str, spec_json: &str, table: &TableHost) -> Ou
     if let Some(e) = r.error(suite) {
         return Outcome::OracleError(e);
     }
-    api::reset();
+    if let Err(e) = api::reset() {
+        return Outcome::Fail { frames: 0, passed: 0, first: e.message };
+    }
     table.take_misses();
     let mut frames: Vec<(String, Vec<f32>)> = Vec::new();
     let result = match suite {

@@ -30,7 +30,7 @@ fn record(h: usize) -> usize {
 
 /// (ms, allocated bytes, retained bytes, charts)
 fn first_chart(json: &str) -> (f64, u64, i64, Vec<usize>) {
-    api::reset();
+    api::reset().expect("the engine is idle between benchmark runs");
     let live0 = alloc::live() as i64;
     let alloc0 = alloc::allocated();
     let t = Instant::now();
@@ -57,7 +57,7 @@ fn frames(charts: &[usize]) -> (f64, u64) {
 }
 
 fn intro(json: &str) -> f64 {
-    api::reset();
+    api::reset().expect("the engine is idle between benchmark runs");
     api::set_clock(0.0);
     let charts = open(json, true);
     for &h in &charts {
@@ -71,7 +71,7 @@ fn intro(json: &str) -> f64 {
         }
     }
     let ms = t.elapsed().as_secs_f64() * 1000.0 / ITERATIONS as f64;
-    api::reset();
+    api::reset().expect("the engine is idle between benchmark runs");
     ms
 }
 
@@ -101,7 +101,7 @@ pub fn run(specs: &[(String, String)], runs: usize) -> Value {
             let (fms, fa) = frames(&charts);
             frame.push(fms);
             frame_alloc = fa;
-            api::reset();
+            api::reset().expect("the engine is idle between benchmark runs");
             intro_ms.push(intro(json));
         }
         out.insert(
