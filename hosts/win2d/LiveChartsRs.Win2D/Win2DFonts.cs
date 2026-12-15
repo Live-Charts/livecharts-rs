@@ -43,14 +43,22 @@ public static class Win2DFonts
             if (s_matches.TryGetValue(key, out var known)) return known;
             var w = new FontWeight { Weight = (ushort)Math.Clamp(weight, 1, 999) };
             var stretch = (FontStretch)Math.Clamp(width, 1, 9);
+            // each added file is its own set, and a set answers its nearest face even when that is another weight
+            // or style: take the nearest over all the added sets
             CanvasFontFace? face = null;
+            var best = int.MaxValue;
             foreach (var set in s_sets)
             {
                 using var matching = set.GetMatchingFonts(family, w, stretch, ToStyle(slant));
-                if (matching.Fonts.Count > 0)
+                if (matching.Fonts.Count == 0) continue;
+                var candidate = matching.Fonts[0];
+                var distance = Math.Abs(candidate.Weight.Weight - w.Weight)
+                    + 100 * Math.Abs((int)candidate.Stretch - (int)stretch)
+                    + (candidate.Style == ToStyle(slant) ? 0 : 1000);
+                if (distance < best)
                 {
-                    face = matching.Fonts[0];
-                    break;
+                    best = distance;
+                    face = candidate;
                 }
             }
             if (face is null && !string.IsNullOrEmpty(family))
