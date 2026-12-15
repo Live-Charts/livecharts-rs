@@ -70,6 +70,18 @@ impl Template {
         Ok(template)
     }
 
+    /// A template whose names are only known where it runs (a drawing command's text: the names are the program's).
+    pub fn parse_unchecked(t: &str, functions: &Functions) -> R<Template> {
+        let body = if let Some(name) = t.strip_prefix('@') {
+            Body::Host(name.to_string(), functions.lookup(name)?)
+        } else if let Some(body) = t.strip_prefix('=') {
+            Body::Single(Expr::parse(body)?)
+        } else {
+            Body::Parts(parts(t)?)
+        };
+        Ok(Template { source: t.into(), body })
+    }
+
     /// The load-time checks: the names, and the formats (for `value`'s kind when the part formats `value` itself).
     fn check(&self, names: &[&str], value: Option<Kind>) -> R<()> {
         let mut unknown = None;

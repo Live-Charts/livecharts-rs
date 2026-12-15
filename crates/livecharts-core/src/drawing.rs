@@ -4,6 +4,8 @@
 
 use crate::motion::{Anim, Background, Color, Motion, Padding, Pt, Transitions};
 use crate::netset::NetMap;
+use crate::path::SvgPath;
+use crate::program::Program;
 use crate::recorder::{verb, PaintState, Recorder};
 use crate::scene::{GeomId, Keys, Marker, PaintId, Scene, SegmentId};
 use crate::text::{self, BlobArray};
@@ -21,7 +23,15 @@ pub enum Kind {
     Line,
     Label,
     Circle,
+    /// StarGeometry, DiamondGeometry and HeartGeometry: a static SVG path (SVGPoints) fitted to the bounds.
     Star,
+    Diamond,
+    Heart,
+    /// VariableSVGPathGeometry: its own SVG path ([`KindState::Svg`]) fitted to the bounds.
+    Svg,
+    /// The spec's DrawnGeometry (oracle Ext.Geometries.cs): a C# class deriving BoundedDrawnGeometry, as drawing
+    /// commands ([`KindState::Drawn`]).
+    Drawn,
     RoundRect,
     /// RectangleGeometry (the draw margin frame).
     Rect,
@@ -288,6 +298,19 @@ pub enum KindState {
     Ribbon(Box<[Motion<f32>; 6]>),
     /// A land's path (LandAreaGeometry's base SKPath), in the recorder's verbs: MOVE, LINE, CLOSE, ADD_CIRCLE.
     Land(Box<Vec<f32>>),
+    /// VariableSVGPathGeometry's path (null until the series or the spec sets SVGPath).
+    Svg(Option<Rc<SvgPath>>),
+    /// DrawnGeometry's program and variables.
+    Drawn(Box<DrawnState>),
+}
+
+/// The spec's DrawnGeometry: its program (its SVGPath, the program's text) and its "vars", animatable numbers the
+/// commands read by name (a C# geometry's own [MotionProperty] floats, outside its MotionProperties dictionary: a
+/// geometry's SetTransition and CompleteTransition leave them alone).
+#[derive(Default)]
+pub struct DrawnState {
+    pub program: Option<Rc<Program>>,
+    pub vars: Vec<(String, Motion<f32>)>,
 }
 
 /// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
@@ -365,6 +388,8 @@ impl Geom {
                 Kind::ColoredRect => KindState::Color(Box::new(Motion::new(Background::EMPTY.color))),
                 Kind::Ribbon => KindState::Ribbon(Box::new(std::array::from_fn(|_| Motion::new(0.0)))),
                 Kind::Land => KindState::Land(Box::default()),
+                Kind::Svg => KindState::Svg(None),
+                Kind::Drawn => KindState::Drawn(Box::default()),
                 _ => KindState::None,
             },
         }
@@ -600,6 +625,11 @@ impl Geom {
                 }
             }
             KindState::Color(c) => used |= 1 << c.anim(),
+            KindState::Drawn(d) => {
+                for (_, m) in d.vars.iter() {
+                    used |= 1 << m.anim();
+                }
+            }
             _ => {}
         }
         used
@@ -668,6 +698,30 @@ impl Geom {
     pub fn rset(&mut self, i: usize, value: f32) {
         let KindState::Ribbon(v) = &mut self.state else { panic!("a sankey ribbon") };
         v[i].set(value, self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// IVariableSvgPath.SVGPath is not null (a VariableSVGPathGeometry's path, a DrawnGeometry's program).
+    pub fn has_svg(&self) -> bool {
+        match &self.state {
+            KindState::Svg(p) => p.is_some(),
+            KindState::Drawn(d) => d.program.is_some(),
+            _ => false,
+        }
+    }
+
+    /// IVariableSvgPath.SVGPath = value: a VariableSVGPathGeometry parses it again only when the text changed; a
+    /// DrawnGeometry takes the program. Other geometries are not IVariableSvgPath: nothing changes.
+    pub fn set_svg(&mut self, svg: &crate::series::GeometrySvg) {
+        use crate::series::GeometrySvg;
+        match (&mut self.state, svg) {
+            (KindState::Svg(p), GeometrySvg::Path(new)) => {
+                if p.as_ref().is_none_or(|old| old.text != new.text) {
+                    *p = Some(new.clone());
+                }
+            }
+            (KindState::Drawn(d), GeometrySvg::Program(new)) => d.program = Some(new.clone()),
+            _ => {}
+        }
     }
 
     /// A ColoredRectangleGeometry's Color.
@@ -2112,7 +2166,17 @@ impl Ctx<'_> {
                 let p = self.skia_state();
                 self.rec.draw_rect(&p, x, y, x + w, y + h);
             }
-            Kind::Star => self.draw_svg(g),
+            Kind::Star | Kind::Diamond | Kind::Heart => {
+                let kind = self.sc.geoms[g].kind;
+                self.draw_svg(g, shape(kind), kind as u64);
+            }
+            Kind::Svg => {
+                let KindState::Svg(path) = &self.sc.geoms[g].state else { unreachable!() };
+                if let Some(path) = path.clone() {
+                    self.draw_svg(g, &path, SVG_PATH_KEY | g.key() as u64);
+                }
+            }
+            Kind::Drawn => self.draw_drawn(g),
             Kind::Vector => self.draw_vector(g),
             Kind::StepVector => self.draw_step_vector(g),
             Kind::Band => self.draw_band(g),
@@ -2153,7 +2217,7 @@ impl Ctx<'_> {
                 if path.is_empty() {
                     return;
                 }
-                let id = self.rec.static_path(LAND_PATH_KEY | g.key(), path);
+                let id = self.rec.static_path((LAND_PATH_KEY | g.key()) as u64, path);
                 let p = self.skia_state();
                 self.rec.draw_path(&p, id);
             }
@@ -2474,25 +2538,166 @@ impl Ctx<'_> {
     }
 
     /// Svg.Draw (FitToSize false): fit the path's tight bounds to the max dimension.
-    fn draw_svg(&mut self, g: GeomId) {
+    /// BaseSVGPathGeometry.Draw: the path fitted to the geometry's bounds (FitToSize false), with the active paint.
+    fn draw_svg(&mut self, g: GeomId, path: &SvgPath, key: u64) {
         let (x, y) = (self.sc.x(g), self.sc.y(g));
         let gm = &mut self.sc.geoms[g];
         let (w, h) = (gm.width(), gm.height());
-        let stroke_width = self.skia_state().stroke_width;
-        self.rec.save();
-        let b = star_bounds();
-        let bw = b.2 - b.0;
-        let bh = b.3 - b.1;
-        let max_b = if bw < bh { bh } else { bw };
-        self.rec.translate(x + w / 2.0, y + h / 2.0);
-        self.rec.scale(w / (max_b + stroke_width), h / (max_b + stroke_width));
-        let mid_x = b.0 + bw / 2.0;
-        let mid_y = b.1 + bh / 2.0;
-        self.rec.translate(-mid_x, -mid_y);
-        let id = self.rec.static_path(1, star_commands());
         let p = self.skia_state();
-        self.rec.draw_path(&p, id);
+        self.svg(&p, path, key, (x, y, w, h), false);
+    }
+
+    /// Svg.Draw: the path translated and scaled into the box, by its tight bounds (`fit`: on both axes, else by its
+    /// larger side), the paint's stroke width added to the bounds.
+    fn svg(&mut self, p: &PaintState, path: &SvgPath, key: u64, (x, y, w, h): (f32, f32, f32, f32), fit: bool) {
+        self.rec.save();
+        let b = path.bounds;
+        let bw = b[2] - b[0];
+        let bh = b[3] - b[1];
+        self.rec.translate(x + w / 2.0, y + h / 2.0);
+        if fit {
+            self.rec.scale(w / (bw + p.stroke_width), h / (bh + p.stroke_width));
+        } else {
+            let max_b = if bw < bh { bh } else { bw };
+            self.rec.scale(w / (max_b + p.stroke_width), h / (max_b + p.stroke_width));
+        }
+        // SKRect.MidX / MidY: left + Width / 2
+        self.rec.translate(-(b[0] + bw / 2.0), -(b[1] + bh / 2.0));
+        let id = self.rec.static_path(key, &path.commands);
+        self.rec.draw_path(p, id);
         self.rec.restore();
+    }
+
+    /// The legacy canvas.DrawText(text, x, y, paint) of a drawing command: the paint's own font (an SKPaint's: the
+    /// default typeface, 12 unless the command sizes it, LinearMetrics and BaselineSnap, its edging from its
+    /// antialiasing), FakeBoldText when the command is bold.
+    fn draw_legacy_text(&mut self, p: &PaintState, text: &str, x: f32, y: f32, size: Option<f32>, bold: bool) {
+        if text.is_empty() {
+            return; // SKTextBlob.Create gives null: nothing is drawn
+        }
+        let tf = self.sc.text.default_typeface();
+        let mut flags = crate::recorder::FONT_LINEAR_METRICS | crate::recorder::FONT_BASELINE_SNAP;
+        if bold {
+            flags |= crate::recorder::FONT_EMBOLDEN;
+        }
+        let edging = if p.antialias { 1 } else { 0 };
+        let font = self.rec.font_with(&tf, size.unwrap_or(12.0), edging, flags);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        self.rec.draw_text(p, x, y, font, &units);
+    }
+
+    /// DrawnGeometry.Draw: its program over its bounds and its variables.
+    fn draw_drawn(&mut self, g: GeomId) {
+        let (x, y) = (self.sc.x(g), self.sc.y(g));
+        let gm = &mut self.sc.geoms[g];
+        let (w, h) = (gm.width(), gm.height());
+        let (now, transitions) = (gm.now, &gm.transitions);
+        let KindState::Drawn(d) = &mut gm.state else { unreachable!() };
+        let Some(program) = d.program.clone() else { return };
+        let mut valid = true;
+        let vars: Vec<(String, f32)> =
+            d.vars.iter_mut().map(|(k, m)| (k.clone(), m.get(now, transitions, &mut valid))).collect();
+        if !valid {
+            self.sc.geoms[g].valid = false;
+        }
+        self.run_program(&program, [x, y, w, h], &[], &vars);
+    }
+
+    /// DrawProgram.Run: the commands with the active paint (or their own), x y width height and the extra names.
+    pub(crate) fn run_program(
+        &mut self,
+        program: &Program,
+        base: [f32; 4],
+        extra: &[(&str, crate::expr::Val)],
+        vars: &[(String, f32)],
+    ) {
+        let paint = self.active_skia.map(|_| self.skia_state());
+        let mut scope = crate::program::Scope { base: base.map(|v| v as f64), extra, vars, locals: Vec::new() };
+        for step in program.steps.iter() {
+            self.run_step(program, step, &mut scope, paint);
+        }
+    }
+
+    fn run_step(
+        &mut self,
+        program: &Program,
+        step: &crate::program::Step,
+        s: &mut crate::program::Scope,
+        paint: Option<PaintState>,
+    ) {
+        use crate::program::Step;
+        let now = self.sc.time.now_ticks();
+        let a = |s: &crate::program::Scope, x: &crate::program::Arg| s.arg(x, now).unwrap_or(f32::NAN);
+        match step {
+            Step::Painted(own, inner) => {
+                let p = PaintState {
+                    style: own.style,
+                    color: own.color,
+                    stroke_width: own.stroke_width.unwrap_or(0.0),
+                    cap: 0,
+                    join: 0,
+                    miter: 4.0,
+                    antialias: true,
+                    shader: -1,
+                    color_filter: -1,
+                    image_filter: -1,
+                    path_effect: -1,
+                };
+                self.run_step(program, inner, s, Some(p));
+            }
+            Step::For { name, from, to, step, body } => {
+                let inc = step.as_ref().map(|x| a(s, x)).unwrap_or(1.0);
+                if inc == 0.0 {
+                    return;
+                }
+                let end = a(s, to);
+                let mut i = a(s, from);
+                while if inc > 0.0 { i < end } else { i > end } {
+                    s.locals.push((name.clone(), i as f64));
+                    for b in body.iter() {
+                        self.run_step(program, b, s, paint);
+                    }
+                    s.locals.pop();
+                    i += inc;
+                }
+            }
+            _ => {
+                let Some(p) = paint else { return };
+                match step {
+                    Step::Rect(r) => {
+                        let (x, y, w, h) = (a(s, &r[0]), a(s, &r[1]), a(s, &r[2]), a(s, &r[3]));
+                        self.rec.draw_rect(&p, x, y, x + w, y + h);
+                    }
+                    Step::Line(l) => {
+                        let (x0, y0, x1, y1) = (a(s, &l[0]), a(s, &l[1]), a(s, &l[2]), a(s, &l[3]));
+                        self.rec.draw_line(&p, x0, y0, x1, y1);
+                    }
+                    Step::Circle(c) => {
+                        let (cx, cy, r) = (a(s, &c[0]), a(s, &c[1]), a(s, &c[2]));
+                        self.rec.draw_circle(&p, cx, cy, r);
+                    }
+                    Step::Oval(o) => {
+                        // SKRect.Create(x, y, w, h)
+                        let (x, y, w, h) = (a(s, &o[0]), a(s, &o[1]), a(s, &o[2]), a(s, &o[3]));
+                        self.rec.draw_oval(&p, x, y, x + w, y + h);
+                    }
+                    Step::Path { path, bounds, fit, index } => {
+                        let b = match bounds {
+                            Some(b) => (a(s, &b[0]), a(s, &b[1]), a(s, &b[2]), a(s, &b[3])),
+                            None => (s.base[0] as f32, s.base[1] as f32, s.base[2] as f32, s.base[3] as f32),
+                        };
+                        let key = PROGRAM_PATH_KEY | (program.key.wrapping_add(*index as u64) & !PROGRAM_PATH_KEY);
+                        self.svg(&p, path, key, b, *fit);
+                    }
+                    Step::Text { text, at, size, bold } => {
+                        let Ok(t) = s.text(text, now) else { return };
+                        let (x, y) = (a(s, &at[0]), a(s, &at[1]));
+                        self.draw_legacy_text(&p, &t, x, y, *size, *bold);
+                    }
+                    Step::Painted(..) | Step::For { .. } => unreachable!(),
+                }
+            }
+        }
     }
 
     /// Removes the completed segments a vector geometry drew (from its Commands and LowCommands).
@@ -2906,8 +3111,15 @@ fn build_transform(sc: &mut Scene, g: GeomId) -> [f32; 9] {
     m
 }
 
-// ------------------------------------------------------------------------------------------------ star
+// ------------------------------------------------------------------------------------------------ SVG shapes
 
+/// The recorder's per-frame path keys (CommandBuffer.Path caches an SKPath per frame by its identity): the static
+/// shapes by their kind, a VariableSVGPathGeometry's own SKPath by its slot, a program's path command by the
+/// program's text and the command's place.
+const SVG_PATH_KEY: u64 = 2 << 32;
+const PROGRAM_PATH_KEY: u64 = 1 << 63;
+
+/// SVGPoints.Star (StarGeometry).
 pub const STAR_SVG: &str = "M11.0137 2.76683C11.379 1.89022 12.6208 1.89022 12.9861 2.76683L14.9102 7.38462C15.0654 \
 7.75726 15.4295 8 15.8332 8H20.893C21.8234 8 22.2893 9.12483 21.6314 9.78268L17.5391 13.875C17.2823 \
 14.1318 17.185 14.5076 17.2847 14.8568L18.9076 20.5369C19.1816 21.496 18.1122 22.2767 17.2822 \
@@ -2916,26 +3128,33 @@ pub const STAR_SVG: &str = "M11.0137 2.76683C11.379 1.89022 12.6208 1.89022 12.9
 13.875L2.38859 9.8029C1.72328 9.13758 2.19448 8 3.13538 8H8.16658C8.57028 8 8.93438 7.75726 9.08965 \
 7.38462L11.0137 2.76683Z";
 
-static STAR_COMMANDS: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+/// SVGPoints.Diamond (DiamondGeometry).
+pub const DIAMOND_SVG: &str =
+    "M7.92950166,15.644 L3.34050166,8.796 C2.88750166,8.342 2.88650166,7.608 3.33750166,7.155 \
+L7.90350166,0.323 C8.35450166,-0.13 9.08950166,-0.128 9.54550166,0.325 L14.0865017,7.175 \
+C14.5405017,7.628 14.5415017,8.363 14.0895017,8.816 L9.57150166,15.646 C9.57150166,15.646 \
+8.38450166,16.097 7.92950166,15.644 Z";
 
-/// The star's path commands (the SVG text), built once.
-fn star_commands() -> &'static [f32] {
-    STAR_COMMANDS.get_or_init(|| {
-        let mut c = vec![verb::SVG, STAR_SVG.len() as f32];
-        c.extend(STAR_SVG.encode_utf16().map(|u| u as f32));
-        c
-    })
-}
+/// SVGPoints.Heart (HeartGeometry).
+pub const HEART_SVG: &str = "M5.36129 3.46995C6.03579 3.16081 6.76287 3 7.50002 3C8.23718 3 8.96425 3.16081 9.63875 \
+3.46995C10.3129 3.77893 10.9185 4.22861 11.4239 4.78788C11.7322 5.12902 12.2678 5.12902 12.5761 4.78788C13.5979 \
+3.65726 15.0068 3.00001 16.5 3.00001C17.9932 3.00001 19.4021 3.65726 20.4239 4.78788C21.4427 5.91515 22 7.42425 \
+22 8.9792C22 10.5342 21.4427 12.0433 20.4239 13.1705L14.2257 20.0287C13.0346 21.3467 10.9654 21.3467 9.77429 \
+20.0287L3.57613 13.1705C3.07086 12.6115 2.67474 11.9531 2.40602 11.2353C2.13731 10.5175 2 9.75113 2 8.9792C2 \
+8.20728 2.13731 7.44094 2.40602 6.72315C2.67474 6.00531 3.07086 5.34694 3.57613 4.78788C4.08157 4.22861 \
+4.68716 3.77893 5.36129 3.46995Z";
 
-static STAR_BOUNDS: std::sync::OnceLock<(f32, f32, f32, f32)> = std::sync::OnceLock::new();
+static SHAPES: [std::sync::OnceLock<SvgPath>; 3] =
+    [std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::OnceLock::new()];
 
-/// SKPath.GetTightBounds of the star (SkPathOps' TightBounds, [`crate::pathops`]), computed once.
-fn star_bounds() -> (f32, f32, f32, f32) {
-    *STAR_BOUNDS.get_or_init(|| {
-        let g = crate::path::parse_svg(STAR_SVG).expect("the star's path data");
-        let (b, _) = crate::pathops::tight_bounds(&g);
-        (b[0], b[1], b[2], b[3])
-    })
+/// A static shape's path (the geometry class's static SKPath), parsed once: immutable process-wide data.
+fn shape(kind: Kind) -> &'static SvgPath {
+    let (i, text) = match kind {
+        Kind::Star => (0, STAR_SVG),
+        Kind::Diamond => (1, DIAMOND_SVG),
+        _ => (2, HEART_SVG),
+    };
+    SHAPES[i].get_or_init(|| SvgPath::parse(text).expect("an SVGPoints path"))
 }
 
 impl crate::scene::Timed for Geom {

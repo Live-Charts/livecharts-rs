@@ -28,10 +28,12 @@ pub mod op {
     pub const PATH: f32 = 40.0;
     pub const DRAW_RECT: f32 = 50.0;
     pub const DRAW_ROUND_RECT: f32 = 51.0;
+    pub const DRAW_OVAL: f32 = 52.0;
     pub const DRAW_CIRCLE: f32 = 53.0;
     pub const DRAW_LINE: f32 = 54.0;
     pub const DRAW_PATH: f32 = 55.0;
     pub const DRAW_TEXT_BLOB: f32 = 56.0;
+    pub const DRAW_TEXT: f32 = 57.0;
 }
 
 pub mod verb {
@@ -50,6 +52,11 @@ pub mod verb {
 }
 
 pub const BUFFER_VERSION: f32 = 2.0;
+
+/// FontFlags (BUFFER.md).
+pub const FONT_LINEAR_METRICS: u8 = 2;
+pub const FONT_EMBOLDEN: u8 = 4;
+pub const FONT_BASELINE_SNAP: u8 = 8;
 
 /// The SKPaint fields the recorder writes (CommandBuffer.PaintState); the shader and the filters are always none
 /// here, the path effect is a resource id of the frame ([`Recorder::dash_effect`]) or -1.
@@ -80,9 +87,9 @@ pub struct Recorder {
     last_paint: Option<PaintState>,
     next_id: u32,
     typefaces: FastMap<u32, u32>,
-    fonts: Vec<(u32, u32)>, // (size bits, typeface) per id, linear: a frame has a handful
+    fonts: Vec<(u32, u32, u8, u8)>, // (size bits, typeface, edging, flags) per id, linear: a frame has a handful
     font_ids: Vec<u32>,
-    static_paths: FastMap<u32, u32>,
+    static_paths: FastMap<u64, u32>,
     effects: FastMap<u32, u32>,
     /// shaders, color filters and image filters by their object (a unique id): defined once per frame
     objects: FastMap<u32, u32>,
@@ -476,8 +483,14 @@ impl Recorder {
     /// The font of a text blob: the FontBuilder's SKFont (size, scale 1, skew 0, SubpixelAntialias, Normal
     /// hinting, BaselineSnap).
     pub fn font(&mut self, tf: &crate::text::Typeface, size: f32) -> u32 {
+        self.font_with(tf, size, 2, FONT_BASELINE_SNAP)
+    }
+
+    /// A font with its edging (SKFontEdging: 0 alias, 1 antialias, 2 subpixel) and flags (BUFFER.md, FontFlags);
+    /// scale 1, skew 0, Normal hinting.
+    pub fn font_with(&mut self, tf: &crate::text::Typeface, size: f32, edging: u8, flags: u8) -> u32 {
         let tfid = self.typeface(tf);
-        let key = (size.to_bits(), tfid);
+        let key = (size.to_bits(), tfid, edging, flags);
         if let Some(i) = self.fonts.iter().position(|k| *k == key) {
             return self.font_ids[i];
         }
@@ -485,8 +498,15 @@ impl Recorder {
         self.next_id += 1;
         self.fonts.push(key);
         self.font_ids.push(id);
-        self.add(&[op::FONT, id as f32, tfid as f32, size, 1.0, 0.0, 2.0, 2.0, 8.0]);
+        self.add(&[op::FONT, id as f32, tfid as f32, size, 1.0, 0.0, edging as f32, 2.0, flags as f32]);
         id
+    }
+
+    /// The legacy canvas.DrawText(string, x, y, paint): the paint's font (written first), the text at the baseline.
+    pub fn draw_text(&mut self, p: &PaintState, x: f32, y: f32, font: u32, text: &[u16]) {
+        self.use_paint(p);
+        self.add(&[op::DRAW_TEXT, x, y, font as f32]);
+        self.add_text(text);
     }
 
     /// A path that changed since it was last written (a VectorGeometry's path is reset every draw): a new id.
@@ -518,7 +538,7 @@ impl Recorder {
     }
 
     /// A path that never changes (StarGeometry's static SKPath): written once per frame.
-    pub fn static_path(&mut self, key: u32, commands: &[f32]) -> u32 {
+    pub fn static_path(&mut self, key: u64, commands: &[f32]) -> u32 {
         if let Some(&id) = self.static_paths.get(&key) {
             return id;
         }
@@ -630,6 +650,11 @@ impl Recorder {
     pub fn draw_round_rect(&mut self, p: &PaintState, l: f32, t: f32, r: f32, b: f32, rx: f32, ry: f32) {
         self.use_paint(p);
         self.add(&[op::DRAW_ROUND_RECT, l, t, r, b, rx, ry]);
+    }
+
+    pub fn draw_oval(&mut self, p: &PaintState, l: f32, t: f32, r: f32, b: f32) {
+        self.use_paint(p);
+        self.add(&[op::DRAW_OVAL, l, t, r, b]);
     }
 
     pub fn draw_path(&mut self, p: &PaintState, id: u32) {

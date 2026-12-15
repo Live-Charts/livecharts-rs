@@ -44,6 +44,7 @@ pub mod path;
 pub mod pathops;
 pub mod pie;
 pub mod polar;
+pub mod program;
 pub mod recorder;
 pub mod sankey;
 pub mod scene;

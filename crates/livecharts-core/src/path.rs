@@ -7,6 +7,34 @@
 //! The arithmetic is the shim's: the same float and double steps in the same order, so the bounds are bit-identical
 //! (conformance/tightbounds.tsv checks it).
 
+/// An SVG path as LiveCharts draws it (SKPath.ParseSvgPathData, then GetTightBounds in Svg.Draw): the recorder's
+/// path data (the `Svg` verb with the text) and the tight bounds, both computed once.
+///
+/// Immutable once parsed and holds no scene ids: a series' GeometrySvg is parsed once and `Rc`-shared with the
+/// visuals it gives the path to (each VariableSVGPathGeometry parses its own SKPath in C#: the same value).
+#[derive(Debug)]
+pub struct SvgPath {
+    pub text: String,
+    /// The recorder's path data: `Svg`, the UTF-16 length, the UTF-16 units.
+    pub commands: Vec<f32>,
+    /// SKPath.GetTightBounds (left, top, right, bottom); empty when it fails, as SKRect.Empty.
+    pub bounds: [f32; 4],
+}
+
+impl SvgPath {
+    /// SKPath.ParseSvgPathData: None for invalid path data (C# gets a null path and draws nothing).
+    pub fn parse(text: &str) -> Option<SvgPath> {
+        let g = parse_svg(text)?;
+        let (bounds, _) = crate::pathops::tight_bounds(&g);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut commands = Vec::with_capacity(units.len() + 2);
+        commands.push(crate::recorder::verb::SVG);
+        commands.push(units.len() as f32);
+        commands.extend(units.iter().map(|&u| u as f32));
+        Some(SvgPath { text: text.to_string(), commands, bounds })
+    }
+}
+
 /// SKPathVerb, as the shim keeps them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Verb {
