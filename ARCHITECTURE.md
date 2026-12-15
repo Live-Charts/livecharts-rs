@@ -149,12 +149,36 @@ Quirks 4b left as they are: a reused `RectangleHoverArea` keeps its suggested lo
 hovered is found by index in the hover cleanup, so it can find a different series (the point id itself stays
 valid); the rest are listed in the pull requests of steps 1 to 4.
 
+## Chart kinds on the new architecture
+
+Step 5 ported the pie chart, the first chart kind after 4b, without new shared state (the ownership counts did not
+change). How it fits:
+
+- **A chart kind is a view on the same `Chart`.** `Chart::pie` holds IPieChartView's properties and
+  PieChartEngine's bounds (`pie::PieView`); a chart with one measures as a pie (`Chart::measure_pie`), finds its
+  hovered points with the pie rules and places its tooltip at the furthest slice. The cartesian fields stay empty.
+  With more kinds (polar, maps) this becomes an enum of per-kind state.
+- **A series kind is a `SeriesKind` and its properties.** `SeriesKind::Pie` with `pie::PieProps` (the gauge flags,
+  the radii, the push-outs, the polar label position, the gauge ring's entity). The stackers are keyed like C#'s
+  `$"{SeriesProperties}.{stackGroup}"`, so pies, gauge rings and gauge backgrounds never share one.
+- **A geometry kind's own properties are boxed in its geometry.** `Kind::Doughnut` keeps its seven motion
+  properties in `DoughnutState`, so the other geometries grow by one pointer, not by seven motions. They join the
+  geometry's transitions table like the others.
+- **A hover area is an enum** (`hover::Area`: rectangle or semicircle) that fits in the rectangle's 28 bytes, so the
+  cartesian points did not grow.
+- **What the C# computes lazily across series is computed before the series loop.** SeriesContext measures the outer
+  labels' space in the first series' Invalidate, reading every visible series. A series being measured cannot read
+  the others (it is borrowed), so the chart computes it first, from the same stackers: the same value, read earlier.
+- **The oracle's gauge slots** (Ext.Gauges' AfterApply) are spec loading: `spec::assign_gauge_slots` runs after a
+  load, an `addSeries` and a `removeSeries`.
+
 ## How the redesign is checked
 
 - **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
   stress, and so does the formatting table.
 - **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
-  engine, and four long-lived charts keep changing (data, series, pointer, per-point delays). The live heap must
+  engine, and six long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge). The
+  live heap must
   return to its baseline, byte for byte. conformance/expected-leaks.tsv is empty.
 - **The report's fourth table** shows the ownership counts and the leak test, base vs head.
 - **Unit tests** cover the arenas, the collector's trigger, the clock, the transitions table, the handle tables,
