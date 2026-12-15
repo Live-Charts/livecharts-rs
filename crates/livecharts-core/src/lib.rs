@@ -37,6 +37,7 @@ pub mod json;
 pub mod legend;
 pub mod motion;
 pub mod netset;
+pub mod netsort;
 pub mod pie;
 pub mod polar;
 pub mod recorder;
