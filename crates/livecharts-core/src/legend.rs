@@ -44,6 +44,8 @@ pub struct LegendInput<'a> {
     /// View.LegendTextSize, or the theme's when negative.
     pub text_size: f32,
     pub theme: &'a crate::elements::ThemePaints,
+    /// Chart.DrawMarginSize when the legend measures (the control's: the margin is not known yet).
+    pub draw_margin_size: (f32, f32),
 }
 
 /// The spec's legend ({"type": "legend", "layout", "item"}, oracle SpecLegend): with an item template, the layout
@@ -58,11 +60,13 @@ pub struct Legend {
     initialized: bool,
     task: Option<PaintId>,
     pub template: Option<LegendTemplate>,
+    /// SKHeatLegend instead of SKDefaultLegend (the spec's {"type": "heatLegend"}; boxed: few charts have one).
+    pub heat: Option<Box<crate::heat::HeatLegend>>,
 }
 
 impl Legend {
     pub fn new(sc: &mut Scene) -> Legend {
-        Legend { container: sc.container(Kind::Rect), initialized: false, task: None, template: None }
+        Legend { container: sc.container(Kind::Rect), initialized: false, task: None, template: None, heat: None }
     }
 
     pub fn trace(&self, m: &mut Marker) {
@@ -70,8 +74,15 @@ impl Legend {
         m.paint_opt(self.task);
     }
 
-    /// SKDefaultLegend.Measure: the content is built again on every measure.
-    pub fn measure(&mut self, sc: &mut Scene, input: &LegendInput) -> (f32, f32) {
+    /// SKDefaultLegend.Measure (and SKHeatLegend's): the content is built again on every measure; true when the
+    /// heat legend found no heat series (it hides).
+    pub fn measure(&mut self, sc: &mut Scene, input: &LegendInput) -> ((f32, f32), bool) {
+        if let Some(heat) = self.heat.as_deref() {
+            let vertical = matches!(input.position, LegendPosition::Left | LegendPosition::Right);
+            let (layout, found) = heat.layout(sc, input.series, vertical, input.text_size, input.draw_margin_size);
+            sc.geoms[self.container].set_content(Some(layout));
+            return (sc.measure(self.container), !found);
+        }
         let layout = match self.template.as_ref() {
             // a template that fails to evaluate leaves an empty layout (as a failing label formatter leaves "")
             Some(LegendTemplate { layout, item: Some(item) }) => {
@@ -83,7 +94,7 @@ impl Legend {
             _ => self.layout(sc, input),
         };
         sc.geoms[self.container].set_content(Some(layout));
-        sc.measure(self.container)
+        (sc.measure(self.container), false)
     }
 
     /// SpecLegend.GetLayout: the template's layout (a vertical, centered stack by default) with an item per series.
@@ -171,7 +182,8 @@ impl Legend {
     /// SKDefaultLegend.Draw: (re)initialized when the view has a background paint, added to the overlay, placed.
     pub fn draw(&mut self, st: &mut ChartState, background: Option<PaintId>, location: (f32, f32)) {
         let sc = &mut st.scene;
-        if !self.initialized || background.is_some() {
+        // SKHeatLegend initializes once
+        if !self.initialized || (background.is_some() && self.heat.is_none()) {
             // Initialize: Geometry.Fill = View.LegendBackgroundPaint ?? theme.LegendBackgroundPaint (null)
             let shape = sc.geoms[self.container].shape();
             sc.set_fill(shape, background);

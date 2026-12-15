@@ -434,7 +434,11 @@ impl Chart {
             // GetXAxis / GetYAxis: an index out of range is the first axis
             let xi = if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at };
             let yi = if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at };
-            let b = s.get_bounds(&mut self.st, &mut ctx, i, &mut v.x_axes[xi], &mut v.y_axes[yi]);
+            let b = if matches!(s.kind, SeriesKind::Financial | SeriesKind::BoxPlot) {
+                s.get_financial_bounds(&mut self.st, &mut v.x_axes[xi], &mut v.y_axes[yi])
+            } else {
+                s.get_bounds(&mut self.st, &mut ctx, i, &mut v.x_axes[xi], &mut v.y_axes[yi])
+            };
             if b.is_empty {
                 continue;
             }
@@ -655,6 +659,9 @@ impl Chart {
                 SeriesKind::StepLine => s.invalidate_step_line(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Column => s.invalidate_bar(&mut self.st, &ctx, i, xa, ya, first),
                 SeriesKind::Scatter => s.invalidate_scatter(&mut self.st, &ctx, xa, ya),
+                SeriesKind::Financial => s.invalidate_financial(&mut self.st, xa, ya, first, self.tooltip_position),
+                SeriesKind::BoxPlot => s.invalidate_box(&mut self.st, &ctx, i, xa, ya, first, self.tooltip_position),
+                SeriesKind::Heat => s.invalidate_heat(&mut self.st, xa, ya, first),
                 SeriesKind::Pie | SeriesKind::PolarLine => unreachable!("a pie or polar series in a cartesian chart"),
             }
             s.remove_old_paints(&mut self.st);
@@ -1290,6 +1297,15 @@ impl Chart {
         if let Some(t) = &s.y_tooltip_formatter {
             return t.eval(&|h, m| s.point_name(p, h, m), now).unwrap_or_default();
         }
+        match s.kind {
+            // the default YToolTipLabelFormatters of CoreFinancialSeries, CoreBoxSeries and CoreHeatSeries
+            SeriesKind::Financial | SeriesKind::BoxPlot => return s.candle_text(p, true),
+            SeriesKind::Heat => {
+                let y = Self::axis_label(Self::axis_at(&self.cartesian().y_axes, s.scales_y_at), p.y, now);
+                return s.heat_tooltip_text(p, y);
+            }
+            _ => {}
+        }
         if s.range {
             let axis = if s.horizontal && s.is_column() {
                 Self::axis_at(&self.cartesian().x_axes, s.scales_x_at)
@@ -1358,8 +1374,14 @@ impl Chart {
             text_paint,
             text_size: if self.legend_text_size < 0.0 { 16.0 } else { self.legend_text_size as f32 },
             theme: &self.theme,
+            draw_margin_size: self.st.draw_margin_size,
         };
-        self.legend_size = self.legend.measure(&mut self.st.scene, &input);
+        let (size, hidden) = self.legend.measure(&mut self.st.scene, &input);
+        self.legend_size = size;
+        if hidden {
+            // SKHeatLegend.GetLayout hides the legend without a heat series (Draw adds it again)
+            self.legend.hide(&mut self.st);
+        }
         match self.legend_position {
             LegendPosition::Top => *ts += self.legend_size.1,
             LegendPosition::Left => *ls += self.legend_size.0,

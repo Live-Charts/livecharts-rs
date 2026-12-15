@@ -745,6 +745,11 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("object") => Ok(ModelKind::Object),
             Some("rangeValue") => Ok(ModelKind::RangeValue),
             Some("polarPoint") => Ok(ModelKind::PolarPoint),
+            Some("financialPoint") => Ok(ModelKind::FinancialPoint),
+            Some("boxValue") => Ok(ModelKind::BoxValue),
+            Some("errorValue") => Ok(ModelKind::ErrorValue),
+            Some("errorPoint") => Ok(ModelKind::ErrorPoint),
+            Some("errorDateTimePoint") => Ok(ModelKind::ErrorDateTimePoint),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
         };
@@ -772,7 +777,7 @@ fn model_of(v: &Json) -> R<ModelKind> {
                 return Ok(ModelKind::TimeSpanPoint);
             }
             if has("high") && has("date") {
-                return Err("FinancialPoint (financial series) is not in the Rust port yet".into());
+                return Ok(ModelKind::FinancialPoint);
             }
             if keys.len() == 2 && has("low") && has("high") {
                 return Ok(ModelKind::RangeValue);
@@ -890,6 +895,74 @@ fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
                 return Err(format!("ObservablePolarPoint property '{k}' is not in the Rust port yet"));
             }
             entity(Model::Point(opt_num(field(o, "angle"), "angle")?, opt_num(field(o, "radius"), "radius")?))
+        }
+        ModelKind::FinancialPoint | ModelKind::BoxValue => {
+            let financial = model == ModelKind::FinancialPoint;
+            let (what, names): (&str, [&str; 5]) = if financial {
+                ("FinancialPoint", ["date", "high", "open", "close", "low"])
+            } else {
+                // Data.Normalizers: "firstQuartile" is BoxValue's misspelled FirtQuartile
+                ("BoxValue", ["max", "thirdQuartile", "firstQuartile", "min", "median"])
+            };
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err(format!("{what} items are objects with named fields, not arrays")),
+            };
+            if let Some((k, _)) = o.iter().find(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n))) {
+                return Err(format!("{what} property '{k}' is not in the Rust port yet"));
+            }
+            let mut v = [0.0; 5];
+            for (i, n) in names.iter().enumerate() {
+                v[i] = match field(o, n) {
+                    // the properties are doubles (and a DateTime), unset by default
+                    None => 0.0,
+                    Some(d @ Json::Str(_)) if financial && i == 0 => date_time(d, n)? as f64,
+                    Some(x) => num(x, n)?,
+                };
+            }
+            entity(if financial { Model::Financial(v) } else { Model::Box(v) })
+        }
+        ModelKind::ErrorValue | ModelKind::ErrorPoint | ModelKind::ErrorDateTimePoint => {
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("error points are objects with named fields, not arrays".into()),
+            };
+            let key = match model {
+                ModelKind::ErrorValue => None,
+                ModelKind::ErrorPoint => Some("x"),
+                _ => Some("dateTime"),
+            };
+            // Data.Normalizers: "yError" is yErrorI and yErrorJ (and "xError" for the points)
+            let mut allowed = vec!["y", "yError", "yErrorI", "yErrorJ"];
+            if let Some(k) = key {
+                allowed.extend([k, "xError", "xErrorI", "xErrorJ"]);
+            }
+            if let Some((k, _)) = o.iter().find(|(k, _)| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))) {
+                return Err(format!("error point property '{k}' is not in the Rust port yet"));
+            }
+            // the symmetric error replaces the I and J fields where it is (Normalizers: Expand)
+            let err = |axis: &str, side: &str| -> R<f64> {
+                let sym = format!("{axis}Error");
+                let one = format!("{axis}Error{side}");
+                let v = if o.iter().any(|(k, _)| *k == sym) { field(o, &sym) } else { field(o, &one) };
+                Ok(opt_num(v, &one)?.unwrap_or(0.0))
+            };
+            let y = opt_num(field(o, "y"), "y")?;
+            let (yi, yj) = (err("y", "I")?, err("y", "J")?);
+            match key {
+                None => entity(Model::ErrorValue(y, yi, yj)),
+                Some(k) => {
+                    let x = match field(o, k) {
+                        None | Some(Json::Null) if model == ModelKind::ErrorDateTimePoint => Some(0.0),
+                        Some(d @ Json::Str(_)) if model == ModelKind::ErrorDateTimePoint => {
+                            Some(date_time(d, k)? as f64)
+                        }
+                        v => opt_num(v, k)?,
+                    };
+                    let error = [err("x", "I")?, err("x", "J")?, yi, yj];
+                    entity(Model::ErrorPoint(Box::new(crate::series::ErrorModel { x, y, error })))
+                }
+            }
         }
         ModelKind::Object => match x {
             Json::Obj(o) => entity(Model::Object(o.clone())),
