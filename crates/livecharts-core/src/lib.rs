@@ -82,14 +82,42 @@ thread_local! {
 /// `&mut Engine`, and a host function gets only its immutable `Args`); at the edge, where a host function written in
 /// another language can still reach the exports, a call made while the engine is already running is refused with
 /// an error instead of a second borrow, which would panic (and abort the process in release builds).
+///
+/// No panic leaves the edge: a panic inside the call (a bug in the engine, or in a host function it called) is
+/// caught here and becomes an error, "the engine panicked: <message>". The panic may have left a chart half
+/// updated, so the engine drops every document and chart ([`Engine::drop_documents`]); it keeps the host, the host
+/// functions, the clock and its handle counters, so a handle of a dropped chart addresses nothing and the next load
+/// works. Catching needs unwinding: the tests, the conformance runner (profile bench-native) and native builds of
+/// the exports (profile native) unwind; the wasm build aborts, and its exports record the message before the trap
+/// instead (crates/livecharts-wasm).
 pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Result<R, Error> {
     ENGINE.with(|e| match e.try_borrow_mut() {
-        Ok(mut e) => Ok(f(&mut e)),
+        Ok(mut e) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut e))) {
+            Ok(r) => Ok(r),
+            Err(payload) => {
+                e.drop_documents();
+                Err(Error::other(format!(
+                    "the engine panicked: {} (every document was dropped; load again)",
+                    panic_message(payload.as_ref())
+                )))
+            }
+        },
         Err(_) => Err(Error::other(
             "the engine is busy: a host function or a callback called back into the engine while it was running \
              (call it after the engine call returns)",
         )),
     })
+}
+
+/// The text of a panic's payload (`panic!` with a literal or a formatted message), for the error that reports it.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s.to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a panic without a message".to_string()
+    }
 }
 
 /// The FFI edge (the same operations as the `lvc_*` exports of the spike's engines): each call runs the [`Engine`]
@@ -338,6 +366,39 @@ mod tests {
         let text: Vec<f32> = std::iter::once(3.0).chain("tip".encode_utf16().map(|c| c as f32)).collect();
         assert!(frame.windows(text.len()).any(|w| w == text.as_slice()), "the tooltip was not drawn");
         assert_eq!(api::charts(doc).unwrap(), vec![h]);
+        api::reset().unwrap();
+    }
+
+    /// A panic inside an engine call (here a host function's, while the chart measures) never leaves the edge: the
+    /// call returns "the engine panicked" with the panic's message, the engine drops its documents (a chart may be
+    /// half updated), and it keeps working: the dropped handles address nothing, the host functions are kept, and
+    /// the next load gets a new handle.
+    #[test]
+    fn a_panic_is_an_error_and_drops_the_documents() {
+        let spec = r#"{"series": [{"type": "line", "values": [1, 2, 3]}],
+            "yAxes": [{"type": "axis", "labeler": "@boom"}]}"#;
+        api::reset().unwrap();
+        api::register_function("boom", |_| panic!("a host function failed")).unwrap();
+        let other = api::load(r#"{"series": [{"type": "column", "values": [1, 2]}]}"#, false).unwrap();
+        let doc = api::load(spec, false).unwrap();
+        let h = api::charts(doc).unwrap()[0];
+        api::resize(h, 600.0, 400.0).unwrap();
+        let err = api::measure(h).unwrap_err();
+        assert!(!err.not_ported);
+        assert!(err.message.starts_with("the engine panicked: a host function failed"), "{err}");
+
+        // every document went, the panicking one and the others
+        assert!(api::charts(doc).unwrap_err().message.contains("no document"));
+        assert!(api::charts(other).unwrap_err().message.contains("no document"));
+        assert!(api::measure(h).unwrap_err().message.contains("no chart"));
+        // the engine works: a new load gets a new handle, and the registry kept the function
+        let again = api::load(r#"{"series": [{"type": "line", "values": [1, 2, 3]}]}"#, false).unwrap();
+        assert!(again > doc);
+        let h2 = api::charts(again).unwrap()[0];
+        api::resize(h2, 600.0, 400.0).unwrap();
+        api::measure(h2).unwrap();
+        assert!(api::frame(h2, |f| f.len()).unwrap().is_some());
+        assert!(api::unregister_function("boom").unwrap());
         api::reset().unwrap();
     }
 }
