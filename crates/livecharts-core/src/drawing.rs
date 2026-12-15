@@ -1901,7 +1901,7 @@ impl Ctx<'_> {
         let mid_x = b.0 + bw / 2.0;
         let mid_y = b.1 + bh / 2.0;
         self.rec.translate(-mid_x, -mid_y);
-        let id = self.rec.static_path(1, &star_commands());
+        let id = self.rec.static_path(1, star_commands());
         let p = self.skia_state();
         self.rec.draw_path(&p, id);
         self.rec.restore();
@@ -2307,10 +2307,15 @@ pub const STAR_SVG: &str = "M11.0137 2.76683C11.379 1.89022 12.6208 1.89022 12.9
 13.875L2.38859 9.8029C1.72328 9.13758 2.19448 8 3.13538 8H8.16658C8.57028 8 8.93438 7.75726 9.08965 \
 7.38462L11.0137 2.76683Z";
 
-fn star_commands() -> Vec<f32> {
-    let mut c = vec![verb::SVG, STAR_SVG.len() as f32];
-    c.extend(STAR_SVG.encode_utf16().map(|u| u as f32));
-    c
+static STAR_COMMANDS: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+
+/// The star's path commands (the SVG text), built once.
+fn star_commands() -> &'static [f32] {
+    STAR_COMMANDS.get_or_init(|| {
+        let mut c = vec![verb::SVG, STAR_SVG.len() as f32];
+        c.extend(STAR_SVG.encode_utf16().map(|u| u as f32));
+        c
+    })
 }
 
 static STAR_BOUNDS: std::sync::OnceLock<(f32, f32, f32, f32)> = std::sync::OnceLock::new();
