@@ -631,6 +631,13 @@ impl SeriesContext {
     }
 }
 
+/// "dataLabel": the labels' program and the LabelGeometry properties set on every label when its point is measured.
+#[derive(Default)]
+pub struct DataLabel {
+    pub program: Option<Rc<crate::program::Program>>,
+    pub translate: Option<Pt>,
+}
+
 /// A series' GeometrySvg: an SVG path (a VariableSVGPathGeometry's), or the program of the spec's DrawnGeometry
 /// (the oracle passes the program's text as the GeometrySvg). `Rc`: parsed once, immutable, shared with the visuals
 /// (ARCHITECTURE.md, shared immutable values).
@@ -712,6 +719,9 @@ pub struct Series {
     pub geometry_svg: Option<GeometrySvg>,
     /// Series._geometrySvgChanged: the measure gives the visuals the new GeometrySvg (then it is false again).
     pub geometry_svg_changed: bool,
+    /// The spec's "dataLabel" (oracle Ext.Labels.cs): the data labels are DrawnLabelGeometry, set up when their
+    /// point is measured.
+    pub data_label: Option<Box<DataLabel>>,
     pub data_padding: (f32, f32),
     // column
     pub rx: f64,
@@ -975,6 +985,7 @@ impl Series {
             marker: None,
             geometry_svg: None,
             geometry_svg_changed: false,
+            data_label: None,
             data_padding: match kind {
                 SeriesKind::Line | SeriesKind::StepLine => (0.5, 1.0),
                 // HorizontalBarSeries: (1, 0)
@@ -1886,6 +1897,16 @@ impl Series {
     /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
     /// visual takes the point's transition).
     pub(crate) fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
+        if let Some(d) = &self.data_label {
+            // LabelTypes.Attach's PointMeasured handler: label.Program = program, then the properties
+            if let Some(label) = sc.points[point].label {
+                let lm = &mut sc.geoms[label];
+                lm.label_mut().program = d.program.clone();
+                if let Some(t) = d.translate {
+                    lm.set_translate(t);
+                }
+            }
+        }
         if !self.point_style.is_empty() {
             self.apply_point_style(sc, point);
         }

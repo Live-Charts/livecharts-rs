@@ -1888,6 +1888,26 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 s.data_labels_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
                 "dataLabelsFormatter"
             }
+            "dataLabel" => {
+                let mut d = crate::series::DataLabel::default();
+                for (name, y) in obj(x)? {
+                    match name.as_str() {
+                        "draw" => d.program = Some(std::rc::Rc::new(crate::program::Program::parse(y, fx)?)),
+                        "translateTransform" => {
+                            let a = y.as_arr().filter(|a| a.len() == 2).ok_or("'translateTransform' is [x, y]")?;
+                            d.translate =
+                                Some(crate::motion::Pt::new(num(&a[0], name)? as f32, num(&a[1], name)? as f32));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "dataLabel '{name}' is not in the Rust port yet (draw, translateTransform)"
+                            ))
+                        }
+                    }
+                }
+                s.data_label = Some(Box::new(d));
+                continue;
+            }
             "pointStyle" => {
                 s.point_style.clear();
                 for (name, t) in obj(x)? {

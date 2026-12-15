@@ -226,6 +226,8 @@ pub struct LabelState {
     blobs: Option<Rc<BlobArray>>,
     key: Option<(String, u32, [u32; 4], u32)>,
     prev_paint: Option<PaintId>,
+    /// The spec's DrawnLabelGeometry ("dataLabel": {"draw": [...]}): drawn by a program instead of as text.
+    pub program: Option<Rc<Program>>,
 }
 
 /// One geometry. The motion properties of every kind live here; a kind only reads its own.
@@ -371,6 +373,7 @@ impl Geom {
                     blobs: None,
                     key: None,
                     prev_paint: None,
+                    program: None,
                 })),
                 Kind::PopUp => KindState::PopUp(Box::new(PopUpState {
                     wedge: 15.0,
@@ -2180,7 +2183,22 @@ impl Ctx<'_> {
             Kind::Vector => self.draw_vector(g),
             Kind::StepVector => self.draw_step_vector(g),
             Kind::Band => self.draw_band(g),
-            Kind::Label => self.draw_label(g),
+            Kind::Label => match self.sc.geoms[g].label_ref().program.clone() {
+                // DrawnLabelGeometry.Draw: Program.Run(context, X, Y, 0, 0, text, textSize)
+                Some(program) => {
+                    let (x, y) = self.sc.xy(g);
+                    let gm = &mut self.sc.geoms[g];
+                    let size = gm.text_size() as f64;
+                    let text = crate::expr::Val::str(&gm.label_ref().text);
+                    self.run_program(
+                        &program,
+                        [x, y, 0.0, 0.0],
+                        &[("text", text), ("textSize", crate::expr::Val::Num(size))],
+                        &[],
+                    );
+                }
+                None => self.draw_label(g),
+            },
             Kind::Stack => self.draw_stack(g),
             Kind::Absolute => {
                 // CoreAbsoluteLayout.Draw: the children where they are
