@@ -191,18 +191,26 @@ jobs:
           path: artifacts/lvc
 
       - name: Build the Win2D painter and the headless smoke test
-        run: dotnet build hosts/win2d/LiveChartsRs.Win2D.Smoke -c Release -p:LvcNativeDir="$PWD/artifacts/lvc"
+        run: dotnet build hosts/win2d/LiveChartsRs.Win2D.Smoke -c Release -p:LvcNativeDir="$(cygpath -m "$PWD/artifacts/lvc")"
 
+      # twice: with DirectWrite as the text host (what an app uses), then with the oracle's text table and
+      # its fonts, where the buffers must equal the references and the PNGs are diffed against the oracle's
       - name: The Win2D painter, headless (software device)
         run: |
           set -o pipefail
           exe=$(find hosts/win2d/LiveChartsRs.Win2D.Smoke/bin/Release -name LiveChartsRs.Win2D.Smoke.exe | head -1)
-          "$exe" --corpus corpus --references artifacts/references --world artifacts/references/world.geojson \
-            --out artifacts/win2d --report win2d-report.md | tee smoke.txt
+          refs=artifacts/references
+          "$exe" --text dwrite --corpus corpus --world $refs/world.geojson --out artifacts/win2d --report win2d-report.md | tee smoke.txt
+          "$exe" --text table --fonts oracle/fonts --corpus corpus --references $refs --world $refs/world.geojson \
+            --out artifacts/win2d --report win2d-report.md | tee -a smoke.txt
           { echo "### The Win2D painter, headless"; echo; cat win2d-report.md; echo; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the WinUI sample app (build only)
-        run: dotnet build hosts/win2d/LiveChartsRs.Win2D.Sample -c Release -p:Platform=x64 -p:LvcNativeDir="$PWD/artifacts/lvc"
+        run: |
+          dotnet build hosts/win2d/LiveChartsRs.Win2D.Sample -c Release -p:Platform=x64 \
+            -p:LvcNativeDir="$(cygpath -m "$PWD/artifacts/lvc")" -p:WorldGeoJson="$(cygpath -m "$PWD/artifacts/references/world.geojson")"
+          app=$(find hosts/win2d/LiveChartsRs.Win2D.Sample/bin -name LiveChartsRs.Win2D.Sample.exe | head -1)
+          test -f "$(dirname "$app")/lvc.dll" && test -f "$(dirname "$app")/specs/world.geojson"
 
       - name: Sizes
         run: |
@@ -214,7 +222,7 @@ jobs:
             echo "| file | bytes |"; echo "|---|---:|"
             echo "| LiveChartsRs.Win2D.dll (painter, DirectWrite text host, WinUI control) | $(size "$lib") |"
             echo "| lvc.dll | $(size artifacts/lvc/lvc.dll) |"
-            echo "| sample app folder (framework-dependent, Windows App SDK not self-contained) | $(du -sb "$app" | cut -f1) |"
+            echo "| sample app folder (unpackaged; .NET framework-dependent, Windows App SDK self-contained) | $(du -sb "$app" | cut -f1) |"
             echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
