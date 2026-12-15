@@ -85,3 +85,6 @@ cargo run --profile bench-native -p conformance -- leak --references artifacts/r
 
 `expected-leaks.tsv` lists the cases that do not return to their baseline yet, with the reason. CI fails when a case
 outside the list leaks, and when a listed case stops leaking (remove its line). PLAN.md step 4b empties it.
+
+`conformance ownership <dir>...` counts `Rc`, `RefCell`, `Cell`, `Weak`, `Arc`, `Mutex` and `thread_local!` in the
+engine's sources (outside comments, strings and tests); the report shows the base's and the head's counts.

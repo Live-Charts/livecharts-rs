@@ -15,6 +15,8 @@
 //!       charts whose data, series and pointer change for a long time. With --expected, fails (exit 1) on any
 //!       difference from the expected-leaks list (a case outside it that does not return to its baseline, or a
 //!       listed case that does now).
+//!   conformance ownership <source dir>... [--out <file>]
+//!       Counts the shared-ownership and interior-mutability types in the engine's sources (ownership.rs).
 //!   conformance size --wasm <file> --glue <file> --out <file>
 //!   conformance report --head <results.json> [--base ..] [--dotnet ..] [--dotnet-aot ..] [--rust-head ..] [--rust-base ..]
 //!                      [--size-head ..] [--size-base ..] --out <comment.md> [--fail-on-regression]
@@ -24,6 +26,7 @@ mod bench;
 mod drive;
 mod formats;
 mod leak;
+mod ownership;
 mod refs;
 mod report;
 mod table;
@@ -83,6 +86,7 @@ fn main() {
         Some("run") => run(&args),
         Some("bench") => bench(&args),
         Some("leak") => leak_test(&args),
+        Some("ownership") => ownership(&args),
         Some("specs") => {
             for s in passing(&read_json(args.get("--passing")).unwrap_or_else(|| fail("--passing <results.json>"))) {
                 println!("{s}");
@@ -92,7 +96,7 @@ fn main() {
         Some("size") => size(&args),
         Some("report") => report(&args),
         _ => {
-            eprintln!("usage: conformance run|bench|specs|leak|size|report (see src/main.rs)");
+            eprintln!("usage: conformance run|bench|specs|leak|ownership|size|report (see src/main.rs)");
             2
         }
     };
@@ -336,6 +340,19 @@ fn leak_test(args: &Args) -> i32 {
         }
         1
     }
+}
+
+fn ownership(args: &Args) -> i32 {
+    let dirs = args.positional();
+    if dirs.is_empty() {
+        fail("conformance ownership <source dir>... [--out <file>]");
+    }
+    let v = ownership::count(&dirs.iter().map(PathBuf::from).collect::<Vec<_>>());
+    println!("{v}");
+    if let Some(out) = args.get("--out") {
+        std::fs::write(out, v.to_string() + "\n").unwrap_or_else(|e| fail(e));
+    }
+    0
 }
 
 fn brotli_size(data: &[u8]) -> usize {
