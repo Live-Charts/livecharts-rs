@@ -57,6 +57,7 @@ mod page {
             capacity: i32,
         ) -> i32;
         pub fn lvc_js_now() -> f64;
+        pub fn lvc_js_has_family(family: *const u16, length: i32) -> i32;
     }
 
     /// The page's text functions (the glue implements them with Module.lvcText: canvas measureText).
@@ -92,6 +93,9 @@ mod page {
         }
         fn now_ms(&self) -> f64 {
             unsafe { lvc_js_now() }
+        }
+        fn has_family(&self, family: &[u16]) -> bool {
+            unsafe { lvc_js_has_family(family.as_ptr(), family.len() as i32) != 0 }
         }
     }
 }

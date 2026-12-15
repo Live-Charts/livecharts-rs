@@ -10,6 +10,7 @@ pub struct TableHost {
     default_family: String,
     metrics: HashMap<String, [f32; 5]>,
     shapes: HashMap<String, Vec<i32>>,
+    families: HashMap<String, bool>,
     misses: RefCell<Vec<String>>,
 }
 
@@ -31,10 +32,17 @@ impl TableHost {
                 s.as_array().into_iter().flatten().map(|x| x.as_i64().unwrap_or(0) as i32).collect(),
             );
         }
+        let families = v["families"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, b)| (k.clone(), b.as_bool() == Some(true)))
+            .collect();
         Ok(TableHost {
             default_family: v["defaultFamily"].as_str().unwrap_or("").to_string(),
             metrics,
             shapes,
+            families,
             misses: RefCell::new(Vec::new()),
         })
     }
@@ -86,6 +94,17 @@ impl Host for TableHost {
     fn now_ms(&self) -> f64 {
         0.0 // the conformance driver always controls the clock
     }
+
+    fn has_family(&self, family: &[u16]) -> bool {
+        let f = String::from_utf16_lossy(family);
+        match self.families.get(&f) {
+            Some(b) => *b,
+            None => {
+                self.miss(format!("family {f:?}"));
+                false
+            }
+        }
+    }
 }
 
 /// A host that shares one table with the runner (the engine owns its host box; the runner reads the misses).
@@ -103,5 +122,8 @@ impl Host for Shared {
     }
     fn now_ms(&self) -> f64 {
         self.0.now_ms()
+    }
+    fn has_family(&self, family: &[u16]) -> bool {
+        self.0.has_family(family)
     }
 }

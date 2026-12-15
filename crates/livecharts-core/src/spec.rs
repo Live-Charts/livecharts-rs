@@ -57,7 +57,7 @@ pub fn parse_color(s: &str) -> R<Color> {
 }
 
 /// A paint value: null, a color string, or {"type": "solid", "color", "strokeThickness", "strokeCap",
-/// "pathEffect"} (the path effect a {"type": "dash", "array", "phase"}).
+/// "pathEffect", "fontFamily"} (the path effect a {"type": "dash", "array", "phase"}).
 fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>> {
     let (color, thickness) = match v {
         Json::Null => return Ok(None),
@@ -67,7 +67,8 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
                 return Err(format!("'{what}': only solid paints are in the Rust port yet"));
             }
             for (k, _) in obj(v)? {
-                if !["type", "color", "strokeThickness", "strokeCap", "pathEffect"].contains(&k.as_str()) {
+                if !["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"].contains(&k.as_str())
+                {
                     return Err(format!("'{what}': paint property '{k}' is not in the Rust port yet"));
                 }
             }
@@ -93,6 +94,16 @@ fn paint(v: &Json, style: u8, what: &str) -> R<Option<Rc<crate::drawing::Paint>>
             Some("square") => 2,
             _ => return Err("'strokeCap' must be butt, round or square".into()),
         });
+    }
+    match v.get("fontFamily") {
+        None => {}
+        // SkiaPaint.FontFamily: SKTypeface = null, or FromFamilyName(family, SKTypeface.Default.FontStyle)
+        Some(Json::Null) => *p.typeface.borrow_mut() = None,
+        Some(Json::Str(family)) => {
+            let d = crate::text::default_typeface();
+            *p.typeface.borrow_mut() = Some(crate::text::from_family_name(family, d.weight, d.width, d.slant));
+        }
+        Some(_) => return Err(format!("'{what}': 'fontFamily' must be a family name")),
     }
     match v.get("pathEffect") {
         None | Some(Json::Null) => {}

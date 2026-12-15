@@ -1278,11 +1278,11 @@ impl Labeler {
 
 /// new TTextGeometry { Text, TextSize, RotateTransform, Padding, Paint }.Measure(): the blob size, rotated; an
 /// empty text measures (0, 0).
-pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, _paint: &Rc<Paint>) -> (f32, f32) {
+pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, paint: &Rc<Paint>) -> (f32, f32) {
     if text_.is_empty() {
         return (0.0, 0.0);
     }
-    let tf = text::default_typeface();
+    let tf = paint.typeface();
     let b = text::blob_array(text_, &tf, size, padding, f32::MAX);
     crate::drawing::rotated_size(b.width, b.height, rotation)
 }

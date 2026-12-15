@@ -208,9 +208,27 @@ impl Recorder {
         let id = self.next_id;
         self.next_id += 1;
         self.typefaces.insert(tf.id, id);
-        // origin Default (0), the request (weight 400, width 5, upright, no codepoint, no name), then the resolved style
-        self.add(&[op::TYPEFACE, id as f32, 0.0, 400.0, 5.0, 0.0, 0.0]);
-        self.add_text(&[]);
+        // the origin (Default 0, FromFamilyName 1), the request (the default's is weight 400, width 5, upright, no
+        // codepoint, no name; FromFamilyName asks for the style it resolves to, no codepoint), then the resolved style
+        match &tf.request {
+            None => {
+                self.add(&[op::TYPEFACE, id as f32, 0.0, 400.0, 5.0, 0.0, 0.0]);
+                self.add_text(&[]);
+            }
+            Some(name) => {
+                self.add(&[
+                    op::TYPEFACE,
+                    id as f32,
+                    tf.origin as f32,
+                    tf.weight as f32,
+                    tf.width as f32,
+                    tf.slant as f32,
+                    0.0,
+                ]);
+                let n: Vec<u16> = name.encode_utf16().collect();
+                self.add_text(&n);
+            }
+        }
         self.add(&[tf.weight as f32, tf.width as f32, tf.slant as f32]);
         let fam: Vec<u16> = tf.family.encode_utf16().collect();
         self.add_text(&fam);

@@ -43,6 +43,7 @@
       return n;
     },
     lvc_js_now: () => performance.now(),
+    lvc_js_has_family: (family, length) => (M.lvcText.hasFamily(str(family, length)) ? 1 : 0),
   };
 
   // ActionThrottler: one timer per chart while one is waiting

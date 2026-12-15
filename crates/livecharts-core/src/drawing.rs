@@ -308,7 +308,7 @@ impl Geom {
         if !changed || ls.text.is_empty() {
             return ls.blobs.clone().unwrap_or_else(|| Rc::new(BlobArray::default()));
         }
-        let tf = text::default_typeface();
+        let tf = ls.paint.as_ref().map(|p| p.typeface()).unwrap_or_else(text::default_typeface);
         let b = Rc::new(text::blob_array(&ls.text, &tf, text_size, padding, ls.max_width));
         ls.blobs = Some(b.clone());
         ls.key = Some(key);
@@ -518,6 +518,8 @@ pub struct Paint {
     pub stroke_cap: Cell<u8>,
     /// SkiaPaint.PathEffect (dashes only); the native effect is keyed by the paint.
     pub path_effect: RefCell<Option<Rc<DashEffect>>>,
+    /// SkiaPaint.SKTypeface (null = the fallback, the default typeface).
+    pub typeface: RefCell<Option<Rc<text::Typeface>>>,
     pub geometries: RefCell<NetMap<u32, Rc<Geom>>>,
     skia: Cell<Option<SkiaState>>,
 }
@@ -535,6 +537,7 @@ impl Paint {
             stroke_miter: Motion::new(0.0),
             stroke_cap: Cell::new(0),
             path_effect: RefCell::new(None),
+            typeface: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
         })
@@ -552,11 +555,17 @@ impl Paint {
             stroke_miter: Motion::new(0.0),
             stroke_cap: Cell::new(0),
             path_effect: RefCell::new(None),
+            typeface: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
         });
         p.add_geometry(g);
         p
+    }
+
+    /// SkiaPaint.GetSKTypeface(): the paint's typeface, or the fallback (the default typeface).
+    pub fn typeface(&self) -> Rc<text::Typeface> {
+        self.typeface.borrow().clone().unwrap_or_else(text::default_typeface)
     }
 
     pub fn add_geometry(&self, g: &Rc<Geom>) {
