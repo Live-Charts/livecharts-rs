@@ -1,11 +1,15 @@
 //! CoreAxis (cartesian, the built-in renderer): limits, ticks (Extensions.GetTick / EnsureMinSeparators),
-//! the possible label sizes, the scaler (Measure/Scaler) and the separators, ticks and labels it draws.
+//! the possible label sizes, the scaler (Measure/Scaler) and what it draws: the name, the separators and
+//! sub-separators, the ticks and sub-ticks, the ticks path, the zero line and the (rotated) labels; custom
+//! separators, the labelers (named labels, templates, the logarithmic, date-time and time-span axes) and the
+//! axis positions.
 
 use crate::chart::{Bounds, ChartState};
 use crate::drawing::{Align, Geom, Kind, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR};
 use crate::format;
 use crate::motion::{Motion, Padding};
 use crate::netset::NetMap;
+use crate::template::{Template, Value};
 use crate::text;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,7 +26,9 @@ pub struct Separator {
     pub id: u32,
     pub value: f64,
     pub separator: Option<Rc<Geom>>,
+    pub subseparators: Option<Vec<Rc<Geom>>>,
     pub tick: Option<Rc<Geom>>,
+    pub subticks: Option<Vec<Rc<Geom>>>,
     pub label: Option<Rc<Geom>>,
 }
 
@@ -38,7 +44,12 @@ pub struct Axis {
     pub spec_id: Option<String>,
     // properties (spec / theme)
     pub name: Option<String>,
-    pub labels: Option<Vec<String>>,
+    pub name_text_size: f64,
+    pub name_padding: Padding,
+    pub labels: Option<Rc<Vec<String>>>,
+    pub labeler: Labeler,
+    pub custom_separators: Option<Vec<f64>>,
+    pub log_base: Option<f64>,
     pub min_step: f64,
     pub force_step_to_min: bool,
     pub min_separators: i32,
@@ -57,9 +68,16 @@ pub struct Axis {
     pub name_paint: Option<Rc<Paint>>,
     pub labels_paint: Option<Rc<Paint>>,
     pub separators_paint: Option<Rc<Paint>>,
+    pub subseparators_paint: Option<Rc<Paint>>,
+    pub subseparators_count: i32,
     pub ticks_paint: Option<Rc<Paint>>,
+    pub subticks_paint: Option<Rc<Paint>>,
+    pub zero_paint: Option<Rc<Paint>>,
+    pub draw_ticks_path: bool,
     pub user_set: Vec<&'static str>,
     pub themed: bool,
+    /// The paints replaced since the last measure (ChartElement._deletingTasks, RemoveOldPaints).
+    pub deleting: Vec<Rc<Paint>>,
     // engine state
     pub orientation: Orientation,
     pub xo: f32,
@@ -74,6 +92,9 @@ pub struct Axis {
     animatable_max: Option<Motion<f64>>,
     empty_animatable: Cell<bool>,
     separators: NetMap<String, Separator>,
+    name_geometry: Option<Rc<Geom>>,
+    zero_line: Option<Rc<Geom>>,
+    ticks_path: Option<Rc<Geom>>,
     pub is_visible: bool,
 }
 
@@ -178,7 +199,12 @@ impl Axis {
         Axis {
             spec_id: None,
             name: None,
+            name_text_size: 20.0,
+            name_padding: Padding::all(5.0),
             labels: None,
+            labeler: Labeler::Default,
+            custom_separators: None,
+            log_base: None,
             min_step: 0.0,
             force_step_to_min: false,
             min_separators: 3,
@@ -197,9 +223,15 @@ impl Axis {
             name_paint: None,
             labels_paint: None,
             separators_paint: None,
+            subseparators_paint: None,
+            subseparators_count: 3,
             ticks_paint: None,
+            subticks_paint: None,
+            zero_paint: None,
+            draw_ticks_path: false,
             user_set: Vec::new(),
             themed: false,
+            deleting: Vec::new(),
             orientation: Orientation::Unknown,
             xo: 0.0,
             yo: 0.0,
@@ -213,7 +245,40 @@ impl Axis {
             animatable_max: None,
             empty_animatable: Cell::new(true),
             separators: NetMap::new(),
+            name_geometry: None,
+            zero_line: None,
+            ticks_path: None,
             is_visible: true,
+        }
+    }
+
+    /// ICartesianAxis.SetLogBase (the LogarithmicAxis constructor): MinStep 1, the labeler base^value as "N2".
+    pub fn set_log_base(&mut self, base: f64) {
+        self.min_step = 1.0;
+        self.labeler = Labeler::Log(base);
+        self.log_base = Some(base);
+    }
+
+    /// SetPaintProperty: the replaced paint is removed from the canvas after the next measure (RemoveOldPaints).
+    pub fn replace_paint(slot: &mut Option<Rc<Paint>>, new: Option<Rc<Paint>>, deleting: &mut Vec<Rc<Paint>>) {
+        let same = match (&*slot, &new) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = slot.take() {
+            deleting.push(old);
+        }
+        *slot = new;
+    }
+
+    /// ChartElement.RemoveOldPaints.
+    pub fn remove_old_paints(&mut self, st: &mut ChartState) {
+        for p in self.deleting.drain(..) {
+            st.canvas.remove_task(&p);
         }
     }
 
@@ -261,7 +326,7 @@ impl Axis {
             self.min_step = 1.0;
             return Labeler::Named(l.clone());
         }
-        Labeler::Default
+        self.labeler.clone()
     }
 
     pub fn possible_max_label_size(&mut self) -> (f32, f32) {
@@ -293,8 +358,10 @@ impl Axis {
         if max - min == 0.0 {
             return size;
         }
-        for i in enumerate_separators(min, max, s) {
-            let m = measure_label(&labeler.label(i), self.text_size as f32, self.padding, &paint);
+        let r = self.labels_rotation as f32;
+        for i in self.enumerate_separators(min, max, s) {
+            // labeler(i): unlike the other calls, not guarded (a labeler that throws fails the measure in C#)
+            let m = measure_label(&labeler.label(i), self.text_size as f32, self.padding, r, &paint);
             size = (if size.0 > m.0 { size.0 } else { m.0 }, if size.1 > m.1 { size.1 } else { m.1 });
         }
         size
@@ -359,9 +426,12 @@ impl Axis {
         (tick * unit, magnitude * unit)
     }
 
-    /// GetNameLabelSize: no name in this slice's axes unless the spec gives one (not ported: name labels).
+    /// GetNameLabelSize: the name measured with its size, padding and rotation (-90 on a Y axis).
     pub fn get_name_label_size(&self) -> (f32, f32) {
-        (0.0, 0.0)
+        let Some(paint) = &self.name_paint else { return (0.0, 0.0) };
+        let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) else { return (0.0, 0.0) };
+        let r = if self.orientation == Orientation::X { 0.0 } else { -90.0 };
+        measure_label(name, self.name_text_size as f32, self.name_padding, r, paint)
     }
 
     /// GetPossibleSize.
@@ -382,8 +452,9 @@ impl Axis {
         let start = (min / s).trunc() * s;
         let mut w = 0f32;
         let mut h = 0f32;
-        for i in enumerate_separators(start, max, s) {
-            let m = measure_label(&labeler.label(i), ts, self.padding, &paint);
+        let r = self.labels_rotation as f32;
+        for i in self.enumerate_separators(start, max, s) {
+            let m = measure_label(&labeler.try_label(i), ts, self.padding, r, &paint);
             if m.0 > w {
                 w = m.0;
             }
@@ -472,10 +543,14 @@ impl Axis {
             xoo = if self.position_start { self.xo } else { control.0 - self.xo };
         }
         let label_text_size = self.text_size as f32;
+        let r = self.labels_rotation as f32;
+        let has_rotation = r.abs() > 0.01;
         let has_active_paint = self.name_paint.is_some()
             || self.separators_paint.is_some()
             || self.labels_paint.is_some()
-            || self.ticks_paint.is_some();
+            || self.ticks_paint.is_some()
+            || self.subticks_paint.is_some()
+            || self.subseparators_paint.is_some();
         let (mut txco, mut tyco, mut sxco, mut syco) = (0f32, 0f32, 0f32, 0f32);
         let uw = scale.measure_in_pixels(self.unit_width);
         if !self.ticks_at_center && self.orientation == Orientation::X {
@@ -502,26 +577,38 @@ impl Axis {
         // ---- InitializePaints
         if let Some(p) = &self.name_paint {
             if p.zindex.get() == 0.0 {
-                p.zindex.set(-1.0);
+                p.zindex.set(-1.0); // PaintConstants.AxisNamePaintZIndex
             }
             st.canvas.add_task(p, ZONE_NO_CLIP);
         }
         if let Some(p) = &self.labels_paint {
             if p.zindex.get() == 0.0 {
-                p.zindex.set(-0.9);
+                p.zindex.set(-0.9); // AxisLabelsPaintZIndex
             }
             st.canvas.add_task(p, ZONE_NO_CLIP);
         }
+        if let Some(p) = &self.subseparators_paint {
+            if p.zindex.get() == 0.0 {
+                p.zindex.set(-1.0); // AxisSubseparatorsPaintZIndex
+            }
+            st.canvas.add_task(p, ZONE_DRAW_MARGIN);
+        }
         if let Some(p) = &self.separators_paint {
             if p.zindex.get() == 0.0 {
-                p.zindex.set(-1.0);
+                p.zindex.set(-1.0); // AxisSeparatorsPaintZIndex
             }
             st.canvas.add_task(p, ZONE_DRAW_MARGIN);
         }
         let axis_zone = if self.orientation == Orientation::X { ZONE_X_CROSSHAIR } else { ZONE_Y_CROSSHAIR };
         if let Some(p) = &self.ticks_paint {
             if p.zindex.get() == 0.0 {
-                p.zindex.set(-0.8);
+                p.zindex.set(-0.8); // AxisTicksPaintZIndex
+            }
+            st.canvas.add_task(p, axis_zone);
+        }
+        if let Some(p) = &self.subticks_paint {
+            if p.zindex.get() == 0.0 {
+                p.zindex.set(-0.85); // AxisSubticksPaintZIndex
             }
             st.canvas.add_task(p, axis_zone);
         }
@@ -539,6 +626,8 @@ impl Axis {
             xoo,
             yoo,
             label_text_size,
+            labels_rotation: r,
+            has_rotation,
             has_active_paint,
             txco,
             tyco,
@@ -546,11 +635,110 @@ impl Axis {
             syco,
         };
 
+        if self.name.is_some() && self.name_paint.is_some() {
+            self.draw_name(animation, &ctx);
+        }
+        if let (Some(p), Some(g)) = (&self.name_paint, &self.name_geometry) {
+            p.add_geometry(g);
+        }
+        self.ensure_zero_line(st, &ctx, animation);
+        self.ensure_ticks_path(&ctx, animation);
+
         let mut measured: Vec<u32> = Vec::new();
-        for i in enumerate_separators(start, max, s) {
+        for i in self.enumerate_separators(start, max, s) {
             self.measure_separator_at_value(i, &labeler, &mut measured, &ctx, animation);
         }
         self.collect_orphan_separators(&measured, &ctx, &labeler);
+    }
+
+    /// DrawName: the name label, centered on the draw margin (rotated -90 on a Y axis).
+    fn draw_name(&mut self, animation: crate::motion::Anim, ctx: &MeasureCtx) {
+        let mut is_new = false;
+        if self.name_geometry.is_none() {
+            let g = Geom::new(Kind::Label);
+            g.set_text_size(self.name_text_size as f32);
+            g.with_label(|l| {
+                l.h_align = Align::Middle;
+                l.v_align = Align::Middle;
+            });
+            g.animate_all(animation);
+            self.name_geometry = Some(g);
+            is_new = true;
+        }
+        let g = self.name_geometry.clone().unwrap();
+        g.set_padding(self.name_padding);
+        let name = self.name.clone().unwrap_or_default();
+        let paint = self.name_paint.clone();
+        g.with_label(|l| {
+            l.text = name;
+            l.paint = paint;
+        });
+        g.set_text_size(self.name_text_size as f32);
+        let nd = self.name_desired_size;
+        if self.orientation == Orientation::X {
+            g.set_x((ctx.lxi + ctx.lxj) * 0.5);
+            g.set_y(nd.y + nd.h * 0.5);
+        } else {
+            g.set_rotate(-90.0);
+            g.set_x(nd.x + nd.w * 0.5);
+            g.set_y((ctx.lyi + ctx.lyj) * 0.5);
+        }
+        if is_new {
+            g.complete_transition_all();
+        }
+    }
+
+    /// EnsureZeroLine: a separator at the value 0.
+    fn ensure_zero_line(&mut self, st: &mut ChartState, ctx: &MeasureCtx, animation: crate::motion::Anim) {
+        let Some(p) = self.zero_paint.clone() else { return };
+        let (x, y) = if self.orientation == Orientation::X {
+            (ctx.scale.to_pixels(0.0), ctx.yoo)
+        } else {
+            (ctx.xoo, ctx.scale.to_pixels(0.0))
+        };
+        if p.zindex.get() == 0.0 {
+            p.zindex.set(-0.95); // AxisZeroPaintZIndex
+        }
+        st.canvas.add_task(&p, ZONE_DRAW_MARGIN);
+        if self.zero_line.is_none() {
+            let g = Geom::new(Kind::Line);
+            g.animate_all(animation);
+            self.update_separator(&g, x, y, ctx, UpdateMode::UpdateAndComplete);
+            self.zero_line = Some(g);
+        }
+        let g = self.zero_line.clone().unwrap();
+        p.add_geometry(&g);
+        self.update_separator(&g, x, y, ctx, UpdateMode::Update);
+    }
+
+    /// EnsureTicksPath: the axis line the ticks hang from (DrawTicksPath).
+    fn ensure_ticks_path(&mut self, ctx: &MeasureCtx, animation: crate::motion::Anim) {
+        let Some(p) = self.ticks_paint.clone() else { return };
+        if self.draw_ticks_path {
+            if self.ticks_path.is_none() {
+                let g = Geom::new(Kind::Line);
+                g.animate_all(animation);
+                self.ticks_path = Some(g);
+            }
+            let g = self.ticks_path.clone().unwrap();
+            p.add_geometry(&g);
+            if self.orientation == Orientation::X {
+                let yp = ctx.yoo + self.size.1 * 0.5 * if self.position_start { -1.0 } else { 1.0 };
+                g.set_x(ctx.lxi);
+                g.set_x1(ctx.lxj);
+                g.set_y(yp);
+                g.set_y1(yp);
+            } else {
+                let xp = ctx.xoo + self.size.0 * 0.5 * if self.position_start { 1.0 } else { -1.0 };
+                g.set_x(xp);
+                g.set_x1(xp);
+                g.set_y(ctx.lyi);
+                g.set_y1(ctx.lyj);
+            }
+            g.complete_transition_all();
+        } else if let Some(g) = &self.ticks_path {
+            p.remove_geometry(g);
+        }
     }
 
     fn measure_separator_at_value(
@@ -563,7 +751,7 @@ impl Axis {
     ) {
         let is_outside = i < ctx.min || i > ctx.max;
         let key = format::default_label(i - 1.0 + 1.0);
-        let label_content = if is_outside { String::new() } else { labeler.label(i - 1.0 + 1.0) };
+        let label_content = if is_outside { String::new() } else { labeler.try_label(i - 1.0 + 1.0) };
         let (x, y, xc, yc);
         if self.orientation == Orientation::X {
             x = ctx.scale.to_pixels(i);
@@ -579,10 +767,19 @@ impl Axis {
         if !self.separators.contains(&key) {
             self.separators.add(
                 key.clone(),
-                Separator { id: crate::drawing::next_id(), value: i, separator: None, tick: None, label: None },
+                Separator {
+                    id: crate::drawing::next_id(),
+                    value: i,
+                    separator: None,
+                    subseparators: None,
+                    tick: None,
+                    subticks: None,
+                    label: None,
+                },
             );
         }
         let (sxco, syco, txco, tyco) = (ctx.sxco, ctx.syco, ctx.txco, ctx.tyco);
+        let count = self.subseparators_count;
 
         // new visuals: created at the actual (animated) scale and completed there, transparent
         let has_sep = self.separators.get(&key).unwrap().separator.is_some();
@@ -592,29 +789,89 @@ impl Axis {
             self.update_separator(&g, xc + sxco, yc + syco, ctx, UpdateMode::UpdateAndComplete);
             self.sep_mut(&key).separator = Some(g);
         }
+        let subs_len = self.separators.get(&key).unwrap().subseparators.as_ref().map(|v| v.len() as i32);
+        if self.subseparators_paint.is_some() && self.show_separator_lines && subs_len != Some(count) {
+            // DetachSubseparators, InitializeSubseparators
+            if let (Some(old), Some(p)) = (&self.separators.get(&key).unwrap().subseparators, &self.subseparators_paint)
+            {
+                for g in old {
+                    p.remove_geometry(g);
+                }
+            }
+            let subs = new_lines(count, animation);
+            self.update_subseparators(
+                &subs,
+                &ctx.actual_scale,
+                ctx.step,
+                xc + sxco,
+                yc + syco,
+                ctx,
+                UpdateMode::UpdateAndComplete,
+            );
+            self.sep_mut(&key).subseparators = Some(subs);
+        }
         let has_tick = self.separators.get(&key).unwrap().tick.is_some();
         if self.ticks_paint.is_some() && !has_tick {
             let g = Geom::new(Kind::Line);
             g.animate_all(animation);
-            self.update_tick(&g, 6.0, xc + txco, yc + tyco, UpdateMode::UpdateAndComplete);
+            self.update_tick(&g, TICK_LENGTH, xc + txco, yc + tyco, UpdateMode::UpdateAndComplete);
             self.sep_mut(&key).tick = Some(g);
+        }
+        let subticks_len = self.separators.get(&key).unwrap().subticks.as_ref().map(|v| v.len() as i32);
+        if self.subticks_paint.is_some() && count > 0 && subticks_len != Some(count) {
+            if let (Some(old), Some(p)) = (&self.separators.get(&key).unwrap().subticks, &self.subticks_paint) {
+                for g in old {
+                    p.remove_geometry(g);
+                }
+            }
+            let subs = new_lines(count, animation);
+            self.update_subticks(
+                &subs,
+                &ctx.actual_scale,
+                ctx.step,
+                xc + txco,
+                yc + tyco,
+                UpdateMode::UpdateAndComplete,
+            );
+            self.sep_mut(&key).subticks = Some(subs);
         }
         let has_label = self.separators.get(&key).unwrap().label.is_some();
         if self.labels_paint.is_some() && !has_label {
+            // IntializeLabel
             let g = Geom::new(Kind::Label);
             g.set_text_size(ctx.label_text_size);
+            if ctx.has_rotation {
+                g.set_rotate(ctx.labels_rotation);
+            }
             g.animate_xy_opacity(animation);
-            self.update_label(&g, xc, yc, labeler.label(i - 1.0 + 1.0), UpdateMode::UpdateAndComplete);
+            let text = labeler.try_label(i - 1.0 + 1.0);
+            self.update_label(&g, xc, yc, text, ctx, UpdateMode::UpdateAndComplete);
             self.sep_mut(&key).label = Some(g);
         }
 
         let sep = self.separators.get(&key).unwrap();
-        let (sep_g, tick_g, label_g, sep_id) = (sep.separator.clone(), sep.tick.clone(), sep.label.clone(), sep.id);
+        let (sep_g, subs_g, tick_g, subticks_g, label_g, sep_id) = (
+            sep.separator.clone(),
+            sep.subseparators.clone(),
+            sep.tick.clone(),
+            sep.subticks.clone(),
+            sep.label.clone(),
+            sep.id,
+        );
         if let (Some(p), Some(g)) = (&self.separators_paint, &sep_g) {
             if self.show_separator_lines {
                 p.add_geometry(g);
             } else {
                 p.remove_geometry(g);
+            }
+        }
+        if let (Some(p), Some(subs)) = (&self.subseparators_paint, &subs_g) {
+            for g in subs {
+                if self.show_separator_lines {
+                    p.add_geometry(g);
+                } else {
+                    p.remove_geometry(g);
+                }
             }
         }
         if let (Some(p), Some(g)) = (&self.labels_paint, &label_g) {
@@ -623,14 +880,26 @@ impl Axis {
         if let (Some(p), Some(g)) = (&self.ticks_paint, &tick_g) {
             p.add_geometry(g);
         }
+        if let (Some(p), Some(subs)) = (&self.subticks_paint, &subticks_g) {
+            for g in subs {
+                p.add_geometry(g);
+            }
+        }
         if let Some(g) = &sep_g {
             self.update_separator(g, x + sxco, y + syco, ctx, UpdateMode::Update);
         }
+        if let Some(subs) = &subs_g {
+            // y + tyco (not syco), as LiveCharts does
+            self.update_subseparators(subs, &ctx.scale, ctx.step, x + sxco, y + tyco, ctx, UpdateMode::Update);
+        }
         if let Some(g) = &tick_g {
-            self.update_tick(g, 6.0, x + txco, y + tyco, UpdateMode::Update);
+            self.update_tick(g, TICK_LENGTH, x + txco, y + tyco, UpdateMode::Update);
+        }
+        if let Some(subs) = &subticks_g {
+            self.update_subticks(subs, &ctx.scale, ctx.step, x + txco, y + tyco, UpdateMode::Update);
         }
         if let Some(g) = &label_g {
-            self.update_label(g, x, y + tyco, label_content, UpdateMode::Update);
+            self.update_label(g, x, y + tyco, label_content, ctx, UpdateMode::Update);
             g.set_opacity(if is_outside { 0.0 } else { 1.0 });
         }
         if ctx.has_active_paint && !measured.contains(&sep_id) {
@@ -651,7 +920,13 @@ impl Axis {
                 continue;
             }
             let value = sep.value;
-            let (sg, tg, lg) = (sep.separator.clone(), sep.tick.clone(), sep.label.clone());
+            let (sg, subs, tg, subticks, lg) = (
+                sep.separator.clone(),
+                sep.subseparators.clone(),
+                sep.tick.clone(),
+                sep.subticks.clone(),
+                sep.label.clone(),
+            );
             let (x, y) = if self.orientation == Orientation::X {
                 (ctx.scale.to_pixels(value), ctx.yoo)
             } else {
@@ -660,11 +935,33 @@ impl Axis {
             if let Some(g) = &sg {
                 self.update_separator(g, x + ctx.sxco, y + ctx.syco, ctx, UpdateMode::UpdateAndRemove);
             }
+            if let Some(subs) = &subs {
+                self.update_subseparators(
+                    subs,
+                    &ctx.scale,
+                    ctx.step,
+                    x + ctx.sxco,
+                    y + ctx.syco,
+                    ctx,
+                    UpdateMode::UpdateAndRemove,
+                );
+            }
             if let Some(g) = &tg {
-                self.update_tick(g, 6.0, x + ctx.txco, y + ctx.tyco, UpdateMode::UpdateAndRemove);
+                self.update_tick(g, TICK_LENGTH, x + ctx.txco, y + ctx.tyco, UpdateMode::UpdateAndRemove);
+            }
+            if let Some(subs) = &subticks {
+                self.update_subticks(
+                    subs,
+                    &ctx.scale,
+                    ctx.step,
+                    x + ctx.txco,
+                    y + ctx.tyco,
+                    UpdateMode::UpdateAndRemove,
+                );
             }
             if let Some(g) = &lg {
-                self.update_label(g, x, y + ctx.tyco, labeler.label(value - 1.0 + 1.0), UpdateMode::UpdateAndRemove);
+                let text = labeler.try_label(value - 1.0 + 1.0);
+                self.update_label(g, x, y + ctx.tyco, text, ctx, UpdateMode::UpdateAndRemove);
             }
             self.separators.remove(&k);
         }
@@ -704,21 +1001,131 @@ impl Axis {
         set_update_mode(tick, mode);
     }
 
-    fn update_label(&self, label: &Geom, mut x: f32, y: f32, text: String, mode: UpdateMode) {
-        // no rotation in this slice (LabelsRotation 0)
+    /// GetSubdivisionStep: (j + 1) / (count + 1), or on a logarithmic axis max(0, 1 + log_base(that)).
+    fn subdivision_step(&self, j: i32) -> f64 {
+        let kl = (j + 1) as f64 / (self.subseparators_count + 1) as f64;
+        match self.log_base {
+            None => kl,
+            Some(b) => crate::expr::net_max(0.0, 1.0 + crate::expr::log_base(kl, b)),
+        }
+    }
+
+    /// GetSubdivisionOffset: a logarithmic subdivision walks down from the upper value when the axis values grow
+    /// against the walk (a Y axis unless inverted, an inverted X axis).
+    fn subdivision_offset(&self, s: f64, step: f64) -> f64 {
+        let walks_down = (self.orientation == Orientation::Y) != self.is_inverted;
+        if self.log_base.is_some() && walks_down {
+            s - s * step
+        } else {
+            s * step
+        }
+    }
+
+    fn update_subseparators(
+        &self,
+        subs: &[Rc<Geom>],
+        scale: &Scaler,
+        s: f64,
+        x: f32,
+        y: f32,
+        ctx: &MeasureCtx,
+        mode: UpdateMode,
+    ) {
+        for (j, g) in subs.iter().enumerate() {
+            let step = self.subdivision_step(j as i32);
+            let offset = scale.measure_in_pixels(self.subdivision_offset(s, step));
+            let (xs, ys) = if self.orientation == Orientation::X { (offset, 0.0) } else { (0.0, offset) };
+            self.update_separator(g, x + xs, y + ys, ctx, mode);
+        }
+    }
+
+    fn update_subticks(&self, subs: &[Rc<Geom>], scale: &Scaler, s: f64, x: f32, y: f32, mode: UpdateMode) {
+        for (j, g) in subs.iter().enumerate() {
+            let mut k = 0.5f32;
+            let kl = (j as i32 + 1) as f64 / (self.subseparators_count + 1) as f64;
+            if (kl - 0.5f32 as f64).abs() < 0.01 {
+                k += 0.25;
+            }
+            let step = self.subdivision_step(j as i32);
+            let offset = scale.measure_in_pixels(self.subdivision_offset(s, step));
+            let (xs, ys) = if self.orientation == Orientation::X { (offset, 0.0) } else { (0.0, offset) };
+            self.update_tick(g, TICK_LENGTH * k, x + xs, y + ys, mode);
+        }
+    }
+
+    /// UpdateLabel: the alignment by position (LabelsAlignment is not ported: always the default), and the
+    /// offsets of a rotated label.
+    fn update_label(&self, label: &Geom, mut x: f32, mut y: f32, text: String, ctx: &MeasureCtx, mode: UpdateMode) {
+        const TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
+        let has_rotation = ctx.has_rotation;
+        let mut actual = ctx.labels_rotation;
         label.with_label(|l| l.lines_alignment = Align::Start);
+        // the label's size before the rotation (new TTextGeometry { TextSize, Padding, Text, Paint }.Measure())
+        let not_rotated_height = |text: &str| -> f64 {
+            let paint = self.labels_paint.as_ref().unwrap();
+            measure_label(text, self.text_size as f32, self.padding, 0.0, paint).1 as f64
+        };
         if self.orientation == Orientation::Y {
-            let end = self.position_start; // LabelsAlignment null: Start position -> Align.End
-            if !end {
+            actual %= 180.0;
+            if actual < 0.0 {
+                actual += 360.0;
+            }
+            if actual > 90.0 && actual < 180.0 {
+                actual += 180.0;
+            }
+            if actual > 180.0 && actual < 270.0 {
+                actual += 180.0;
+            }
+            // LabelsAlignment null: a Start axis aligns its labels at the End
+            let align_start = !self.position_start;
+            if align_start {
+                if has_rotation && self.labels_paint.is_some() {
+                    let rhx = ((90.0 - actual) as f64 * TO_RADIANS).cos() * not_rotated_height(&text);
+                    x += (rhx * 0.5f32 as f64).abs() as f32;
+                }
                 x -= self.labels_desired_size.w * 0.5;
                 label.with_label(|l| l.h_align = Align::Start);
             } else {
+                if has_rotation && self.labels_paint.is_some() {
+                    let rhx = ((90.0 - actual) as f64 * TO_RADIANS).cos() * not_rotated_height(&text);
+                    x -= (rhx * 0.5f32 as f64).abs() as f32;
+                }
                 x += self.labels_desired_size.w * 0.5;
                 label.with_label(|l| l.h_align = Align::End);
             }
         }
         if self.orientation == Orientation::X {
-            label.with_label(|l| l.h_align = Align::Middle);
+            actual %= 180.0;
+            if actual < 0.0 {
+                actual += 180.0;
+            }
+            if actual >= 90.0 {
+                actual -= 180.0;
+            }
+            let align_start = self.position_start;
+            if align_start {
+                if has_rotation && self.labels_paint.is_some() {
+                    let rhx = ((90.0 - actual) as f64 * TO_RADIANS).sin() * not_rotated_height(&text);
+                    y += (rhx * 0.5f32 as f64).abs() as f32;
+                }
+                if has_rotation {
+                    y -= self.labels_desired_size.h * 0.5;
+                    label.with_label(|l| l.h_align = if actual < 0.0 { Align::End } else { Align::Start });
+                } else {
+                    label.with_label(|l| l.h_align = Align::Middle);
+                }
+            } else {
+                if has_rotation && self.labels_paint.is_some() {
+                    let rhx = ((90.0 - actual) as f64 * TO_RADIANS).sin() * not_rotated_height(&text);
+                    y -= (rhx * 0.5f32 as f64).abs() as f32;
+                }
+                if has_rotation {
+                    y += self.labels_desired_size.h * 0.5;
+                    label.with_label(|l| l.h_align = if actual < 0.0 { Align::Start } else { Align::End });
+                } else {
+                    label.with_label(|l| l.h_align = Align::Middle);
+                }
+            }
         }
         let paint = self.labels_paint.clone();
         label.with_label(|l| {
@@ -729,8 +1136,32 @@ impl Axis {
         label.set_padding(self.padding);
         label.set_x(x);
         label.set_y(y);
+        if has_rotation {
+            label.set_rotate(actual);
+        }
         set_update_mode(label, mode);
     }
+
+    /// CoreAxis.EnumerateSeparators: the custom separators, or from start - step to end + step.
+    pub fn enumerate_separators(&self, start: f64, end: f64, step: f64) -> Vec<f64> {
+        if let Some(c) = &self.custom_separators {
+            return c.clone();
+        }
+        enumerate_separators(start, end, step)
+    }
+}
+
+const TICK_LENGTH: f32 = 6.0;
+
+/// SubseparatorsCount new line geometries (InitializeSubseparators / InitializeSubticks: Animate each).
+fn new_lines(count: i32, animation: crate::motion::Anim) -> Vec<Rc<Geom>> {
+    (0..count.max(0))
+        .map(|_| {
+            let g = Geom::new(Kind::Line);
+            g.animate_all(animation);
+            g
+        })
+        .collect()
 }
 
 fn set_update_mode(g: &Geom, mode: UpdateMode) {
@@ -752,7 +1183,6 @@ struct MeasureCtx {
     actual_scale: Scaler,
     min: f64,
     max: f64,
-    #[allow(dead_code)]
     step: f64,
     lxi: f32,
     lxj: f32,
@@ -761,6 +1191,8 @@ struct MeasureCtx {
     xoo: f32,
     yoo: f32,
     label_text_size: f32,
+    labels_rotation: f32,
+    has_rotation: bool,
     has_active_paint: bool,
     txco: f32,
     tyco: f32,
@@ -768,7 +1200,7 @@ struct MeasureCtx {
     syco: f32,
 }
 
-/// CoreAxis.EnumerateSeparators (no custom separators in this slice).
+/// CoreAxis.EnumerateSeparators without custom separators.
 pub fn enumerate_separators(start: f64, end: f64, step: f64) -> Vec<f64> {
     let relative_end = end - start;
     let mut out = Vec::new();
@@ -783,35 +1215,76 @@ pub fn enumerate_separators(start: f64, end: f64, step: f64) -> Vec<f64> {
     out
 }
 
+/// An axis' Labeler (Func<double, string>).
+#[derive(Clone)]
 pub enum Labeler {
+    /// Labelers.Default.
     Default,
-    Named(Vec<String>),
+    /// Labelers.BuildNamedLabeler(Labels).
+    Named(Rc<Vec<String>>),
+    /// A template labeler (the spec's "labeler").
+    Template(Rc<Template>),
+    /// SetLogBase: Math.Pow(base, value).ToString("N2").
+    Log(f64),
+    /// DateTimeAxis: formatter(value.AsDate()).
+    DateTime(Rc<Template>),
+    /// TimeSpanAxis: formatter(value.AsTimeSpan()).
+    TimeSpan(Rc<Template>),
 }
 
+/// DateTime.MaxValue.Ticks.
+const MAX_DATE_TICKS: i64 = 3_155_378_975_999_999_999;
+
 impl Labeler {
-    pub fn label(&self, v: f64) -> String {
+    /// The labeler's text, or the error the C# delegate would throw.
+    pub fn label_or_error(&self, v: f64) -> Result<String, String> {
         match self {
-            Labeler::Default => format::default_label(v),
+            Labeler::Default => Ok(format::default_label(v)),
             Labeler::Named(labels) => {
                 let index = v as i32; // (int)value truncates toward zero
-                if index < 0 || index > labels.len() as i32 - 1 {
+                Ok(if index < 0 || index > labels.len() as i32 - 1 {
                     String::new()
                 } else {
                     labels[index as usize].clone()
+                })
+            }
+            Labeler::Template(t) => t.eval(Value::Num(v)),
+            Labeler::Log(base) => Ok(format::number(base.powf(v), 2)),
+            Labeler::DateTime(t) => {
+                // LiveCharts.AsDate: new DateTime((long)ticks), 0 when negative
+                let ticks = if v < 0.0 { 0 } else { v as i64 };
+                if ticks > MAX_DATE_TICKS {
+                    return Err("ticks out of the DateTime range".into());
                 }
+                t.eval(Value::Date(ticks))
+            }
+            Labeler::TimeSpan(t) => {
+                let ticks = if v < 0.0 { 0 } else { v as i64 };
+                t.eval(Value::Span(ticks))
             }
         }
     }
+
+    /// labeler(value), unguarded (GetPossibleMaxLabelSize): an error is taken as an empty text here.
+    pub fn label(&self, v: f64) -> String {
+        self.label_or_error(v).unwrap_or_default()
+    }
+
+    /// TryGetLabelOrLogError: an empty text when the labeler throws.
+    pub fn try_label(&self, v: f64) -> String {
+        self.label_or_error(v).unwrap_or_default()
+    }
 }
 
-/// new TTextGeometry { Text, TextSize, Padding, Paint }.Measure(): an empty text measures (0, 0).
-pub fn measure_label(text_: &str, size: f32, padding: Padding, _paint: &Rc<Paint>) -> (f32, f32) {
+/// new TTextGeometry { Text, TextSize, RotateTransform, Padding, Paint }.Measure(): the blob size, rotated; an
+/// empty text measures (0, 0).
+pub fn measure_label(text_: &str, size: f32, padding: Padding, rotation: f32, _paint: &Rc<Paint>) -> (f32, f32) {
     if text_.is_empty() {
         return (0.0, 0.0);
     }
     let tf = text::default_typeface();
     let b = text::blob_array(text_, &tf, size, padding, f32::MAX);
-    (b.width, b.height)
+    crate::drawing::rotated_size(b.width, b.height, rotation)
 }
 
 pub fn text_paint(c: crate::motion::Color) -> Rc<Paint> {

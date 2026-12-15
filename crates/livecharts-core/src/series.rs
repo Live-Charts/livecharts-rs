@@ -31,6 +31,10 @@ pub enum ModelKind {
     WeightedPoint,
     /// SpecModel: an object read through the series mapping.
     Object,
+    /// DateTimePoint (a Model::Point at the date's ticks).
+    DateTimePoint,
+    /// TimeSpanPoint (a Model::Point at the span's ticks).
+    TimeSpanPoint,
 }
 
 /// The state of an IChartEntity model.

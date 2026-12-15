@@ -28,8 +28,10 @@ pub mod json;
 pub mod motion;
 pub mod netset;
 pub mod recorder;
+pub mod section;
 pub mod series;
 pub mod spec;
+pub mod template;
 pub mod text;
 
 use chart::Chart;
@@ -37,8 +39,8 @@ use recorder::Recorder;
 use std::cell::RefCell;
 
 pub struct Document {
-    pub charts: Vec<usize>,                       // chart handles
-    pub ids: Vec<(String, usize, Option<usize>)>, // spec id -> (chart handle, series index or None for the chart)
+    pub charts: Vec<usize>,                      // chart handles
+    pub ids: Vec<(String, usize, spec::Target)>, // spec id -> (chart handle, the object in the chart)
 }
 
 #[derive(Default)]

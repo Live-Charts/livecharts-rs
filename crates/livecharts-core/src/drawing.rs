@@ -201,6 +201,14 @@ impl Geom {
         self.translate.set(v, &self.valid);
         self.has_transform.set(true);
     }
+    pub fn rotate(&self) -> f32 {
+        self.rotate.get(&self.valid)
+    }
+    /// RotateTransform (OnRotateTransformChanged: any set marks the transform).
+    pub fn set_rotate(&self, v: f32) {
+        self.rotate.set(v, &self.valid);
+        self.has_transform.set(true);
+    }
 
     fn all_motions_f32(&self) -> [&Motion<f32>; 11] {
         [
@@ -249,6 +257,14 @@ impl Geom {
     pub fn animate_all(&self, a: Anim) {
         self.set_transition_all(Some(a));
         self.complete_transition_all();
+    }
+
+    /// Animate(animation, X, Y): the section labels.
+    pub fn animate_xy(&self, a: Anim) {
+        for m in [&self.x, &self.y] {
+            m.set_anim(Some(a));
+            m.finish();
+        }
     }
 
     /// Animate(animation, X, Y, Opacity): the axis labels.
@@ -305,7 +321,7 @@ impl Geom {
         match self.kind {
             Kind::Label => {
                 let b = self.blob_array();
-                (b.width, b.height) // GetRotatedSize(0) returns the size as it is
+                rotated_size(b.width, b.height, self.rotate())
             }
             Kind::Line => ((self.x1() - self.x()).abs(), (self.y1() - self.y()).abs()),
             Kind::Vector | Kind::StepVector => (0.0, 0.0),
@@ -460,6 +476,32 @@ struct SkiaState {
     stroke_width: f32,
     antialias: bool,
     miter: f32,
+    cap: u8,
+}
+
+/// DashEffect (SkiaSharpView's PathEffect): the dash intervals and the phase.
+pub struct DashEffect {
+    pub intervals: Vec<f32>,
+    pub phase: f32,
+}
+
+impl DashEffect {
+    /// SKPathEffect.CreateDash is null for an invalid pattern (fewer than 2 or an odd number of intervals, a
+    /// negative or non-finite interval, or a sum that is not positive).
+    fn is_valid(&self) -> bool {
+        let n = self.intervals.len();
+        if n < 2 || n & 1 != 0 {
+            return false;
+        }
+        let mut sum = 0f32;
+        for &i in &self.intervals {
+            if i < 0.0 || !i.is_finite() {
+                return false;
+            }
+            sum += i;
+        }
+        sum > 0.0 && sum.is_finite()
+    }
 }
 
 /// SolidColorPaint (or a DrawnTask when `drawn_task`).
@@ -472,6 +514,10 @@ pub struct Paint {
     pub color: Motion<Color>,
     pub stroke_thickness: Motion<f32>,
     pub stroke_miter: Motion<f32>,
+    /// SKStrokeCap: 0 butt, 1 round, 2 square.
+    pub stroke_cap: Cell<u8>,
+    /// SkiaPaint.PathEffect (dashes only); the native effect is keyed by the paint.
+    pub path_effect: RefCell<Option<Rc<DashEffect>>>,
     pub geometries: RefCell<NetMap<u32, Rc<Geom>>>,
     skia: Cell<Option<SkiaState>>,
 }
@@ -487,6 +533,8 @@ impl Paint {
             color: Motion::new(color),
             stroke_thickness: Motion::new(stroke_thickness),
             stroke_miter: Motion::new(0.0),
+            stroke_cap: Cell::new(0),
+            path_effect: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
         })
@@ -502,6 +550,8 @@ impl Paint {
             color: Motion::new(Color::default()),
             stroke_thickness: Motion::new(1.0),
             stroke_miter: Motion::new(0.0),
+            stroke_cap: Cell::new(0),
+            path_effect: RefCell::new(None),
             geometries: RefCell::new(NetMap::new()),
             skia: Cell::new(None),
         });
@@ -545,8 +595,10 @@ impl Paint {
             stroke_width: 0.0,
             antialias: false,
             miter: 4.0,
+            cap: 0,
         });
         s.antialias = true;
+        s.cap = self.stroke_cap.get();
         s.miter = self.stroke_miter.get(&self.valid);
         s.stroke_width = self.stroke_thickness.get(&self.valid);
         if let Some(e) = element {
@@ -566,16 +618,22 @@ impl Paint {
         self.skia.set(Some(s));
     }
 
-    fn state(&self) -> PaintState {
+    /// The SKPaint as CommandBuffer.UsePaint reads it (its path effect defined in the frame on first use).
+    fn state(&self, rec: &mut Recorder) -> PaintState {
         let s = self.skia.get().unwrap();
+        let path_effect = match &*self.path_effect.borrow() {
+            Some(e) if e.is_valid() => rec.dash_effect(self.id, &e.intervals, e.phase),
+            _ => -1,
+        };
         PaintState {
             style: s.style,
             color: s.color,
             stroke_width: s.stroke_width,
-            cap: 0,
+            cap: s.cap,
             join: 0,
             miter: s.miter,
             antialias: s.antialias,
+            path_effect,
         }
     }
 
@@ -699,8 +757,8 @@ impl Ctx<'_> {
         self.active_skia = Some(paint.clone());
     }
 
-    fn skia_state(&self) -> PaintState {
-        self.active_skia.as_ref().unwrap().state()
+    fn skia_state(&mut self) -> PaintState {
+        self.active_skia.as_ref().unwrap().state(self.rec)
     }
 
     fn draw(&mut self, g: &Rc<Geom>) {
@@ -969,7 +1027,7 @@ impl Ctx<'_> {
         let ray = y + rva;
         let pad = g.padding.get(&g.valid);
         let content_width = w - pad.l - pad.r;
-        let state = PaintState { ..paint.state() };
+        let state = paint.state(self.rec);
         for pb in blobs.blobs.iter() {
             if pb.is_new_line {
                 continue;
@@ -988,22 +1046,98 @@ impl Ctx<'_> {
     }
 }
 
-/// BuildTransform: translate, rotate and scale about the transform origin (the slice uses translate only;
-/// rotation/scale/skew are not ported).
+/// LvcSize.GetRotatedSize(degrees).
+pub fn rotated_size(width: f32, height: f32, degrees: f32) -> (f32, f32) {
+    if degrees.abs() < 0.001 {
+        return (width, height);
+    }
+    const TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
+    let mut degrees = degrees % 360.0;
+    if degrees < 0.0 {
+        degrees += 360.0;
+    }
+    if degrees > 180.0 {
+        degrees = 360.0 - degrees;
+    }
+    if degrees > 90.0 && degrees <= 180.0 {
+        degrees = 180.0 - degrees;
+    }
+    let r = degrees as f64 * TO_RADIANS;
+    let w = (r.cos() * width as f64 + r.sin() * height as f64) as f32;
+    let h = (r.sin() * width as f64 + r.cos() * height as f64) as f32;
+    (w, h)
+}
+
+const IDENTITY: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/// SkMatrix::computeTypeMask, the bits the shim's Concat reads (translate 1, scale 2, affine 4, perspective 8).
+fn type_mask(m: &[f32; 9]) -> u8 {
+    if m[6] != 0.0 || m[7] != 0.0 || m[8] != 1.0 {
+        return 15;
+    }
+    let mut mask = 0;
+    if m[2] != 0.0 || m[5] != 0.0 {
+        mask |= 1;
+    }
+    if m[1] != 0.0 || m[3] != 0.0 {
+        mask |= 4 | 2;
+    } else if m[0] != 1.0 || m[4] != 1.0 {
+        mask |= 2;
+    }
+    mask
+}
+
+/// SKMatrix.Concat(a, b) = a * b, as the oracle's shim computes it (SkMatrix::setConcat of Skia m88: the
+/// scale/translate fast path, else the double-precision products; perspective is not used here).
+pub fn concat(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
+    let (at, bt) = (type_mask(a), type_mask(b));
+    if (at | bt) & (4 | 8) == 0 {
+        return [a[0] * b[0], 0.0, a[0] * b[2] + a[2], 0.0, a[4] * b[4], a[4] * b[5] + a[5], 0.0, 0.0, 1.0];
+    }
+    let mam = |a: f32, b: f32, c: f32, d: f32| (a as f64 * b as f64 + c as f64 * d as f64) as f32;
+    [
+        mam(a[0], b[0], a[1], b[3]),
+        mam(a[0], b[1], a[1], b[4]),
+        mam(a[0], b[2], a[1], b[5]) + a[2],
+        mam(a[3], b[0], a[4], b[3]),
+        mam(a[3], b[1], a[4], b[4]),
+        mam(a[3], b[2], a[4], b[5]) + a[5],
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+/// SKMatrix.CreateRotationDegrees(degrees, pivotX, pivotY).
+fn rotation_degrees(degrees: f32, px: f32, py: f32) -> [f32; 9] {
+    if degrees == 0.0 {
+        return IDENTITY;
+    }
+    let radians = degrees * (std::f64::consts::PI as f32 / 180.0);
+    let sin = (radians as f64).sin() as f32;
+    let cos = (radians as f64).cos() as f32;
+    let c = 1.0 - cos;
+    [cos, -sin, sin * py + c * px, sin, cos, -sin * px + c * py, 0.0, 0.0, 1.0]
+}
+
+/// BuildTransform: translate, then rotate about the transform origin (scale and skew are not ported: no spec
+/// of the ported steps sets them).
 fn build_transform(g: &Geom) -> [f32; 9] {
-    let (_mw, _mh) = g.measure();
-    let _o = g.origin.get(&g.valid);
-    let _p = (g.x(), g.y());
-    let mut m = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let mut m = IDENTITY;
     let t = g.translate.get(&g.valid);
     if t.x != 0.0 || t.y != 0.0 {
-        // SKMatrix.Concat(identity, CreateTranslation(t)): exact
-        m[2] = t.x;
-        m[5] = t.y;
+        // concat(IDENTITY, translation) takes the scale/translate fast path: 1 * t + 0
+        m[2] = t.x + 0.0;
+        m[5] = t.y + 0.0;
     }
-    let _r = g.rotate.get(&g.valid);
-    let _s = g.scale.get(&g.valid);
-    let _k = g.skew.get(&g.valid);
+    let r = g.rotate.get(&g.valid);
+    if r.abs() > 0.0 {
+        // the transform origin needs the measured size only when there is a rotation
+        let (mw, mh) = g.measure();
+        let o = g.origin.get(&g.valid);
+        let origin = (g.x() + mw * o.x, g.y() + mh * o.y);
+        m = concat(&m, &rotation_degrees(r, origin.0, origin.1));
+    }
     m
 }
 

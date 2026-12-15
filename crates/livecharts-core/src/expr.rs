@@ -1,7 +1,8 @@
 //! The numeric part of the spec's expression language (oracle/LiveChartsSpec/Expr.cs): number literals, names
-//! with member access (`index`, `model.population`), unary minus, `* / %`, `+ -` and parentheses, evaluated in
-//! double as Expr.Num does. Mappings and the point animation delay use it; the rest of the language (text,
-//! calls, comparisons, templates) is step 3 and is rejected when a spec is loaded.
+//! with member access (`index`, `model.population`), unary minus, `* / %`, `+ -`, parentheses and the numeric
+//! functions (`log`, `pow`, `abs`, `sqrt`, `floor`, `ceil`, `min`, `max`), evaluated in double as Expr.Num does.
+//! Mappings, the point animation delay and the templates' parts (template.rs) use it; the rest of the language
+//! (text, comparisons, the other functions) is step 3 and is rejected when a spec is loaded.
 
 use crate::json::Json;
 
@@ -13,6 +14,20 @@ pub enum Expr {
     Name(String, Option<String>),
     Neg(Box<Expr>),
     Bin(u8, Box<Expr>, Box<Expr>),
+    Call(Func, Vec<Expr>),
+}
+
+/// The numeric functions of Expr.Call that this port has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Func {
+    Abs,
+    Floor,
+    Ceil,
+    Sqrt,
+    Pow,
+    Log,
+    Min,
+    Max,
 }
 
 /// A value an expression reads: a number, or null (Expr.Num(null) is NaN).
@@ -133,7 +148,10 @@ impl Parser<'_> {
                 self.pos += 1;
             }
             let name = &self.text[st..self.pos];
-            if matches!(name, "true" | "false" | "null") || self.peek() == b'(' {
+            if self.peek() == b'(' {
+                return self.call(name);
+            }
+            if matches!(name, "true" | "false" | "null") {
                 return Err(self.unsupported());
             }
             let (head, rest) = match name.split_once('.') {
@@ -143,6 +161,86 @@ impl Parser<'_> {
             return Ok(Expr::Name(head, rest));
         }
         Err(self.unsupported())
+    }
+
+    /// A call: the function's arguments, `(a, b, ...)`.
+    fn call(&mut self, name: &str) -> R<Expr> {
+        let (f, arity): (Func, &[usize]) = match name {
+            "abs" => (Func::Abs, &[1]),
+            "floor" => (Func::Floor, &[1]),
+            "ceil" => (Func::Ceil, &[1]),
+            "sqrt" => (Func::Sqrt, &[1]),
+            "pow" => (Func::Pow, &[2]),
+            "log" => (Func::Log, &[1, 2]),
+            "min" => (Func::Min, &[2]),
+            "max" => (Func::Max, &[2]),
+            _ => return Err(format!("the function '{name}' in '{}' is step 3 (expressions)", self.text)),
+        };
+        self.pos += 1; // (
+        let mut args = Vec::new();
+        if self.peek() == b')' {
+            self.pos += 1;
+        } else {
+            loop {
+                args.push(self.add()?);
+                match self.peek() {
+                    b',' => self.pos += 1,
+                    b')' => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return Err(self.unsupported()),
+                }
+            }
+        }
+        if !arity.contains(&args.len()) {
+            return Err(format!("'{name}' takes {arity:?} arguments in '{}'", self.text));
+        }
+        Ok(Expr::Call(f, args))
+    }
+}
+
+/// Math.Log(a, newBase) (.NET): NaN checks, then Log(a) / Log(newBase).
+pub fn log_base(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if b == 1.0 {
+        return f64::NAN;
+    }
+    if a != 1.0 && (b == 0.0 || b == f64::INFINITY) {
+        return f64::NAN;
+    }
+    a.ln() / b.ln()
+}
+
+/// Math.Min(double, double) (.NET): NaN wins, -0 is less than +0.
+pub fn net_min(a: f64, b: f64) -> f64 {
+    if a != b && !a.is_nan() {
+        return if a < b { a } else { b };
+    }
+    if a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+
+/// Math.Max(double, double) (.NET): NaN wins, +0 is greater than -0.
+pub fn net_max(a: f64, b: f64) -> f64 {
+    if a != b {
+        if !a.is_nan() {
+            return if b < a { a } else { b };
+        }
+        return a;
+    }
+    if b.is_sign_negative() {
+        a
+    } else {
+        b
     }
 }
 
@@ -174,6 +272,39 @@ impl Expr {
                     _ => x % y, // C# % on doubles is the truncated remainder, as Rust's
                 })
             }
+            Expr::Call(f, args) => {
+                let a = args[0].eval(names)?.num();
+                let b = match args.get(1) {
+                    Some(e) => Some(e.eval(names)?.num()),
+                    None => None,
+                };
+                Val::Num(match (f, b) {
+                    (Func::Abs, _) => a.abs(),
+                    (Func::Floor, _) => a.floor(),
+                    (Func::Ceil, _) => a.ceil(),
+                    (Func::Sqrt, _) => a.sqrt(),
+                    (Func::Pow, Some(b)) => a.powf(b),
+                    (Func::Log, Some(b)) => log_base(a, b),
+                    (Func::Log, None) => a.ln(),
+                    (Func::Min, Some(b)) => net_min(a, b),
+                    (Func::Max, Some(b)) => net_max(a, b),
+                    _ => f64::NAN,
+                })
+            }
         })
+    }
+
+    /// Expr.Parse(text, start, out end): an expression from `start`, stopping where the expression ends (a
+    /// template's ':' or '}'); returns the expression and the position after it.
+    pub fn parse_at(text: &str, start: usize) -> R<(Expr, usize)> {
+        let mut p = Parser { s: text.as_bytes(), pos: start, text };
+        let e = p.add()?;
+        Ok((e, p.pos))
+    }
+
+    /// Whether the expression is the bare name `value` (a template part that formats the value itself, which may
+    /// be a date or a time span).
+    pub fn is_value(&self) -> bool {
+        matches!(self, Expr::Name(h, None) if h == "value")
     }
 }
