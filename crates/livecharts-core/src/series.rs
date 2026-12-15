@@ -30,6 +30,10 @@ pub enum SeriesKind {
     BoxPlot,
     /// HeatSeries (see [`crate::heat::HeatProps`]).
     Heat,
+    /// TreemapSeries (see [`crate::treemap::TreemapProps`]).
+    Treemap,
+    /// SankeySeries (see [`crate::sankey::SankeyProps`]).
+    Sankey,
 }
 
 /// The data model of a series' values (oracle Data.ModelType): plain numbers, or chart entities.
@@ -59,6 +63,10 @@ pub enum ModelKind {
     ErrorPoint,
     /// ErrorDateTimePoint: Coordinate(date, y) with an x and a y error (a Model::ErrorPoint at the date's ticks).
     ErrorDateTimePoint,
+    /// TreemapNode (a treemap series' nodes; no Coordinate: the series lays them out).
+    TreemapNode,
+    /// SankeyNode (a sankey series' nodes).
+    SankeyNode,
 }
 
 /// The state of an IChartEntity model.
@@ -81,6 +89,10 @@ pub enum Model {
     ErrorValue(Option<f64>, f64, f64),
     /// ErrorPoint and ErrorDateTimePoint (boxed: the largest model).
     ErrorPoint(Box<ErrorModel>),
+    /// TreemapNode: its value, name and children.
+    Treemap(Box<crate::treemap::TreeNode>),
+    /// SankeyNode: its name.
+    Sankey(Option<String>),
 }
 
 /// ErrorPoint's and ErrorDateTimePoint's fields: x (the date's ticks), y and the errors (xi, xj, yi, yj).
@@ -706,7 +718,7 @@ pub struct Series {
     /// so a measure that does not grow the series allocates none of them.
     pub(crate) scratch: LineScratch,
     /// The next point's id (0 is ChartPoint.Empty).
-    next_point_id: u32,
+    pub(crate) next_point_id: u32,
     fill_paths: Vec<GeomId>,
     stroke_paths: Vec<GeomId>,
     /// A range line's low stroke paths (`stroke_paths` are the high ones, `fill_paths` the bands).
@@ -724,6 +736,8 @@ pub enum KindProps {
     Polar(Box<crate::polar::PolarProps>),
     Financial(Box<crate::financial::FinancialProps>),
     Heat(Box<crate::heat::HeatProps>),
+    Treemap(Box<crate::treemap::TreemapProps>),
+    Sankey(Box<crate::sankey::SankeyProps>),
 }
 
 /// IErrorSeries: ShowError and ErrorPaint.
@@ -890,6 +904,8 @@ impl Series {
             "candlesticks" | "ohlc" => (SeriesKind::Financial, false, false, false),
             "box" => (SeriesKind::BoxPlot, false, false, false),
             "heat" => (SeriesKind::Heat, false, false, false),
+            "treemap" => (SeriesKind::Treemap, false, false, false),
+            "sankey" => (SeriesKind::Sankey, false, false, false),
             _ => return None,
         };
         let mut s = Series {
@@ -948,6 +964,8 @@ impl Series {
                 SeriesKind::Column => (0.0, 1.0),
                 SeriesKind::Scatter => (1.0, 1.0),
                 SeriesKind::Pie | SeriesKind::Heat => (0.0, 0.0),
+                // Series' default
+                SeriesKind::Treemap | SeriesKind::Sankey => (0.5, 0.5),
                 SeriesKind::PolarLine => (1.0, 1.5),
                 // Series' default
                 SeriesKind::Financial => (0.5, 0.5),
@@ -978,6 +996,8 @@ impl Series {
                     ..Default::default()
                 })),
                 SeriesKind::Heat => KindProps::Heat(Box::default()),
+                SeriesKind::Treemap => KindProps::Treemap(Box::default()),
+                SeriesKind::Sankey => KindProps::Sankey(Box::default()),
                 _ => KindProps::Cartesian(None),
             },
         };
@@ -1065,6 +1085,11 @@ impl Series {
         for e in self.entities.values() {
             m.point_opt(e.point);
         }
+        match &self.props {
+            KindProps::Treemap(t) => t.trace(m),
+            KindProps::Sankey(k) => k.trace(m),
+            _ => {}
+        }
         self.visual_states.trace(m);
     }
 
@@ -1072,13 +1097,39 @@ impl Series {
     /// collection, which then reaches the points of the ones left through [`Series::trace`].
     pub fn collect_entities(&mut self) {
         let mut marked = Vec::new();
+        // the tree nodes' children are reached from their parents
+        let mut stack: Vec<EntityId> = Vec::new();
         for item in self.values.iter() {
             if let Item::Entity(e) = item {
-                crate::scene::mark(&mut marked, *e);
+                if crate::scene::mark(&mut marked, *e) {
+                    stack.push(*e);
+                }
             }
         }
         if let Some(e) = self.pie_props().and_then(|p| p.ring) {
             crate::scene::mark(&mut marked, e);
+        }
+        // the nodes the treemap's and sankey's maps and links hold (C# references keep them alive)
+        let held: Vec<EntityId> = match &self.props {
+            KindProps::Treemap(t) => t.nodes().collect(),
+            KindProps::Sankey(k) => k.nodes().collect(),
+            _ => Vec::new(),
+        };
+        for e in held {
+            if crate::scene::mark(&mut marked, e) {
+                stack.push(e);
+            }
+        }
+        if self.model == ModelKind::TreemapNode {
+            while let Some(e) = stack.pop() {
+                if let Some(Model::Treemap(n)) = self.entities.get(e).map(|x| &x.model) {
+                    for &c in n.children.iter().flatten().flatten() {
+                        if crate::scene::mark(&mut marked, c) {
+                            stack.push(c);
+                        }
+                    }
+                }
+            }
         }
         self.entities.sweep(&marked);
     }
@@ -1209,8 +1260,24 @@ impl Series {
                     self.financial_mut().down_stroke = Some(crate::axis::stroke_paint(sc, down, 3.0));
                 }
             }
-            // HasRuleForHeatSeries: no rule
-            SeriesKind::Heat => {}
+            // HasRuleForHeatSeries: no rule; a treemap has none either
+            SeriesKind::Heat | SeriesKind::Treemap => {}
+            // HasRuleForSankeySeries
+            SeriesKind::Sankey => {
+                if self.can_set("stroke") {
+                    self.stroke = None;
+                }
+                if self.can_set("fill") {
+                    self.fill = Some(crate::axis::fill_paint(sc, palette));
+                }
+                if self.sankey().link_fill.is_none() && self.can_set("linkFill") {
+                    let p = crate::axis::fill_paint(sc, Color::rgba(palette.r, palette.g, palette.b, 90));
+                    self.sankey_mut().link_fill = Some(p);
+                }
+                if self.show_data_labels && self.can_set("dataLabelsPaint") {
+                    self.data_labels_paint = Some(crate::axis::text_paint(sc, Color::rgb(45, 45, 45)));
+                }
+            }
         }
         // the line, bar and scatter rules: `if (ShowError) ErrorPaint = ...`
         if self.show_error() && self.can_set("errorPaint") {
@@ -1288,6 +1355,8 @@ impl Series {
             SeriesKind::Financial | SeriesKind::BoxPlot => return self.candle_miniature(sc, v),
             // CoreHeatSeries.GetMiniatureGeometry: an empty cell
             SeriesKind::Heat => return sc.geom(Kind::ColoredRect),
+            // CoreTreemapSeries / CoreSankeySeries.GetMiniatureGeometry: a new visual with the series' paints
+            SeriesKind::Treemap | SeriesKind::Sankey => (Kind::RoundRect, self.fill, self.stroke),
         };
         let g = sc.geom(kind);
         sc.set_fill(g, fill);
@@ -1296,7 +1365,7 @@ impl Series {
         gm.set_stroke_thickness(thickness);
         gm.set_width(size);
         gm.set_height(size);
-        if !matches!(self.kind, SeriesKind::Column | SeriesKind::Pie) {
+        if !matches!(self.kind, SeriesKind::Column | SeriesKind::Pie | SeriesKind::Treemap | SeriesKind::Sankey) {
             gm.set_rotate(v_rotate);
         }
         g
@@ -1308,7 +1377,12 @@ impl Series {
             SeriesKind::Line | SeriesKind::StepLine => (true, false),
             SeriesKind::Column if self.horizontal => (false, true),
             SeriesKind::Column | SeriesKind::Financial | SeriesKind::BoxPlot => (true, false),
-            SeriesKind::Scatter | SeriesKind::Pie | SeriesKind::PolarLine | SeriesKind::Heat => (false, false),
+            SeriesKind::Scatter
+            | SeriesKind::Pie
+            | SeriesKind::PolarLine
+            | SeriesKind::Heat
+            | SeriesKind::Treemap
+            | SeriesKind::Sankey => (false, false),
         }
     }
 
@@ -1324,7 +1398,25 @@ impl Series {
         strategy: crate::hover::FindingStrategy,
         now: i64,
     ) -> Vec<PointId> {
-        let mut found: Vec<PointId> = self.fetch(&mut sc.points, now);
+        // CoreTreemapSeries / CoreSankeySeries.FindPointsInPosition: the node points under the pointer (a sankey
+        // keeps the closest one with the "take closest" strategies)
+        let nodes: Option<Vec<PointId>> = match &self.props {
+            KindProps::Treemap(t) => Some(t.points().collect()),
+            KindProps::Sankey(s) => Some(s.points().collect()),
+            _ => None,
+        };
+        let mut found: Vec<PointId> = match nodes {
+            Some(n) => {
+                if self.kind == SeriesKind::Treemap {
+                    let points = &sc.points;
+                    let mut n = n;
+                    n.retain(|&p| points[p].hover_area.is_some_and(|ha| ha.is_pointer_over(pointer, strategy)));
+                    return n;
+                }
+                n
+            }
+            None => self.fetch(&mut sc.points, now),
+        };
         if strategy == crate::hover::FindingStrategy::ExactMatch && self.kind == SeriesKind::Column {
             found.retain(|&p| {
                 let Some(v) = sc.points[p].visual else { return false };
@@ -1381,6 +1473,32 @@ impl Series {
             Some(v) if v.is_finite() => Json::Num(v),
             _ => Json::Null,
         };
+        let Some(item) = usize::try_from(index).ok().and_then(|i| self.values.get(i)) else { return Json::Null };
+        let e = match item {
+            Item::Plain(v) => return num(*v),
+            Item::Null => return Json::Null,
+            Item::Entity(e) => *e,
+        };
+        self.entity_json(e)
+    }
+
+    /// Runtime.ToJson of a point's DataSource: a node of a treemap or sankey series (its point is not at an index
+    /// of the values), else the item at the point's index.
+    pub fn point_model_json(&self, point: PointId, index: i32) -> Json {
+        let node = match &self.props {
+            KindProps::Treemap(t) => t.node_of(point),
+            KindProps::Sankey(s) => s.node_of(point),
+            _ => return self.model_json(index),
+        };
+        node.map(|e| self.entity_json(e)).unwrap_or(Json::Null)
+    }
+
+    /// Runtime.ToJson of an entity: its model's scalar properties (camelCase, in the oracle's reflection order).
+    fn entity_json(&self, e: EntityId) -> Json {
+        let num = |v: Option<f64>| match v {
+            Some(v) if v.is_finite() => Json::Num(v),
+            _ => Json::Null,
+        };
         let date = |t: Option<f64>| match t {
             Some(t) => crate::format::date_time(t as i64, "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffff")
                 .map(Json::Str)
@@ -1388,14 +1506,11 @@ impl Series {
             None => Json::Null,
         };
         let obj = |fields: Vec<(&str, Json)>| Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-        let Some(item) = usize::try_from(index).ok().and_then(|i| self.values.get(i)) else { return Json::Null };
-        let e = match item {
-            Item::Plain(v) => return num(*v),
-            Item::Null => return Json::Null,
-            Item::Entity(e) => *e,
-        };
+        let text = |t: &Option<String>| t.as_ref().map(|t| Json::Str(t.clone())).unwrap_or(Json::Null);
         let Some(entity) = self.entities.get(e) else { return Json::Null };
         match (&entity.model, self.model) {
+            (Model::Treemap(n), _) => obj(vec![("value", num(Some(n.value))), ("name", text(&n.name))]),
+            (Model::Sankey(name), _) => obj(vec![("name", text(name))]),
             (Model::Value(v), _) => obj(vec![("value", num(*v))]),
             (Model::Point(x, y), ModelKind::DateTimePoint) => obj(vec![("dateTime", date(*x)), ("value", num(*y))]),
             (Model::Point(_, y), ModelKind::TimeSpanPoint) => obj(vec![("value", num(*y))]),
@@ -1485,6 +1600,8 @@ impl Series {
                     let i = index as f64;
                     let c = match &e.model {
                         Model::Value(v) => v.map(|v| Coord::xyw(i, v, 0.0)),
+                        // the treemap and sankey series lay their nodes out themselves (never fetched)
+                        Model::Treemap(_) | Model::Sankey(_) => None,
                         Model::Point(x, y) => match (x, y) {
                             (Some(x), Some(y)) => Some(Coord::xyw(*x, *y, 0.0)),
                             _ => None,
@@ -1816,6 +1933,10 @@ impl Series {
         match &self.props {
             KindProps::Financial(_) => self.financial_paints().into_iter().flatten().collect(),
             KindProps::Heat(h) => h.paint.into_iter().collect(),
+            KindProps::Treemap(_) => [self.fill, self.stroke, self.data_labels_paint].into_iter().flatten().collect(),
+            KindProps::Sankey(k) => {
+                [self.fill, self.stroke, k.link_fill, self.data_labels_paint].into_iter().flatten().collect()
+            }
             KindProps::Cartesian(e) => {
                 let error = e.as_ref().and_then(|e| e.paint);
                 [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint, error]
@@ -2177,6 +2298,9 @@ impl Series {
             SeriesKind::Scatter => self.soft_delete_scatter_point(sc, p, primary, secondary),
             SeriesKind::Pie => self.soft_delete_pie_point(sc, p),
             SeriesKind::PolarLine => unreachable!("a polar series soft deletes with its polar scaler"),
+            SeriesKind::Treemap | SeriesKind::Sankey => {
+                unreachable!("a treemap or sankey series has no fetched points")
+            }
             SeriesKind::Financial | SeriesKind::BoxPlot => self.soft_delete_financial_point(sc, p, primary, secondary),
             SeriesKind::Heat => self.soft_delete_heat_point(sc, p),
         }
@@ -3282,6 +3406,11 @@ impl Series {
 
     /// CartesianSeries.SoftDeleteOrDispose (+ CoreLineSeries'): the points go, the paints leave the canvas.
     pub fn soft_delete_or_dispose(&mut self, st: &mut ChartState, x: Option<&Axis>, y: Option<&Axis>) {
+        match self.kind {
+            SeriesKind::Treemap => return self.soft_delete_treemap(st),
+            SeriesKind::Sankey => return self.soft_delete_sankey(st),
+            _ => {}
+        }
         let secondary = x.map(|a| a.next_scaler(st)).unwrap_or_else(Scaler::default_scaler);
         let primary = y.map(|a| a.next_scaler(st)).unwrap_or_else(Scaler::default_scaler);
         let points: Vec<PointId> = self.ever_fetched.values().copied().collect();

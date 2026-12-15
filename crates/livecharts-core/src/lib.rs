@@ -37,9 +37,11 @@ pub mod json;
 pub mod legend;
 pub mod motion;
 pub mod netset;
+pub mod netsort;
 pub mod pie;
 pub mod polar;
 pub mod recorder;
+pub mod sankey;
 pub mod scene;
 pub mod section;
 pub mod series;
@@ -48,6 +50,7 @@ pub mod states;
 pub mod template;
 pub mod text;
 pub mod tooltip;
+pub mod treemap;
 
 pub use engine::{Document, Engine};
 
@@ -342,6 +345,72 @@ mod tests {
                 api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "s"}"#).unwrap();
                 api::measure(h).unwrap();
                 for t in [2100.0, 4000.0] {
+                    api::set_clock(t).unwrap();
+                    frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                }
+                api::set_gc_stress(false).unwrap();
+                api::reset().unwrap();
+                frames
+            };
+            assert_eq!(run(false), run(true), "{spec}");
+        }
+    }
+
+    /// The kinds of step 9 under GC stress: the nodes the series' maps and links hold stay alive (a removed sankey
+    /// node lives on in its links), hovering reports the node's model, and changing the nodes while hovered draws the
+    /// same frames with and without collections.
+    #[test]
+    fn treemap_and_sankey_nodes_survive_collections() {
+        let cases = [
+            (
+                r##"{"id": "chart", "chart": "treemap", "series": [{"type": "treemap", "id": "s", "modelType": "treemapNode",
+                    "dataLabelsPaint": "#ffffff", "values": [{"name": "a", "value": 5},
+                    {"name": "g", "children": [{"name": "g1", "value": 3}, {"name": "g2", "value": 4}]}]}]}"##,
+                r#"[{"op": "update", "target": "s", "index": 1, "fields": {"value": 2, "children": null}},
+                    {"op": "append", "target": "s", "values": [{"name": "n", "children": [{"name": "n1", "value": 6}]}]},
+                    {"op": "remove", "target": "s", "index": 0}]"#,
+            ),
+            (
+                r##"{"id": "chart", "chart": "sankey", "series": [{"type": "sankey", "id": "s", "dataLabelsPaint": "#000000",
+                    "values": [{"name": "a"}, {"name": "b"}, {"name": "c"}],
+                    "links": [{"source": "a", "target": "b", "weight": 3}, {"source": "b", "target": "c", "weight": 2},
+                        {"source": "a", "target": "c", "weight": 1}]}]}"##,
+                r#"[{"op": "remove", "target": "s", "index": 0}, {"op": "append", "target": "s", "values": [{"name": "d"}]},
+                    {"op": "update", "target": "s", "index": 0, "fields": {"name": "b2"}}]"#,
+            ),
+        ];
+        for (spec, ops) in cases {
+            let run = |stress: bool| {
+                api::reset().unwrap();
+                api::set_gc_stress(stress).unwrap();
+                api::set_clock(0.0).unwrap();
+                let doc = api::load(spec, true).unwrap();
+                let h = api::charts(doc).unwrap()[0];
+                api::resize(h, 600.0, 400.0).unwrap();
+                let mut frames = Vec::new();
+                api::measure(h).unwrap();
+                frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                let mut hovered = false;
+                for x in [100.0, 300.0, 500.0] {
+                    api::pointer(h, 0, x, 200.0, 0.0).unwrap();
+                    hovered |=
+                        api::events(doc).unwrap().iter().any(|e| e.contains("\"model\":{") && e.contains("\"name\""));
+                }
+                assert!(hovered, "a node was hovered: {spec}");
+                for t in [100.0, 2000.0] {
+                    api::set_clock(t).unwrap();
+                    frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                }
+                api::apply(doc, ops).unwrap();
+                api::measure(h).unwrap();
+                api::collect().unwrap();
+                for t in [2100.0, 4000.0] {
+                    api::set_clock(t).unwrap();
+                    frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+                }
+                api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "s"}"#).unwrap();
+                api::measure(h).unwrap();
+                for t in [4100.0, 6000.0] {
                     api::set_clock(t).unwrap();
                     frames.push(api::frame(h, |f| f.to_vec()).unwrap());
                 }

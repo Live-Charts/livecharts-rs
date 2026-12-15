@@ -188,19 +188,22 @@ valid); the rest are listed in the pull requests of steps 1 to 4.
 
 ## Chart kinds on the new architecture
 
-Step 5 ported the pie chart, the first chart kind after 4b, step 6 the polar chart and step 7 the financial, box,
-heat and error series, without new shared state (the ownership counts did not change). How they fit:
+Step 5 ported the pie chart, the first chart kind after 4b, step 6 the polar chart, step 7 the financial, box,
+heat and error series and step 9 the treemap and sankey charts, without new shared state (the ownership counts did
+not change). How they fit:
 
 - **A chart kind is an enum of per-kind state on the same `Chart`.** `Chart::kind` is a `ChartKind`: a cartesian
   chart's axes, sections and draw margin frame (`CartesianView`), IPieChartView's properties and PieChartEngine's
-  bounds (`pie::PieView`), or IPolarChartView's properties and axes (`polar::PolarView`). A measure takes the kind's
+  bounds (`pie::PieView`), IPolarChartView's properties and axes (`polar::PolarView`), or nothing (`Treemap`,
+  `Sankey`: their engines keep no state between measures). A measure takes the kind's
   state out of the chart while it runs (an empty cartesian view takes its place, without allocating), so the kind's
   measure borrows it next to the rest of the chart. Each kind finds its hovered points with its own rules.
 - **A series kind is a `SeriesKind` and its properties.** The cartesian series keep theirs in the series' fields;
   `Series::props` is a `KindProps` enum that boxes the others: `pie::PieProps` (the gauge flags, the radii, the
   push-outs, the polar label position, the gauge ring's entity) and `polar::PolarProps` (closed or not, the axes it
   scales at, the label position, the tooltip formatters), `financial::FinancialProps` (the up and down paints, OHLC
-  or candlesticks) and `heat::HeatProps` (the heat map, the color stops, the weight bounds, the cells' paint). The
+  or candlesticks), `heat::HeatProps` (the heat map, the color stops, the weight bounds, the cells' paint),
+  `treemap::TreemapProps` and `sankey::SankeyProps` (the layout settings, the links, the per-node visuals). The
   error bars' settings (`ShowError`, `ErrorPaint`) box into the cartesian variant itself, set only when a spec names
   them. A cartesian series carries 16 bytes for them. The box series reuses the series' stroke, fill, padding and
   maximum bar width, as `CoreBoxSeries` declares the same properties. The stackers are keyed like C#'s
@@ -215,6 +218,10 @@ heat and error series, without new shared state (the ownership counts did not ch
 - **The order .NET collects visuals in is kept.** A polar chart makes new default axes on every measure; the old
   ones leave the UI when the visuals are collected, in `_everMeasuredElements`' `HashSet` order (`polar::PolarView`
   keeps it as a `NetMap`), because the order they free their canvas slots in decides the next draw order.
+- **Data that is a graph stays in the entities arena.** A treemap node's children and a sankey link's ends are
+  entity ids; the series' per-node maps are keyed by them. The collector traces from the values through the children
+  and from the links and maps to the nodes they hold, which is what keeps them reachable in .NET (a sankey node
+  removed from the values lives on in its links).
 - **A hover area is an enum** (`hover::Area`: rectangle or semicircle) that fits in the rectangle's 28 bytes, so the
   cartesian points did not grow.
 - **What the C# computes lazily across series is computed before the series loop.** SeriesContext measures the outer
@@ -228,8 +235,9 @@ heat and error series, without new shared state (the ownership counts did not ch
 - **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
   stress, and so does the formatting table.
 - **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
-  engine, and nine long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a polar
-  chart, candlesticks with error bars, a heat map). The live heap must return to its baseline, byte for byte.
+  engine, and fourteen long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a
+  polar chart, candlesticks with error bars, a heat map, behaviors, series instances, a reattached chart, a treemap,
+  a sankey). The live heap must return to its baseline, byte for byte.
   conformance/expected-leaks.tsv is empty.
 - **The report's fourth table** shows the ownership counts and the leak test, base vs head.
 - **Unit tests** cover the arenas, the collector's trigger, the clock, the transitions table, the handle tables,

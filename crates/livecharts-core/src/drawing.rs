@@ -51,10 +51,21 @@ pub enum Kind {
     BoxPlot,
     /// ColoredRectangleGeometry (its Color in [`KindState::Color`]).
     ColoredRect,
+    /// SankeyRibbonGeometry (its ends in [`KindState::Ribbon`]): a band between two vertical spans, the edges
+    /// cubic curves with their control points at the middle X. Its Color stays LvcColor.Empty (the paint's color):
+    /// the link and node color mappers are functions, not in the spec.
+    Ribbon,
 }
 
 /// The indexes of BaseCandlestickGeometry's own motion properties in [`KindState::Values`].
 pub const OPEN: usize = 0;
+/// The indexes of BaseSankeyRibbonGeometry's own motion properties in [`KindState::Ribbon`].
+pub const SOURCE_X: usize = 0;
+pub const SOURCE_Y0: usize = 1;
+pub const SOURCE_Y1: usize = 2;
+pub const TARGET_X: usize = 3;
+pub const TARGET_Y0: usize = 4;
+pub const TARGET_Y1: usize = 5;
 pub const CLOSE: usize = 1;
 pub const LOW: usize = 2;
 /// The indexes of BaseBoxGeometry's own motion properties in [`KindState::Values`].
@@ -266,6 +277,8 @@ pub enum KindState {
     Values(Box<[Motion<f32>; 4]>),
     /// ColoredRectangleGeometry's Color (LvcColor.Empty until set).
     Color(Box<Motion<Color>>),
+    /// A sankey ribbon's SourceX, SourceY0, SourceY1, TargetX, TargetY0 and TargetY1 ([`SOURCE_X`]...).
+    Ribbon(Box<[Motion<f32>; 6]>),
 }
 
 /// A doughnut geometry's state, from its geometry's [`KindState`] (a field, so the other fields stay borrowable).
@@ -341,6 +354,7 @@ impl Geom {
                     KindState::Values(Box::new(std::array::from_fn(|_| Motion::new(0.0))))
                 }
                 Kind::ColoredRect => KindState::Color(Box::new(Motion::new(Background::EMPTY.color))),
+                Kind::Ribbon => KindState::Ribbon(Box::new(std::array::from_fn(|_| Motion::new(0.0)))),
                 _ => KindState::None,
             },
         }
@@ -529,6 +543,7 @@ impl Geom {
             KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.set_anim(a)),
             KindState::Label(l) => l.background.set_anim(a),
             KindState::Values(v) => v.iter_mut().for_each(|m| m.set_anim(a)),
+            KindState::Ribbon(v) => v.iter_mut().for_each(|m| m.set_anim(a)),
             KindState::Color(c) => c.set_anim(a),
             _ => {}
         }
@@ -569,6 +584,11 @@ impl Geom {
                     used |= 1 << m.anim();
                 }
             }
+            KindState::Ribbon(v) => {
+                for m in v.iter() {
+                    used |= 1 << m.anim();
+                }
+            }
             KindState::Color(c) => used |= 1 << c.anim(),
             _ => {}
         }
@@ -598,6 +618,7 @@ impl Geom {
             KindState::Doughnut(d) => d.m.iter_mut().for_each(|m| m.finish()),
             KindState::Label(l) => l.background.finish(),
             KindState::Values(v) => v.iter_mut().for_each(|m| m.finish()),
+            KindState::Ribbon(v) => v.iter_mut().for_each(|m| m.finish()),
             KindState::Color(c) => c.finish(),
             _ => {}
         }
@@ -624,6 +645,18 @@ impl Geom {
     /// Sets a candlestick's, OHLC's or box's own property.
     pub fn vset(&mut self, i: usize, value: f32) {
         let KindState::Values(v) = &mut self.state else { panic!("a candlestick, OHLC or box geometry") };
+        v[i].set(value, self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// A sankey ribbon's own property ([`SOURCE_X`]...).
+    pub fn rget(&mut self, i: usize) -> f32 {
+        let KindState::Ribbon(v) = &mut self.state else { panic!("a sankey ribbon") };
+        v[i].get(self.now, &self.transitions, &mut self.valid)
+    }
+
+    /// Sets a sankey ribbon's own property.
+    pub fn rset(&mut self, i: usize, value: f32) {
+        let KindState::Ribbon(v) = &mut self.state else { panic!("a sankey ribbon") };
         v[i].set(value, self.now, &self.transitions, &mut self.valid)
     }
 
@@ -2090,6 +2123,19 @@ impl Ctx<'_> {
             Kind::PopUp => self.draw_popup(g),
             Kind::Doughnut => self.draw_doughnut(g),
             Kind::Candlestick | Kind::Ohlc | Kind::BoxPlot => self.draw_candle(g),
+            Kind::Ribbon => {
+                // SankeyRibbonGeometry.Draw (Color is Empty: the paint's color)
+                let gm = &mut self.sc.geoms[g];
+                let (sx, sy0, sy1) = (gm.rget(SOURCE_X), gm.rget(SOURCE_Y0), gm.rget(SOURCE_Y1));
+                let (tx, ty0, ty1) = (gm.rget(TARGET_X), gm.rget(TARGET_Y0), gm.rget(TARGET_Y1));
+                let mx = (sx + tx) * 0.5;
+                let path = self.rec.begin_path();
+                self.rec.path_commands(&[verb::MOVE, sx, sy0, verb::CUBIC, mx, sy0, mx, ty0, tx, ty0]);
+                self.rec.path_commands(&[verb::LINE, tx, ty1, verb::CUBIC, mx, ty1, mx, sy1, sx, sy1, verb::CLOSE]);
+                let id = self.rec.end_path(path);
+                let p = self.skia_state();
+                self.rec.draw_path(&p, id);
+            }
             Kind::ColoredRect => {
                 // ColoredRectangleGeometry.Draw: the active paint takes the geometry's color
                 let (x, y) = self.sc.xy(g);

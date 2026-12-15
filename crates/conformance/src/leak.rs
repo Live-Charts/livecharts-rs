@@ -156,8 +156,25 @@ pub const BEHAVIOR_STREAM: &str = r##"{"id": "chart", "findingStrategy": "exactM
                 "index": "=item.index", "set": {"stroke": null}}],
         "propertyChanged": [{"op": "state", "set": {"limit": "=event.value"}}]}}"##;
 
+/// The treemap stream's chart: leaves and parents, the last top-level node the one the stream replaces.
+pub const TREEMAP_STREAM: &str = r##"{"id": "chart", "chart": "treemap", "series": [
+    {"type": "treemap", "id": "tree", "modelType": "treemapNode", "dataLabelsPaint": "#ffffff", "values": [
+        {"name": "a", "value": 5},
+        {"name": "g", "children": [{"name": "g1", "value": 3}, {"name": "g2", "value": 4}]},
+        {"name": "h", "children": [{"name": "h1", "value": 2}, {"name": "h2", "value": 6}]},
+        {"name": "tail", "value": 1}]}]}"##;
+
+/// The sankey stream's chart: sources, a pass-through node and sinks, and a node with no links the stream replaces.
+pub const SANKEY_STREAM: &str = r##"{"id": "chart", "chart": "sankey", "series": [
+    {"type": "sankey", "id": "flow", "dataLabelsPaint": "#45454d", "values": [
+        {"name": "a"}, {"name": "b"}, {"name": "mid"}, {"name": "x"}, {"name": "y"}, {"name": "tail"}],
+     "links": [
+        {"source": "a", "target": "mid", "weight": 5}, {"source": "b", "target": "mid", "weight": 3},
+        {"source": "mid", "target": "x", "weight": 6}, {"source": "mid", "target": "y", "weight": 2},
+        {"source": "a", "target": "y", "weight": 1}]}]}"##;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 12] = [
+pub const STREAMS: [(&str, &str); 14] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -195,6 +212,16 @@ pub const STREAMS: [(&str, &str); 12] = [
         "stream/reattach",
         "the chart detached, its data changed while detached, attached again, then the pointer over it",
     ),
+    (
+        "stream/treemap",
+        "a treemap's last node replaced by a leaf or a parent, a node's value updated and another turned from a \
+         parent into a leaf and back, a treemap series added and removed, all while hovered",
+    ),
+    (
+        "stream/sankey",
+        "a sankey's node with no links replaced, a node renamed, a sankey series with links added, one of its linked \
+         nodes removed (its links leave the layout), then the series removed, all while hovered",
+    ),
 ];
 
 const PERIOD: usize = 10;
@@ -212,6 +239,8 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             "stream/financial" => FINANCIAL_STREAM,
             "stream/heat" => HEAT_STREAM,
             "stream/behaviors" => BEHAVIOR_STREAM,
+            "stream/treemap" => TREEMAP_STREAM,
+            "stream/sankey" => SANKEY_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
@@ -384,6 +413,71 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                         ),
                     )?;
                     api::pointer(h, 0, 100.0 + v as f32 * 60.0, 150.0 + (i % 2) as f32 * 300.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/treemap" => {
+                    let tail = if i % 2 == 0 {
+                        format!(r#"{{"name": "t{v}", "value": {}}}"#, v + 1.0)
+                    } else {
+                        format!(
+                            r#"{{"name": "t{v}", "children": [{{"name": "c", "value": {}}}, {{"name": "d", "value": 2}}]}}"#,
+                            v + 1.0
+                        )
+                    };
+                    // "g" turns into a leaf and back into a parent (its label and point come and go)
+                    let g = if i % 2 == 0 {
+                        r#"{"value": 7, "children": null}"#.to_string()
+                    } else {
+                        r#"{"value": 0, "children": [{"name": "g1", "value": 3}, {"name": "g2", "value": 4}]}"#
+                            .to_string()
+                    };
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "update", "target": "tree", "index": 0, "fields": {{"value": {}}}}},
+                               {{"op": "update", "target": "tree", "index": 1, "fields": {g}}},
+                               {{"op": "remove", "target": "tree", "index": -1}},
+                               {{"op": "append", "target": "tree", "values": [{tail}]}}]"#,
+                            v + 2.0
+                        ),
+                    )?;
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            r#"{"op": "addSeries", "target": "chart", "value": {"type": "treemap", "id": "extra",
+                                "modelType": "treemapNode", "values": [{"name": "e1", "value": 4},
+                                {"name": "e2", "children": [{"name": "e3", "value": 2}]}]}}"#,
+                        )?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "extra"}"#)?;
+                    }
+                    api::pointer(h, 0, 60.0 + v as f32 * 85.0, 80.0 + (i % 5) as f32 * 110.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/sankey" => {
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"[{{"op": "remove", "target": "flow", "index": -1}},
+                               {{"op": "append", "target": "flow", "values": [{{"name": "tail {v}"}}]}},
+                               {{"op": "update", "target": "flow", "index": 1, "fields": {{"name": "b {v}"}}}}]"#
+                        ),
+                    )?;
+                    if v == 0.0 {
+                        api::apply(
+                            doc,
+                            r#"{"op": "addSeries", "target": "chart", "value": {"type": "sankey", "id": "extra",
+                                "values": [{"name": "p"}, {"name": "q"}, {"name": "r"}],
+                                "links": [{"source": "p", "target": "q", "weight": 2},
+                                    {"source": "q", "target": "r", "weight": 1}, {"source": "p", "target": "r", "weight": 1}]}}"#,
+                        )?;
+                    } else if v == 5.0 {
+                        // its links to "p" leave the layout; "p" lives on in them until the series goes
+                        api::apply(doc, r#"{"op": "remove", "target": "extra", "index": 0}"#)?;
+                    } else if v == (PERIOD - 1) as f64 {
+                        api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "extra"}"#)?;
+                    }
+                    api::pointer(h, 0, 40.0 + v as f32 * 90.0, 80.0 + (i % 5) as f32 * 110.0, 0.0)?;
                     settle(&mut clock)?;
                 }
                 "stream/behaviors" => {

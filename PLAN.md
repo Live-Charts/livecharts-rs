@@ -308,6 +308,30 @@ cartesian, pie and polar charts are what samples/VisualTest.ReattachVisual's ste
 `TreemapChart` and `SankeyChart` with their layouts and labels.
 Specs (2): `samples/Treemaps.Basic`, `samples/Sankeys.Basic`.
 
+Done: `TreemapChartEngine` (the series squarified side by side by their total weights, each series' area its own
+treemap), `CoreTreemapSeries` and `TreemapLayout` (the squarified layout with its float and double steps, the padding
+inset, the leaves' points, hover areas and labels, a label hidden when it does not fit, the parents' labels faded
+out), `SankeyChartEngine`, `CoreSankeySeries` and `SankeyLayout.Compute` (the columns by longest path, the 32
+relaxation passes with the collision passes, the ribbons' offsets, the label space reserved left and right, the
+`auto`, `inside` and `outside` label positions), `SankeyRibbonGeometry` (a new geometry kind, `Kind::Ribbon`), the
+`TreemapNode` and `SankeyNode` models, the sankey theme rule, the node tooltips (`name: value`) and the oracle's
+sankey loading (`values` named by `id` or name, `links` by those names, its error messages). The layouts sort with
+.NET's `List.Sort`, which is unstable: `netsort.rs` ports its introsort, so equal keys end where .NET puts them. The
+nodes are entities, the series' per-node visuals, labels and points are `NetMap`s keyed by them (the order .NET's
+`Dictionary` enumerates them in decides which visual a reused canvas slot gets), and the collector marks the nodes
+those maps and the links hold, as .NET keeps them reachable. The oracle's semantics stay: a sankey's values are a
+`List` (adding or removing a node does not update the chart) and the nodes are plain objects (an `update` of their
+fields is seen at the next measure). Both specs pass their settled, hover and animation suites, with and without GC
+stress. The leak test runs them and two more long-lived charts (`stream/treemap`: nodes replaced, turned from parents
+into leaves and back, a series added and removed, all while hovered; `stream/sankey`: a node replaced and renamed, a
+series with links added, one of its linked nodes removed, then the series removed); every case returns to its
+baseline. The ownership counts and the sizes of a chart, a series, a geometry and a point did not change.
+`ColoredRoundedRectangleGeometry` is drawn as the rounded rectangle it is while its color stays `LvcColor.Empty`,
+which only color mappers change (not ported). Not ported, each a load error that says so: the sankey's
+`bipartiteArc` layout, `"linkFill": null` (the ribbons then clone the fill's paint), `mapping`, `pointStyle`,
+`visualStates` and `pointAnimation` on these series, and a sankey whose links make a cycle. No spec covers them.
+Nothing was deferred.
+
 ### 10. Maps
 
 `GeoMap`: GeoJSON parsing, projections (Mercator, orthographic), the built-in world map (or a host-provided one),

@@ -65,9 +65,6 @@ samples/Pies.AngularGauge	anim
 samples/Pies.Icons	settled
 samples/Pies.Icons	hover
 samples/Pies.Icons	anim
-samples/Sankeys.Basic	settled
-samples/Sankeys.Basic	hover
-samples/Sankeys.Basic	anim
 samples/Scatter.Custom	settled
 samples/Scatter.Custom	hover
 samples/Scatter.Custom	anim
@@ -80,6 +77,3 @@ samples/Test.ChangeSeriesInstance	anim
 samples/Test.Dispose	settled
 samples/Test.Dispose	hover
 samples/Test.Dispose	anim
-samples/Treemaps.Basic	settled
-samples/Treemaps.Basic	hover
-samples/Treemaps.Basic	anim
