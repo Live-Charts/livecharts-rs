@@ -10,7 +10,7 @@
 
 use crate::axis::{Axis, Labeler};
 use crate::chart::{Chart, DrawMarginFrame, Title};
-use crate::drawing::DashEffect;
+use crate::drawing::{DashEffect, Kind};
 use crate::expr::{Expr, Val};
 use crate::format::{TICKS_PER_DAY, TICKS_PER_MS, TICKS_PER_SECOND};
 use crate::functions::Functions;
@@ -19,7 +19,9 @@ use crate::legend::LegendPosition;
 use crate::motion::{Color, Easing, Padding};
 use crate::scene::{Arena, PaintId, Scene};
 use crate::section::Section;
-use crate::series::{Entity, EntityId, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind};
+use crate::series::{
+    Entity, EntityId, GeometrySvg, Item, Mapping, Model, ModelKind, PointAnimation, Series, SeriesKind,
+};
 use crate::template::{self, Template};
 use crate::{Document, Engine};
 use std::rc::Rc;
@@ -1276,6 +1278,13 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
         }
     }
     series_props(sc, &mut s, v, fx)?;
+    // Series.GeometrySvg: "You must use a geometry that implements IVariableSvgPath"
+    match (&s.geometry_svg, s.marker) {
+        (Some(GeometrySvg::Path(_)), Some(Kind::Svg)) | (Some(GeometrySvg::Program(_)), Some(Kind::Drawn)) => {}
+        (Some(_), _) => return Err("'geometrySvg' needs \"geometry\": \"variableSVGPath\"".into()),
+        (None, Some(Kind::Svg)) => return Err("svg path is not defined (\"geometrySvg\")".into()),
+        _ => {}
+    }
     if let Some(m) = v.get("mapping") {
         s.mapping = Some(mapping_from(m)?);
     } else if s.model == ModelKind::Object {
@@ -1534,13 +1543,47 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "dataPadding"
             }
             "geometry" => {
-                only(kind == SeriesKind::Line)?;
-                match x.as_str() {
-                    Some("star") => s.star = true,
-                    Some("circle") => s.star = false,
-                    _ => return Err("'geometry': circle or star in the Rust port".into()),
+                // the point visual's type (Ext.Geometries: a geometry class by name, or {"draw": [...]})
+                only(matches!(
+                    kind,
+                    SeriesKind::Line | SeriesKind::StepLine | SeriesKind::Column | SeriesKind::Scatter
+                ))?;
+                if let Some(draw) = x.get("draw") {
+                    let program = crate::program::Program::parse(draw, fx)?;
+                    s.marker = Some(Kind::Drawn);
+                    s.geometry_svg = Some(GeometrySvg::Program(std::rc::Rc::new(program)));
+                    s.geometry_svg_changed = true;
+                } else {
+                    let name = x.as_str().ok_or("'geometry' is a geometry name or {\"draw\": [...]}")?;
+                    s.marker = Some(match name.to_ascii_lowercase().as_str() {
+                        "circle" => Kind::Circle,
+                        "star" => Kind::Star,
+                        "diamond" => Kind::Diamond,
+                        "heart" => Kind::Heart,
+                        "variablesvgpath" => Kind::Svg,
+                        "roundedrectangle" => Kind::RoundRect,
+                        "rectangle" => Kind::Rect,
+                        _ => {
+                            return Err(format!(
+                                "geometry '{name}' is not in the Rust port yet (circle, star, diamond, heart, \
+                                 variableSVGPath, rectangle, roundedRectangle, {{\"draw\": [...]}})"
+                            ))
+                        }
+                    });
                 }
                 "geometry"
+            }
+            "geometrySvg" => {
+                only(matches!(
+                    kind,
+                    SeriesKind::Line | SeriesKind::StepLine | SeriesKind::Column | SeriesKind::Scatter
+                ))?;
+                let text = x.as_str().ok_or("'geometrySvg' is SVG path data")?;
+                let path = crate::path::SvgPath::parse(text)
+                    .ok_or_else(|| format!("'geometrySvg' is not valid SVG path data: \"{text}\""))?;
+                s.geometry_svg = Some(GeometrySvg::Path(std::rc::Rc::new(path)));
+                s.geometry_svg_changed = true;
+                "geometrySvg"
             }
             "upFill" | "upStroke" | "downFill" | "downStroke" => {
                 only(kind == SeriesKind::Financial)?;
