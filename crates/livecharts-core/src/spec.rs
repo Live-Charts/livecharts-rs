@@ -427,6 +427,25 @@ fn axis_prop(a: &mut Axis, k: &str, x: &Json) -> R<()> {
             set_paint(a, |a| &mut a.labels_paint, STYLE_TEXT)?;
             "labelsPaint"
         }
+        "crosshairPaint" => {
+            set_paint(a, |a| &mut a.crosshair_paint, STYLE_STROKE)?;
+            "crosshairPaint"
+        }
+        "crosshairLabelsPaint" => {
+            set_paint(a, |a| &mut a.crosshair_labels_paint, STYLE_TEXT)?;
+            "crosshairLabelsPaint"
+        }
+        "crosshairLabelsBackground" => {
+            a.crosshair_labels_background = match x {
+                Json::Null => None,
+                _ => Some(parse_color(x.as_str().ok_or("'crosshairLabelsBackground' must be a color")?)?),
+            };
+            "crosshairLabelsBackground"
+        }
+        "crosshairSnapEnabled" => {
+            a.crosshair_snap_enabled = x.as_bool().ok_or("'crosshairSnapEnabled' must be a boolean")?;
+            "crosshairSnapEnabled"
+        }
         "separatorsPaint" => {
             set_paint(a, |a| &mut a.separators_paint, STYLE_STROKE)?;
             "separatorsPaint"
@@ -887,6 +906,83 @@ fn series_from(v: &Json, defaults: &[(String, Json)]) -> R<Series> {
     if let Some(pa) = v.get("pointAnimation") {
         s.point_animation = Some(point_animation_from(pa)?);
     }
+    if let Some(vs) = v.get("visualStates") {
+        s.spec_states = Some(Rc::new(visual_states_from(vs)?));
+    }
+    Ok(s)
+}
+
+/// The oracle's "visualStates" (Ext.VisualStates): named setters for the point visuals (or labels), set while
+/// their "when" expression is true.
+fn visual_states_from(v: &Json) -> R<Vec<crate::series::SpecState>> {
+    use crate::states::{Prop, Value};
+    let mut out = Vec::new();
+    for (name, st) in obj(v)? {
+        for (k, _) in obj(st)? {
+            if !matches!(k.as_str(), "when" | "element" | "set") {
+                return Err(format!("visual state '{name}': unknown key '{k}'"));
+            }
+        }
+        let when = match st.get("when") {
+            Some(w) => {
+                let w = w.as_str().ok_or("a visual state's 'when' must be an expression")?;
+                let e = crate::expr::Expr::parse(w.strip_prefix('=').unwrap_or(w))?;
+                let mut unknown = None;
+                e.visit_names(&mut |h, _| {
+                    if unknown.is_none() && !crate::series::POINT_NAMES.contains(&h) {
+                        unknown = Some(h.to_string());
+                    }
+                });
+                if let Some(h) = unknown {
+                    return Err(format!("the name '{h}' is not available in a visual state"));
+                }
+                Some(e)
+            }
+            None => None,
+        };
+        let on_label = st.get("element").and_then(|e| e.as_str()) == Some("label");
+        let set = st.get("set").ok_or_else(|| format!("visual state '{name}' needs \"set\""))?;
+        let mut setters: Vec<(Prop, Value)> = Vec::new();
+        for (k, x) in obj(set)? {
+            let prop = Prop::find(k, on_label)
+                .ok_or_else(|| format!("the visual state property '{k}' is not in the Rust port yet"))?;
+            let value = match prop {
+                Prop::Opacity | Prop::TextSize => Value::F32(num(x, k)? as f32),
+                Prop::Fill | Prop::Paint => Value::Paint(paint(x, crate::drawing::STYLE_FILL, k)?),
+                Prop::Stroke => Value::Paint(paint(x, crate::drawing::STYLE_STROKE, k)?),
+                Prop::DropShadow => Value::Shadow(match x {
+                    Json::Null => None,
+                    _ => Some(shadow_from(x)?),
+                }),
+                Prop::ScaleTransform => {
+                    return Err(format!("the visual state property '{k}' is not in the Rust port yet"))
+                }
+            };
+            // a dictionary by property name
+            match setters.iter_mut().find(|(p, _)| *p == prop) {
+                Some(s) => s.1 = value,
+                None => setters.push((prop, value)),
+            }
+        }
+        out.push(crate::series::SpecState { name: name.clone(), when, on_label, setters });
+    }
+    Ok(out)
+}
+
+/// {"type": "dropShadow", "dx", "dy", "sigmaX", "sigmaY", "color"}: an LvcDropShadow.
+fn shadow_from(v: &Json) -> R<crate::drawing::Shadow> {
+    let mut s = crate::drawing::Shadow { dx: 0.0, dy: 0.0, sigma_x: 0.0, sigma_y: 0.0, color: Color::rgb(0, 0, 0) };
+    for (k, x) in obj(v)? {
+        match k.as_str() {
+            "type" if x.as_str() == Some("dropShadow") => {}
+            "dx" => s.dx = num(x, k)? as f32,
+            "dy" => s.dy = num(x, k)? as f32,
+            "sigmaX" => s.sigma_x = num(x, k)? as f32,
+            "sigmaY" => s.sigma_y = num(x, k)? as f32,
+            "color" => s.color = parse_color(x.as_str().ok_or("'color' must be a color")?)?,
+            _ => return Err(format!("dropShadow: '{k}' is not in the Rust port yet")),
+        }
+    }
     Ok(s)
 }
 
@@ -918,7 +1014,7 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
         };
         let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine);
         let key: &'static str = match k.as_str() {
-            "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" => continue,
+            "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" | "visualStates" => continue,
             "key" => {
                 s.key = Some(x.as_str().ok_or("'key' must be a field name")?.to_string());
                 continue;
@@ -935,8 +1031,22 @@ fn series_props(s: &mut Series, v: &Json) -> R<()> {
                 s.is_visible_at_legend = boolean(x, k)?;
                 "isVisibleAtLegend"
             }
-            // hover only (step 4): no effect on what is drawn
-            "isHoverable" | "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => continue,
+            "isHoverable" => {
+                s.is_hoverable = boolean(x, k)?;
+                "isHoverable"
+            }
+            "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => {
+                let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
+                let names = crate::series::POINT_NAMES;
+                let t = Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                if k.starts_with('y') {
+                    s.y_tooltip_formatter = t;
+                    "yToolTipLabelFormatter"
+                } else {
+                    s.x_tooltip_formatter = t;
+                    "xToolTipLabelFormatter"
+                }
+            }
             "fill" => {
                 s.fill = paint(x, crate::drawing::STYLE_FILL, k)?;
                 "fill"
@@ -1167,10 +1277,16 @@ fn chart_from(v: &Json, index: usize, animations: bool) -> R<Chart> {
             // host layout (HostEngine: accepted and ignored)
             "margin" => {}
             // pointer-only (zooming and panning, the tooltip): nothing is drawn until the pointer moves (step 4)
-            "zoomMode" | "tooltipPosition" | "tooltipBackgroundPaint" | "tooltipTextPaint" | "tooltipTextSize" => {}
-            "legendPosition" | "legendTextPaint" | "legendTextSize" | "legendBackgroundPaint" => {
-                chart_prop(&mut c, k, x)?
-            }
+            "zoomMode" => {}
+            "legendPosition"
+            | "legendTextPaint"
+            | "legendTextSize"
+            | "legendBackgroundPaint"
+            | "tooltipPosition"
+            | "tooltipBackgroundPaint"
+            | "tooltipTextPaint"
+            | "tooltipTextSize"
+            | "findingStrategy" => chart_prop(&mut c, k, x)?,
             "legend" => {
                 if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
                     return Err("'legend' must be a \"legend\"".into());
@@ -1247,6 +1363,21 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
         "legendTextPaint" => c.legend_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
         "legendTextSize" => c.legend_text_size = num(x, k)?,
         "legendBackgroundPaint" => c.legend_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        "tooltipPosition" => {
+            c.tooltip_position = x
+                .as_str()
+                .and_then(crate::hover::TooltipPosition::parse)
+                .ok_or("'tooltipPosition' must be hidden, auto, top, bottom, left, right or center")?
+        }
+        "tooltipTextPaint" => c.tooltip_text_paint = paint(x, crate::drawing::STYLE_TEXT, k)?,
+        "tooltipTextSize" => c.tooltip_text_size = num(x, k)?,
+        "tooltipBackgroundPaint" => c.tooltip_background_paint = paint(x, crate::drawing::STYLE_FILL, k)?,
+        "findingStrategy" => {
+            c.st.finding_strategy = x
+                .as_str()
+                .and_then(crate::hover::FindingStrategy::parse)
+                .ok_or("'findingStrategy' is not a strategy")?
+        }
         _ => return Err(format!("'set {k}' on a chart is not in the Rust port yet")),
     }
     Ok(())

@@ -107,7 +107,7 @@ impl Host for TableHost {
     }
 
     fn now_ticks(&self) -> i64 {
-        // the oracle's references never depend on the wall clock (oracle/skip.tsv): a suite that reads it fails
+        // the driver always controls the clock, so now() never reads the wall clock: a suite that does fails
         self.miss("now(): the wall clock".into());
         0
     }

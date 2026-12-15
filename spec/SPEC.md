@@ -178,14 +178,14 @@ names with member access (`model.name`, `model.tags.1`), calls and parentheses.
   `round(2.675, 2)` = 2.68 and `round(1.005, 2)` = 1; any other `d` is an error), `floor(x)`, `ceil(x)`, `sqrt(x)`,
   `pow(x, y)`, `log(x)` (natural), `log(x, base)`, `sin(x)`, `cos(x)`, `min(a, b)`, `max(a, b)` (NaN wins), `sign(x)`
   (-1, 0, 1; NaN is an error), `if(c, a, b)`, `format(v, f)` (the tier 1 formats; a literal `f` is checked at load;
-  text or null ignores `f`), `upper(v)`, `lower(v)` (invariant), `string(v)`, `isNull(v)`, `now()` (the local wall
-  clock as a date), `date(v)` (ticks to a date; a date stays one; outside 0001 to 9999 is an error).
+  text or null ignores `f`), `upper(v)`, `lower(v)` (invariant), `string(v)`, `isNull(v)`, `now()` (the clock as a
+  date, below), `date(v)` (ticks to a date; a date stays one; outside 0001 to 9999 is an error).
 - An expression's result is used as it is where the property takes a value; where text is needed, `ToString()`
   (numbers as `double.ToString()`, `True`/`False`).
 
-`now()` reads the real clock, so a spec that shows it is not reproducible: the conformance tests never evaluate it
-(General.RealTime draws no x labels, and its tooltip suite is skipped by the oracle); when tooltips land (step 4),
-`now()` reads the clock a host controls (`lvc_set_clock`).
+`now()` is the local wall clock while the clock is real. While a host controls the clock (`lvc_set_clock(ms)`), it is
+the Unix epoch (1970-01-01T00:00:00) plus `ms` milliseconds, so a spec that shows it is reproducible: the conformance
+driver always controls the clock (General.RealTime's tooltip title reads it).
 
 ### 4a.5 The formatting conformance table
 

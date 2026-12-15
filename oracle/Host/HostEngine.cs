@@ -57,12 +57,14 @@ public static class HostEngine
     /// <summary>
     /// The animation clock (CoreMotionCanvas.DebugElapsedMilliseconds): <paramref name="ms"/> &gt;= 0 freezes it there,
     /// -1 = real time. While it is controlled, measures are not gated on painted frames (CoreMotionCanvas.IsTesting),
-    /// as in the spike's browser engine (lvc_clock).
+    /// as in the spike's browser engine (lvc_clock), and the expressions' now() reads it.
     /// </summary>
     public static void SetClock(double ms)
     {
         var controlled = ms >= 0 && !double.IsNaN(ms);
         CoreMotionCanvas.DebugElapsedMilliseconds = controlled ? (long)ms : -1;
         CoreMotionCanvas.IsTesting = controlled;
+        // the expressions' now() reads the controlled clock too
+        Expr.ControlledClock = controlled ? () => CoreMotionCanvas.ElapsedMilliseconds : null;
     }
 }

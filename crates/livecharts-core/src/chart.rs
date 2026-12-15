@@ -2,13 +2,16 @@
 //! page talks to (SourceGenDrawnView: size, frames, measure counters).
 
 use crate::axis::{Axis, Orientation};
+use crate::drawing::Placement;
 use crate::drawing::{
     Align, Geom, Kind, MotionCanvas, Paint, ZONE_DRAW_MARGIN, ZONE_NO_CLIP, ZONE_X_CROSSHAIR, ZONE_Y_CROSSHAIR,
 };
+use crate::hover::{FindingStrategy, TooltipPosition};
 use crate::legend::LegendPosition;
 use crate::motion::{Anim, Color, Easing, Padding};
 use crate::recorder::Recorder;
-use crate::series::{Series, SeriesContext, SeriesKind};
+use crate::series::{Point, Series, SeriesContext, SeriesKind};
+use crate::tooltip::{TooltipRow, IGNORE_TOOLTIP_LABEL};
 use std::rc::Rc;
 
 /// Kernel.Bounds.
@@ -80,6 +83,8 @@ pub struct ChartState {
     pub control_size: (f32, f32),
     pub draw_margin_location: (f32, f32),
     pub draw_margin_size: (f32, f32),
+    /// Chart.FindingStrategy (the view's; Automatic resolves when the pointer moves).
+    pub finding_strategy: crate::hover::FindingStrategy,
 }
 
 /// A DrawnLabelVisual title.
@@ -189,6 +194,21 @@ pub struct Chart {
     pub legend_background_paint: Option<Rc<Paint>>,
     /// The theme's paints (one instance each, created when the theme initializes).
     pub theme: crate::elements::ThemePaints,
+    pub tooltip: crate::tooltip::Tooltip,
+    pub tooltip_position: TooltipPosition,
+    pub tooltip_text_paint: Option<Rc<Paint>>,
+    /// TooltipTextSize: the theme's (16) when negative.
+    pub tooltip_text_size: f64,
+    pub tooltip_background_paint: Option<Rc<Paint>>,
+    pointer_position: (f32, f32),
+    is_pointer_in: bool,
+    is_tooltip_open: bool,
+    /// _activePoints: (series index, point), in the set's order.
+    active_points: Vec<(usize, Rc<Point>)>,
+    /// AutoToolTipsInfo.ToolTipPlacement.
+    auto_placement: Placement,
+    /// A measure had to draw a crosshair (a measure after the pointer moved into the chart), not ported yet.
+    pub crosshair_not_ported: bool,
     title_height: f32,
     legend_size: (f32, f32),
     /// The spec's "defaults" (per type, and "series" for every series), for the series added later.
@@ -217,6 +237,7 @@ impl Chart {
                 control_size: (900.0, 600.0),
                 draw_margin_location: (0.0, 0.0),
                 draw_margin_size: (0.0, 0.0),
+                finding_strategy: crate::hover::FindingStrategy::Automatic,
             },
             x_axes: Vec::new(),
             y_axes: Vec::new(),
@@ -234,7 +255,29 @@ impl Chart {
             theme: crate::elements::ThemePaints {
                 tooltip_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
                 legend_text_paint: Paint::solid(Color::rgb(30, 30, 30), 1.0),
+                tooltip_background_paint: {
+                    let p = Paint::solid(Color::rgba(235, 235, 235, 230), 1.0);
+                    p.set_drop_shadow(Some(crate::drawing::Shadow {
+                        dx: 2.0,
+                        dy: 2.0,
+                        sigma_x: 6.0,
+                        sigma_y: 6.0,
+                        color: Color::rgba(0, 0, 0, 100),
+                    }));
+                    p
+                },
             },
+            tooltip: crate::tooltip::Tooltip::new(),
+            tooltip_position: TooltipPosition::Auto,
+            tooltip_text_paint: None,
+            tooltip_text_size: -1.0,
+            tooltip_background_paint: None,
+            pointer_position: (-10.0, -10.0),
+            is_pointer_in: false,
+            is_tooltip_open: false,
+            active_points: Vec::new(),
+            auto_placement: Placement::Top,
+            crosshair_not_ported: false,
             title_height: 0.0,
             legend_size: (0.0, 0.0),
             defaults: Vec::new(),
@@ -510,6 +553,13 @@ impl Chart {
             }
             if a.is_visible {
                 a.invalidate(&mut self.st);
+                // InvalidateCrosshair: drawn when the last pointer position is in the draw margin
+                let (px, py) = self.pointer_position;
+                let (lx, ly) = self.st.draw_margin_location;
+                let (w, h) = self.st.draw_margin_size;
+                if a.crosshair_paint.is_some() && px >= lx && px <= lx + w && py >= ly && py <= ly + h {
+                    self.crosshair_not_ported = true;
+                }
             }
             a.remove_old_paints(&mut self.st);
         }
@@ -563,7 +613,193 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
         }
 
+        if self.is_tooltip_open {
+            let _ = self.draw_tooltip();
+        }
         self.st.canvas.invalidate();
+    }
+
+    /// Internals.MovePointer (the oracle's hook): the pointer moves into the chart, then the hover pipeline the
+    /// tooltip throttler runs (TooltipThrottlerUnlocked).
+    pub fn move_pointer(&mut self, x: f32, y: f32) {
+        self.pointer_position = (x, y);
+        self.is_pointer_in = true;
+        if self.draw_tooltip() {
+            self.st.canvas.invalidate();
+        }
+    }
+
+    /// Chart.DrawToolTip: the hovered points enter (their hover state), the ones left leave, and the tooltip shows
+    /// them (when they changed) or hides.
+    fn draw_tooltip(&mut self) -> bool {
+        let (x, y) = self.pointer_position;
+        let (lx, ly) = self.st.draw_margin_location;
+        let (w, h) = self.st.draw_margin_size;
+        if !self.is_pointer_in || x < lx || x > lx + w || y < ly || y > ly + h {
+            return false;
+        }
+        let hovered = self.find_hovered_points();
+        let mut added = 0;
+        for (si, p) in hovered.iter() {
+            let active = self.active_points.iter().any(|(_, a)| Rc::ptr_eq(a, p));
+            if active && p.hover_key.get() == (p.y.get(), p.x.get()) {
+                continue;
+            }
+            self.series[*si].on_pointer_enter(p);
+            if !active {
+                self.active_points.push((*si, p.clone()));
+            }
+            added += 1;
+            p.hover_key.set((p.y.get(), p.x.get()));
+        }
+        let removed = self.clean_hovered_points(&hovered);
+        let changed = added > 0 || removed > 0;
+        if hovered.is_empty() || self.tooltip_position == TooltipPosition::Hidden {
+            self.is_tooltip_open = false;
+            self.tooltip.hide(&mut self.st);
+            return false;
+        }
+        if changed {
+            let rows = self.tooltip_rows(&hovered);
+            let text_paint = self.tooltip_text_paint.clone().unwrap_or_else(|| self.theme.tooltip_text_paint.clone());
+            let text_size = if self.tooltip_text_size < 0.0 { 16.0 } else { self.tooltip_text_size as f32 };
+            let input = crate::tooltip::TooltipInput {
+                rows,
+                text_paint,
+                text_size,
+                view_background: self.tooltip_background_paint.as_ref(),
+                theme_background: &self.theme.tooltip_background_paint,
+                position: self.tooltip_position,
+            };
+            self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
+            self.is_tooltip_open = true;
+        }
+        true
+    }
+
+    /// CleanHoveredPoints: the active points no longer hovered leave.
+    fn clean_hovered_points(&mut self, hovered: &[(usize, Rc<Point>)]) -> usize {
+        let active = std::mem::take(&mut self.active_points);
+        let mut removed = 0;
+        for (si, p) in active {
+            if hovered.iter().any(|(_, q)| Rc::ptr_eq(q, &p)) {
+                self.active_points.push((si, p));
+                continue;
+            }
+            if let Some(s) = self.series.get(si) {
+                s.on_pointer_left(&p);
+            }
+            removed += 1;
+        }
+        removed
+    }
+
+    /// CartesianChartEngine.FindHoveredPointsBy: every visible, hoverable series' points under the pointer.
+    fn find_hovered_points(&mut self) -> Vec<(usize, Rc<Point>)> {
+        let mut strategy = self.st.finding_strategy;
+        if strategy == FindingStrategy::Automatic {
+            // GetFindingStrategy over the visible series
+            let (mut all_x, mut all_y) = (true, true);
+            for s in self.series.iter().filter(|s| s.is_visible) {
+                let (px, py) = s.prefers_strategy();
+                all_x = all_x && px;
+                all_y = all_y && py;
+            }
+            strategy = if all_x {
+                FindingStrategy::CompareOnlyXTakeClosest
+            } else if all_y {
+                FindingStrategy::CompareOnlyYTakeClosest
+            } else {
+                FindingStrategy::CompareAllTakeClosest
+            };
+        }
+        let pointer = self.pointer_position;
+        let mut out = Vec::new();
+        for (i, s) in self.series.iter_mut().enumerate() {
+            if !s.is_visible || !s.is_hoverable {
+                continue;
+            }
+            for p in s.find_points_in_position(pointer, strategy) {
+                out.push((i, p));
+            }
+        }
+        out
+    }
+
+    /// The tooltip's rows: each point's texts, series name and miniature.
+    fn tooltip_rows(&self, hovered: &[(usize, Rc<Point>)]) -> Vec<TooltipRow> {
+        let mut rows = Vec::with_capacity(hovered.len());
+        let mut titled = false;
+        for (si, p) in hovered.iter() {
+            let s = &self.series[*si];
+            // the title is read until a row shows
+            let secondary = if titled { None } else { Some(self.secondary_tooltip_text(s, p)) };
+            let primary = self.primary_tooltip_text(s, p);
+            if primary != IGNORE_TOOLTIP_LABEL {
+                titled = true;
+            }
+            rows.push(TooltipRow {
+                secondary,
+                primary,
+                name: s.name.clone(),
+                miniature: s.miniature(Some(p)),
+                hover_area: p.hover_area.get(),
+            });
+        }
+        rows
+    }
+
+    fn axis_label(axis: &Axis, v: f64) -> String {
+        match &axis.labels {
+            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(v),
+            None => axis.labeler.try_label(v),
+        }
+    }
+
+    fn axis_at(axes: &[Axis], i: usize) -> &Axis {
+        axes.get(i).unwrap_or(&axes[0])
+    }
+
+    /// GetPrimaryToolTipText: the YToolTipLabelFormatter, or the Y axis' labeler (a range: "{low} → {high}"; a
+    /// range row reads its X axis).
+    fn primary_tooltip_text(&self, s: &Series, p: &Point) -> String {
+        if let Some(t) = &s.y_tooltip_formatter {
+            return t.eval(&|h, m| s.point_name(p, h, m)).unwrap_or_default();
+        }
+        if s.range {
+            let axis = if s.horizontal && s.is_column() {
+                Self::axis_at(&self.x_axes, s.scales_x_at)
+            } else {
+                Self::axis_at(&self.y_axes, s.scales_y_at)
+            };
+            let low = Self::axis_label(axis, p.w.get());
+            let high = Self::axis_label(axis, p.y.get());
+            return format!("{low} → {high}");
+        }
+        Self::axis_label(Self::axis_at(&self.y_axes, s.scales_y_at), p.y.get())
+    }
+
+    /// GetSecondaryToolTipText: the XToolTipLabelFormatter, or the X axis' named labels or labeler (nothing for the
+    /// default labeler; a range row reads its Y axis' named labels).
+    fn secondary_tooltip_text(&self, s: &Series, p: &Point) -> String {
+        if let Some(t) = &s.x_tooltip_formatter {
+            return t.eval(&|h, m| s.point_name(p, h, m)).unwrap_or_default();
+        }
+        if s.range && s.horizontal && s.is_column() {
+            let axis = Self::axis_at(&self.y_axes, s.scales_y_at);
+            return match &axis.labels {
+                Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x.get()),
+                None => IGNORE_TOOLTIP_LABEL.to_string(),
+            };
+        }
+        let axis = Self::axis_at(&self.x_axes, s.scales_x_at);
+        match &axis.labels {
+            Some(l) => crate::axis::Labeler::Named(l.clone()).try_label(p.x.get()),
+            None => match axis.labeler {
+                crate::axis::Labeler::Default => IGNORE_TOOLTIP_LABEL.to_string(),
+                _ => axis.labeler.try_label(p.x.get()),
+            },
+        }
     }
 
     /// Chart.DrawLegend: the legend's size goes to the side it is at.
