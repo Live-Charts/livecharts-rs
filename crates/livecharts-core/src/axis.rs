@@ -165,7 +165,7 @@ pub fn validate_limits(min: &mut f64, max: &mut f64, step: f64) {
     *max = scale * 10.0;
 }
 
-fn ensure_min_separators(
+pub(crate) fn ensure_min_separators(
     min_separators: i32,
     force_step_to_min: bool,
     range: f64,

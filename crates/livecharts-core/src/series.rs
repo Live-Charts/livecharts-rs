@@ -22,6 +22,8 @@ pub enum SeriesKind {
     Scatter,
     /// PieSeries (gauges and gauge backgrounds too: see [`crate::pie::PieProps`]).
     Pie,
+    /// PolarLineSeries (see [`crate::polar::PolarProps`]).
+    PolarLine,
 }
 
 /// The data model of a series' values (oracle Data.ModelType): plain numbers, or chart entities.
@@ -595,10 +597,11 @@ pub struct Series {
 }
 
 /// The properties only one kind of series has. The cartesian series share theirs (they are the series' own fields);
-/// a pie series boxes its own, so the other series do not carry them.
+/// a pie or a polar series boxes its own, so the other series do not carry them.
 pub enum KindProps {
     Cartesian,
     Pie(Box<crate::pie::PieProps>),
+    Polar(Box<crate::polar::PolarProps>),
 }
 
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
@@ -676,6 +679,16 @@ pub struct SeriesBounds {
     pub is_empty: bool,
 }
 
+/// DataFactory.GetCartesianBounds' DimensionalBounds.
+pub(crate) struct RawBounds {
+    pub secondary: Bounds,
+    pub primary: Bounds,
+    pub tertiary: Bounds,
+    pub visible_secondary: Bounds,
+    pub visible_primary: Bounds,
+    pub visible_tertiary: Bounds,
+}
+
 /// A point of a curve, as GetSpline reads it: its id, secondary value, value (high or low) and CumulativeStart.
 struct SplinePoint {
     id: PointId,
@@ -744,6 +757,7 @@ impl Series {
             "stackedRow" => (SeriesKind::Column, true, true, false),
             // CorePieSeries: SeriesProperties.Stacked
             "pie" | "gauge" | "gaugeBackground" => (SeriesKind::Pie, true, false, false),
+            "polarLine" => (SeriesKind::PolarLine, false, false, false),
             _ => return None,
         };
         let mut s = Series {
@@ -801,6 +815,7 @@ impl Series {
                 SeriesKind::Column => (0.0, 1.0),
                 SeriesKind::Scatter => (1.0, 1.0),
                 SeriesKind::Pie => (0.0, 0.0),
+                SeriesKind::PolarLine => (1.0, 1.5),
             },
             rx: 0.0,
             ry: 0.0,
@@ -819,7 +834,11 @@ impl Series {
             fill_paths: Vec::new(),
             stroke_paths: Vec::new(),
             low_stroke_paths: Vec::new(),
-            props: if kind == SeriesKind::Pie { KindProps::Pie(Box::default()) } else { KindProps::Cartesian },
+            props: match kind {
+                SeriesKind::Pie => KindProps::Pie(Box::default()),
+                SeriesKind::PolarLine => KindProps::Polar(Box::default()),
+                _ => KindProps::Cartesian,
+            },
         };
         if kind == SeriesKind::Pie {
             s.data_labels_position = LabelsPosition::Middle;
@@ -928,7 +947,8 @@ impl Series {
             internal: true,
         });
         match self.kind {
-            SeriesKind::Line | SeriesKind::StepLine => {
+            // HasRuleForLineSeries, HasRuleForPolarLineSeries (the same rule)
+            SeriesKind::Line | SeriesKind::StepLine | SeriesKind::PolarLine => {
                 self.visual_states.has_state(State {
                     name: "Hover".into(),
                     setters: vec![(Prop::ScaleTransform, Value::Pt(Pt::new(1.35, 1.35)))],
@@ -1025,7 +1045,7 @@ impl Series {
                 v_fill.or(self.geometry_fill).or(self.fill),
                 v_stroke.or(self.geometry_stroke).or(self.stroke),
             ),
-            SeriesKind::Line | SeriesKind::StepLine => {
+            SeriesKind::Line | SeriesKind::StepLine | SeriesKind::PolarLine => {
                 let no_geometry_paint = self.geometry_stroke.is_none() && self.geometry_fill.is_none();
                 let uses_line = (self.geometry_size < 1.0 || no_geometry_paint) && self.stroke.is_some();
                 if uses_line {
@@ -1040,11 +1060,16 @@ impl Series {
                     gm.set_y1(0.0);
                     return g;
                 }
-                (
-                    if self.star { Kind::Star } else { Kind::Circle },
-                    v_fill.or(self.geometry_fill).or(self.fill),
-                    v_stroke.or(self.geometry_stroke).or(self.stroke),
-                )
+                if self.kind == SeriesKind::PolarLine {
+                    // CorePolarLineSeries.GetMiniatureGeometry: the marker takes the series' fill and stroke
+                    (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke))
+                } else {
+                    (
+                        if self.star { Kind::Star } else { Kind::Circle },
+                        v_fill.or(self.geometry_fill).or(self.fill),
+                        v_stroke.or(self.geometry_stroke).or(self.stroke),
+                    )
+                }
             }
             SeriesKind::Column => (Kind::RoundRect, v_fill.or(self.fill), v_stroke.or(self.stroke)),
             SeriesKind::Scatter | SeriesKind::Pie => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
@@ -1068,7 +1093,7 @@ impl Series {
             SeriesKind::Line | SeriesKind::StepLine => (true, false),
             SeriesKind::Column if self.horizontal => (false, true),
             SeriesKind::Column => (true, false),
-            SeriesKind::Scatter | SeriesKind::Pie => (false, false),
+            SeriesKind::Scatter | SeriesKind::Pie | SeriesKind::PolarLine => (false, false),
         }
     }
 
@@ -1215,6 +1240,60 @@ impl Series {
         }
     }
 
+    /// DataFactory.GetCartesianBounds: the bounds of the points (stacked at `stack`), and the visible ones (inside
+    /// the limits: secondary min, max, primary min, max).
+    pub(crate) fn data_bounds(
+        &mut self,
+        sc: &mut Scene,
+        stack: Option<(&mut SeriesContext, usize)>,
+        (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+    ) -> RawBounds {
+        let mut b = RawBounds {
+            secondary: Bounds::new(),
+            primary: Bounds::new(),
+            tertiary: Bounds::new(),
+            visible_secondary: Bounds::new(),
+            visible_primary: Bounds::new(),
+            visible_tertiary: Bounds::new(),
+        };
+        let mut previous: Option<(f64, f64)> = None;
+        let key = self.stack_key();
+        let mut stack = stack;
+        let mut fetched = std::mem::take(&mut self.scratch.fetched);
+        self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
+        for &p in fetched.iter() {
+            let p = &sc.points[p];
+            if p.empty {
+                continue;
+            }
+            let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
+            if let Some((ctx, pos)) = stack.as_mut() {
+                primary = ctx.stacker_mut(key).stack_point(p, *pos);
+            }
+            b.primary.append_value(primary);
+            b.secondary.append_value(secondary);
+            b.tertiary.append_value(tertiary);
+            if primary >= y_min && primary <= y_max && secondary >= x_min && secondary <= x_max {
+                b.visible_primary.append_value(primary);
+                b.visible_secondary.append_value(secondary);
+                b.visible_tertiary.append_value(tertiary);
+            }
+            if let Some((prev_x, prev_y)) = previous {
+                let dx = (prev_x - secondary).abs();
+                let dy = (prev_y - p.y).abs();
+                if dx < b.secondary.min_delta {
+                    b.secondary.min_delta = dx;
+                }
+                if dy < b.primary.min_delta {
+                    b.primary.min_delta = dy;
+                }
+            }
+            previous = Some((p.x, p.y));
+        }
+        self.scratch.fetched = fetched;
+        b
+    }
+
     /// CartesianSeries.GetBounds (DataFactory.GetCartesianBounds, stacked, + the series' paddings and offsets);
     /// a scatter series appends its weights to the context (CoreScatterSeries.GetBounds).
     pub fn get_bounds(
@@ -1230,49 +1309,21 @@ impl Series {
         // category axis of a row series is Y), plane2's to the primary values
         let horizontal = self.horizontal;
         let (plane1, plane2): (&Axis, &Axis) = if horizontal { (&*y, &*x) } else { (&*x, &*y) };
-        let x_min = plane1.min_limit.unwrap_or(f64::MIN);
-        let x_max = plane1.max_limit.unwrap_or(f64::MAX);
-        let y_min = plane2.min_limit.unwrap_or(f64::MIN);
-        let y_max = plane2.max_limit.unwrap_or(f64::MAX);
-        let mut sec = Bounds::new();
-        let mut pri = Bounds::new();
-        let mut ter = Bounds::new();
-        let mut vsec = Bounds::new();
-        let mut vpri = Bounds::new();
-        let mut vter = Bounds::new();
-        let mut previous: Option<(f64, f64)> = None;
-        let mut fetched = std::mem::take(&mut self.scratch.fetched);
-        self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), &mut fetched);
-        for &p in fetched.iter() {
-            let p = &st.scene.points[p];
-            if p.empty {
-                continue;
-            }
-            let (mut primary, secondary, tertiary) = (p.y, p.x, p.w);
-            if let Some(pos) = stack {
-                primary = ctx.stacker_mut(self.stack_key()).stack_point(p, pos);
-            }
-            pri.append_value(primary);
-            sec.append_value(secondary);
-            ter.append_value(tertiary);
-            if primary >= y_min && primary <= y_max && secondary >= x_min && secondary <= x_max {
-                vpri.append_value(primary);
-                vsec.append_value(secondary);
-                vter.append_value(tertiary);
-            }
-            if let Some((prev_x, prev_y)) = previous {
-                let dx = (prev_x - secondary).abs();
-                let dy = (prev_y - p.y).abs();
-                if dx < sec.min_delta {
-                    sec.min_delta = dx;
-                }
-                if dy < pri.min_delta {
-                    pri.min_delta = dy;
-                }
-            }
-            previous = Some((p.x, p.y));
-        }
-        self.scratch.fetched = fetched;
+        let limits = (
+            plane1.min_limit.unwrap_or(f64::MIN),
+            plane1.max_limit.unwrap_or(f64::MAX),
+            plane2.min_limit.unwrap_or(f64::MIN),
+            plane2.max_limit.unwrap_or(f64::MAX),
+        );
+        let raw = self.data_bounds(&mut st.scene, stack.map(|pos| (&mut *ctx, pos)), limits);
+        let RawBounds {
+            secondary: sec,
+            primary: pri,
+            tertiary: ter,
+            visible_secondary: vsec,
+            visible_primary: vpri,
+            visible_tertiary: vter,
+        } = raw;
         let is_empty = pri.is_empty; // SeriesBounds.IsEmpty: no point appended
         let dp = self.data_padding;
         let rgs = self.requested_geometry_size(&st.scene);
@@ -1407,7 +1458,7 @@ impl Series {
         }
     }
 
-    fn paints(&self) -> Vec<PaintId> {
+    pub(crate) fn paints(&self) -> Vec<PaintId> {
         [self.stroke, self.fill, self.geometry_fill, self.geometry_stroke, self.data_labels_paint]
             .into_iter()
             .flatten()
@@ -1574,8 +1625,14 @@ impl Series {
             for data in highs.iter() {
                 if !has_paths {
                     has_paths = true;
-                    let (fv, sv) =
-                        self.attach_segment_paths(segment_i, st, actual_zindex, pivot_px, animation, Kind::Vector);
+                    let (fv, sv) = self.attach_segment_paths(
+                        segment_i,
+                        st,
+                        actual_zindex,
+                        Some(pivot_px),
+                        animation,
+                        Kind::Vector,
+                    );
                     fill_vector = Some(fv);
                     stroke_vector = Some(sv);
                 }
@@ -1740,16 +1797,19 @@ impl Series {
             SeriesKind::Column => self.soft_delete_bar_point(sc, p, primary, secondary),
             SeriesKind::Scatter => self.soft_delete_scatter_point(sc, p, primary, secondary),
             SeriesKind::Pie => self.soft_delete_pie_point(sc, p),
+            SeriesKind::PolarLine => unreachable!("a polar series soft deletes with its polar scaler"),
         }
     }
 
+    /// AttachSegmentPaths: the segment's fill and stroke paths (new ones animated); the fill closes to the pivot
+    /// when there is one (a polar line's does not close).
     #[allow(clippy::too_many_arguments)]
-    fn attach_segment_paths(
+    pub(crate) fn attach_segment_paths(
         &mut self,
         segment_i: usize,
         st: &mut ChartState,
         actual_zindex: f64,
-        pivot_px: f32,
+        pivot_px: Option<f32>,
         animation: Anim,
         kind: Kind,
     ) -> (VectorManager, VectorManager) {
@@ -1758,7 +1818,7 @@ impl Series {
         if segment_i >= self.fill_paths.len() {
             fill_new = true;
             let g = sc.geom(kind);
-            sc.geoms[g].closing = Closing::CloseToPivot;
+            sc.geoms[g].closing = if pivot_px.is_some() { Closing::CloseToPivot } else { Closing::NotClosed };
             self.fill_paths.push(g);
         }
         let fill_path = self.fill_paths[segment_i];
@@ -1777,7 +1837,9 @@ impl Series {
             sc.paints[fill].add_geometry(fill_path);
             st.canvas.add_task(fill, ZONE_DRAW_MARGIN);
             sc.paints[fill].zindex = actual_zindex + 0.1;
-            sc.geoms[fill_path].set_pivot(pivot_px);
+            if let Some(pivot_px) = pivot_px {
+                sc.geoms[fill_path].set_pivot(pivot_px);
+            }
             if is_new {
                 sc.animate_all(fill_path, animation);
             }
@@ -1786,7 +1848,9 @@ impl Series {
             sc.paints[stroke].add_geometry(stroke_path);
             st.canvas.add_task(stroke, ZONE_DRAW_MARGIN);
             sc.paints[stroke].zindex = actual_zindex + 0.2;
-            sc.geoms[stroke_path].set_pivot(pivot_px);
+            if let Some(pivot_px) = pivot_px {
+                sc.geoms[stroke_path].set_pivot(pivot_px);
+            }
             if is_new {
                 sc.animate_all(stroke_path, animation);
             }
@@ -1797,7 +1861,7 @@ impl Series {
         (VectorManager::new(fill_path), VectorManager::new(stroke_path))
     }
 
-    fn cleanup_orphan_segment_paths(&mut self, sc: &mut Scene, segment_i: usize) {
+    pub(crate) fn cleanup_orphan_segment_paths(&mut self, sc: &mut Scene, segment_i: usize) {
         let max_segment = self.fill_paths.len().max(self.stroke_paths.len());
         let mut i = max_segment as i64 - 1;
         while i >= segment_i as i64 {
@@ -2186,8 +2250,14 @@ impl Series {
             for &pid in segment.iter() {
                 if !has_paths {
                     has_paths = true;
-                    let (fv, sv) =
-                        self.attach_segment_paths(segment_i, st, actual_zindex, pivot_px, animation, Kind::StepVector);
+                    let (fv, sv) = self.attach_segment_paths(
+                        segment_i,
+                        st,
+                        actual_zindex,
+                        Some(pivot_px),
+                        animation,
+                        Kind::StepVector,
+                    );
                     fill_vector = Some(fv);
                     stroke_vector = Some(sv);
                 }

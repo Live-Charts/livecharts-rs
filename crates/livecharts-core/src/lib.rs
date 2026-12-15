@@ -34,6 +34,7 @@ pub mod legend;
 pub mod motion;
 pub mod netset;
 pub mod pie;
+pub mod polar;
 pub mod recorder;
 pub mod scene;
 pub mod section;
