@@ -38,12 +38,12 @@ pub struct Text {
     metrics: FastMap<u32, [f32; 5]>,
     /// The advances of each shaped token, shared by the blobs built from it (immutable, `Rc`). Bounded: the cache
     /// starts over past 20,000 tokens (a chart whose labels change forever, the clock's, would grow without end).
-    shapes: std::collections::HashMap<
-        (u32, Vec<u16>),
-        Rc<Vec<i32>>,
-        std::hash::BuildHasherDefault<crate::netset::IdHasher>,
-    >,
+    /// By typeface, then by token (so a lookup borrows the token, without a key to build).
+    shapes: FastMap<u32, std::collections::HashMap<Vec<u16>, Rc<Vec<i32>>, BuildIdHasher>>,
+    shape_count: usize,
 }
+
+type BuildIdHasher = std::hash::BuildHasherDefault<crate::netset::IdHasher>;
 
 impl Default for Text {
     /// A backend on the fake host (unit tests).
@@ -54,7 +54,14 @@ impl Default for Text {
 
 impl Text {
     pub fn new(host: Rc<dyn Host>) -> Text {
-        Text { host, default: None, by_style: Vec::new(), metrics: FastMap::default(), shapes: Default::default() }
+        Text {
+            host,
+            default: None,
+            by_style: Vec::new(),
+            metrics: FastMap::default(),
+            shapes: Default::default(),
+            shape_count: 0,
+        }
     }
 
     /// SKTypeface.Default (JsTextBackend.Default): the page's default family, weight 400, width 5, upright.
@@ -126,15 +133,16 @@ impl Text {
     }
 
     fn advances(&mut self, tf: &Typeface, text: &[u16]) -> Rc<Vec<i32>> {
-        let key = (tf.id, text.to_vec());
-        if let Some(a) = self.shapes.get(&key) {
+        if let Some(a) = self.shapes.get(&tf.id).and_then(|m| m.get(text)) {
             return a.clone();
         }
         let a = Rc::new(self.host.shape(&tf.family16, tf.weight, tf.slant, text));
-        if self.shapes.len() > 20_000 {
+        if self.shape_count > 20_000 {
             self.shapes.clear();
+            self.shape_count = 0;
         }
-        self.shapes.insert(key, a.clone());
+        self.shapes.entry(tf.id).or_default().insert(text.to_vec(), a.clone());
+        self.shape_count += 1;
         a
     }
 }
