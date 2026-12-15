@@ -204,7 +204,18 @@ Delivery: one stacked pull request per subsystem, each keeping every suite that 
   allocates 6.7 KB per frame instead of 4.16 MB and keeps 1.1 MB more between frames (the buffers); its intro frame
   is a quarter faster than step 3's, its frame as fast. No quirk moved. Left: an axis' separator keys and
   orphan-separator list, and the label geometries a measure creates.
-- **4b7, the panic boundary, then ARCHITECTURE.md.**
+- **4b7, the panic boundary, then ARCHITECTURE.md.** Done: no panic crosses the API. Natively, every engine call
+  runs under `catch_unwind` at the edge, and a panic is the error "the engine panicked" (the documents are dropped,
+  the host, functions, clock and handle counters kept); the `native` profile unwinds, `release` (wasm) aborts. On
+  wasm32 (no unwinding on stable Rust) a panic hook records the message before the trap, and the glue turns the trap
+  into the exports' error status and marks the instance dead. ARCHITECTURE.md describes the design after 4b: single
+  ownership (the engine, per-chart scenes, ids, collection by reachability), messages in and state out, motion and
+  the clock, allocations, the panic boundary, and where LiveCharts' quirks and state now live.
+
+After 4b (core + wasm): 52 `Rc` (immutable shared values only, each justified where it is declared), 5 `RefCell` and
+2 `thread_local!` (the FFI edge), no `Cell`, `Weak`, `Arc` or `Mutex`; the leak test's 88 cases return to their
+baseline and the expected-leaks list is empty; every suite that passed after step 4 passes, with and without GC
+stress.
 
 ### 5. Pies and gauges
 
