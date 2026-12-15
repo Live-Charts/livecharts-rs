@@ -31,11 +31,13 @@ pub struct NetMap<K: std::hash::Hash + Eq + Clone, V> {
     entries: Vec<Option<(K, V)>>,
     free: Vec<usize>,
     index: FastMap<K, usize>,
+    /// The most entries the map has held: the index keeps room for twice as many (see [`NetMap::add`]).
+    peak: usize,
 }
 
 impl<K: std::hash::Hash + Eq + Clone, V> Default for NetMap<K, V> {
     fn default() -> Self {
-        NetMap { entries: Vec::new(), free: Vec::new(), index: FastMap::default() }
+        NetMap { entries: Vec::new(), free: Vec::new(), index: FastMap::default(), peak: 0 }
     }
 }
 
@@ -48,6 +50,17 @@ impl<K: std::hash::Hash + Eq + Clone, V> NetMap<K, V> {
     pub fn add(&mut self, k: K, v: V) -> bool {
         if self.index.contains_key(&k) {
             return false;
+        }
+        // A hash table grows when its removed entries use up its free room while it is over half full, so a map
+        // whose keys keep changing (a paint's geometries) would grow at a moment that depends on where the keys
+        // hash. Room for twice the peak keeps it from growing past what the peak alone decides: once full of
+        // removed entries, it rehashes in place.
+        let n = self.index.len() + 1;
+        if n > self.peak {
+            self.peak = n;
+            if self.index.capacity() < 2 * n {
+                self.index.reserve(2 * n - self.index.len());
+            }
         }
         let slot = if let Some(s) = self.free.pop() {
             self.entries[s] = Some((k.clone(), v));
