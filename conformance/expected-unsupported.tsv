@@ -8,6 +8,10 @@ animation/General.DrawOnCanvas	hover
 animation/General.DrawOnCanvas	anim
 animation/Maps.OrthographicWorld	settled
 animation/Maps.OrthographicWorld	hover
+animation/Maps.OrthographicWorld	anim
+animation/Maps.RotatingOrthographic	settled
+animation/Maps.RotatingOrthographic	hover
+animation/Maps.RotatingOrthographic	anim
 animation/Maps.World	settled
 animation/Maps.World	hover
 animation/Maps.World	anim
@@ -56,6 +60,9 @@ samples/Maps.MarkersOnMap	anim
 samples/Maps.OrthographicWorld	settled
 samples/Maps.OrthographicWorld	hover
 samples/Maps.OrthographicWorld	anim
+samples/Maps.RotatingOrthographic	settled
+samples/Maps.RotatingOrthographic	hover
+samples/Maps.RotatingOrthographic	anim
 samples/Maps.World	settled
 samples/Maps.World	hover
 samples/Maps.World	anim
