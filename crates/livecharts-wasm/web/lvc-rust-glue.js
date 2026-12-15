@@ -113,7 +113,8 @@
       }, 50);
     }
   };
-  const throttled = new Set(['lvc_load', 'lvc_apply', 'lvc_resize']);
+  // the calls that can request updates (a pointer event's behaviors can change the data)
+  const throttled = new Set(['lvc_load', 'lvc_apply', 'lvc_resize', 'lvc_pointer']);
 
   const url = M.locateFile('lvc-engine.wasm');
   const instantiate = async () => {
