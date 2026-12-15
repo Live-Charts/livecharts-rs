@@ -39,13 +39,79 @@ pub fn clock_frozen() -> bool {
     DEBUG_ELAPSED.with(|c| c.get()) > -1
 }
 
+/// An easing function. The plain ones are variants; a custom one (an elastic easing, or any easing with the spec's
+/// per-point delay) is interned in a per-thread table and `Custom` keeps its index. That keeps `Easing`, `Anim` and
+/// Motion::get as they were before custom easings: the motion properties of a 10k-point series are read every
+/// frame, and a larger get no longer inlines (perf/Lines.10k measured 10 to 30% slower with the parameters inline).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Easing {
     ExponentialOut,
     QuadraticOut,
+    Custom(u32),
+}
+
+/// An interned custom easing: `base`, with the per-point `delay` when there is one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct CustomEasing {
+    base: BaseEasing,
+    delay: Option<f32>,
+}
+
+/// The C# easing functions' names, kept.
+#[allow(clippy::enum_variant_names)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum BaseEasing {
+    ExponentialOut,
+    QuadraticOut,
+    /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
+    ElasticOut(f32, f32),
+}
+
+thread_local! {
+    static CUSTOM_EASINGS: std::cell::RefCell<Vec<CustomEasing>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn bits(c: &CustomEasing) -> (u8, u32, u32, Option<u32>) {
+    let (k, a, p) = match c.base {
+        BaseEasing::ExponentialOut => (0, 0, 0),
+        BaseEasing::QuadraticOut => (1, 0, 0),
+        BaseEasing::ElasticOut(a, p) => (2, a.to_bits(), p.to_bits()),
+    };
+    (k, a, p, c.delay.map(f32::to_bits))
+}
+
+fn intern(c: CustomEasing) -> Easing {
+    CUSTOM_EASINGS.with(|t| {
+        let mut t = t.borrow_mut();
+        let key = bits(&c);
+        let i = match t.iter().rposition(|x| bits(x) == key) {
+            Some(i) => i,
+            None => {
+                t.push(c);
+                t.len() - 1
+            }
+        };
+        Easing::Custom(i as u32)
+    })
 }
 
 impl Easing {
+    /// EasingFunctions.BuildCustomElasticOut(amplitude, period).
+    pub fn elastic_out(amplitude: f32, period: f32) -> Easing {
+        intern(CustomEasing { base: BaseEasing::ElasticOut(amplitude, period), delay: None })
+    }
+
+    /// The spec's per-point delay (Ext.Animation.cs, "pointAnimation"): this easing becomes
+    /// `t <= delay ? 0 : easing(Math.Clamp((t - delay) / (1f - delay), 0f, 1f))`.
+    pub fn delayed(self, delay: f32) -> Easing {
+        let base = match self {
+            Easing::ExponentialOut => BaseEasing::ExponentialOut,
+            Easing::QuadraticOut => BaseEasing::QuadraticOut,
+            Easing::Custom(i) => CUSTOM_EASINGS.with(|t| t.borrow()[i as usize].base),
+        };
+        intern(CustomEasing { base, delay: Some(delay) })
+    }
+
     pub fn apply(self, t: f32) -> f32 {
         match self {
             // ExponentialEasingFunction.Out: 1 - Tpmt(t), Tpmt(x) = (float)((Math.Pow(2, -10 * x) - 0.0009765625) * 1.0009775171065494)
@@ -55,15 +121,69 @@ impl Easing {
             }
             // QuadraticEasingFunction.Out: t * (2 - t)
             Easing::QuadraticOut => t * (2.0 - t),
+            Easing::Custom(i) => custom(t, i),
         }
     }
 }
 
-/// LiveChartsCore.Drawing.Animation (RepeatTimes = 0 in this slice, so the repeat bookkeeping has no effect).
+#[cold]
+#[inline(never)]
+fn custom(t: f32, i: u32) -> f32 {
+    let c = CUSTOM_EASINGS.with(|tb| tb.borrow()[i as usize]);
+    match c.delay {
+        None => c.base.apply(t),
+        // Math.Clamp lets NaN pass, as f32::clamp
+        Some(wait) => {
+            if t <= wait {
+                0.0
+            } else {
+                c.base.apply(((t - wait) / (1.0 - wait)).clamp(0.0, 1.0))
+            }
+        }
+    }
+}
+
+impl BaseEasing {
+    fn apply(self, t: f32) -> f32 {
+        match self {
+            BaseEasing::ExponentialOut => 1.0 - tpmt(t),
+            BaseEasing::QuadraticOut => t * (2.0 - t),
+            // ElasticEasingFunction.Out(t, a, p): s = Math.Asin(1 / (a = Math.Max(1, a))) * (p /= tau);
+            // (float)(1 - a * Tpmt(t) * Math.Sin((t + s) / p)), `a * Tpmt(t)` in float
+            BaseEasing::ElasticOut(a, p) => {
+                let a = if a > 1.0 { a } else { 1.0 }; // Math.Max(1, a) (no NaN here)
+                let p = p / tau();
+                let s = (1.0f32 / a) as f64;
+                let s = s.asin() * p as f64;
+                let at = a * tpmt(t);
+                (1.0 - at as f64 * ((t as f64 + s) / p as f64).sin()) as f32
+            }
+        }
+    }
+}
+
+/// ElasticEasingFunction's tau: (float)(2 * Math.PI).
+fn tau() -> f32 {
+    (2.0 * std::f64::consts::PI) as f32
+}
+
+/// Tpmt(x) = (float)((Math.Pow(2, -10 * x) - 0.0009765625) * 1.0009775171065494), `-10 * x` in float.
+fn tpmt(x: f32) -> f32 {
+    let e = -10.0f32 * x;
+    ((2f64.powf(e as f64) - 0.0009765625) * 1.0009775171065494) as f32
+}
+
+/// LiveChartsCore.Drawing.Animation (RepeatTimes = 0 in this port, so the repeat bookkeeping has no effect).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Anim {
     pub duration: i64,
     pub easing: Option<Easing>,
+}
+
+impl Anim {
+    pub const fn new(duration: i64, easing: Easing) -> Anim {
+        Anim { duration, easing: Some(easing) }
+    }
 }
 
 pub trait Lerp: Copy + PartialEq {
