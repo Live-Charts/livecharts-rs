@@ -1,9 +1,10 @@
 //! The JSON spec (spec/SPEC.md), the subset the port runs: a cartesian chart (or a layout of them) with line, step
-//! line, column, scatter and stacked (area, step area, column) series over numbers, ObservableValue,
+//! line, column, scatter and stacked (area, step area, column) series, or a pie chart with pie series and solid
+//! gauges ("gauge", "gaugeBackground"), over numbers, ObservableValue,
 //! ObservablePoint, WeightedPoint, DateTimePoint, TimeSpanPoint or object models (with a mapping), "axis",
 //! "dateTimeAxis", "timeSpanAxis" and "logarithmicAxis" axes, "section" sections, a "label" title, a draw margin
-//! frame, "resources" and "defaults"; the update operations append / insert / remove / replace / clear / set (on
-//! series and axes) / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
+//! frame, "resources" and "defaults"; the update operations append / insert / remove / replace / clear / update /
+//! set (on series and axes) / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
 //! differently in silence.
 
 use crate::axis::{Axis, Labeler};
@@ -890,7 +891,7 @@ fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 13] = [
+const DEFAULT_KEYS: [&str; 16] = [
     "series",
     "line",
     "stepLine",
@@ -904,6 +905,9 @@ const DEFAULT_KEYS: [&str; 13] = [
     "stackedColumn",
     "stackedRow",
     "axis",
+    "pie",
+    "gauge",
+    "gaugeBackground",
 ];
 
 /// A series from its spec: "defaults" ("series", then its type) first, then its own properties.
@@ -912,10 +916,32 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
             "series type '{type_name}' is not in the Rust port yet (line, stepLine, column, scatter, stackedArea, \
-             stackedStepArea, stackedColumn)"
+             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground)"
         )
     })?;
-    s.model = model_of(v)?;
+    let gauge = s.pie.gauge;
+    if gauge {
+        // Ext.Gauges: the values come from gaugeValue and the chart's rings (PieSeries<ObservableValue>)
+        for key in ["values", "geometry", "dataLabel"] {
+            if v.get(key).is_some() {
+                return Err(format!("'{type_name}' does not take \"{key}\""));
+            }
+        }
+        s.model = ModelKind::ObservableValue;
+        if type_name == "gauge" {
+            let value = match v.get("gaugeValue") {
+                Some(x) => num(x, "gaugeValue")?,
+                None => 0.0,
+            };
+            let ring = s.entities.add(Entity::new(Model::Value(Some(value))));
+            s.pie.ring = Some(ring);
+            s.values = vec![Item::Entity(ring)];
+        } else {
+            s.values = vec![Item::Entity(s.entities.add(Entity::new(Model::Value(Some(0.0)))))];
+        }
+    } else {
+        s.model = model_of(v)?;
+    }
     for key in ["series", type_name] {
         if let Some((_, d)) = defaults.iter().find(|(k, _)| k == key) {
             if let Some((k, _)) = obj(d)?.iter().find(|(k, _)| SERIES_KEYS.contains(&k.as_str())) {
@@ -930,7 +956,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     } else if s.model == ModelKind::Object {
         s.mapping = Some(Mapping::default_object());
     }
-    if let Some(vals) = v.get("values") {
+    if let Some(vals) = v.get("values").filter(|_| !gauge) {
         s.values = values_from(&mut s.entities, vals, s.model)?;
     }
     check_mapping(&s, sc.time.now_ticks())?;
@@ -1181,12 +1207,12 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "scalesYAt"
             }
             "showDataLabels" => {
-                only(kind == SeriesKind::Column)?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie))?;
                 s.show_data_labels = boolean(x, k)?;
                 "showDataLabels"
             }
             "dataLabelsPaint" => {
-                only(kind == SeriesKind::Column)?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie))?;
                 // the setter: a paint shows the labels
                 s.data_labels_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
                 s.show_data_labels = s.data_labels_paint.is_some();
@@ -1207,6 +1233,13 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
             "dataLabelsPadding" => {
                 s.data_labels_padding = padding(x)?;
                 "dataLabelsPadding"
+            }
+            "dataLabelsPosition" if kind == SeriesKind::Pie => {
+                s.pie.labels_position = x
+                    .as_str()
+                    .and_then(crate::pie::PolarPosition::parse)
+                    .ok_or("'dataLabelsPosition' must be middle, chartCenter, end, start or outer")?;
+                "dataLabelsPosition"
             }
             "dataLabelsPosition" => {
                 s.data_labels_position = x
@@ -1237,6 +1270,76 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                     s.point_style.push((name.clone(), Template::parse_with(t, &names, None, fx)?));
                 }
                 continue;
+            }
+            "gaugeValue" => {
+                // read by the "gauge" constructor (a background ignores it)
+                only(s.pie.gauge)?;
+                continue;
+            }
+            "pushout"
+            | "innerRadius"
+            | "outerRadiusOffset"
+            | "hoverPushout"
+            | "relativeInnerRadius"
+            | "relativeOuterRadius"
+            | "maxRadialColumnWidth"
+            | "cornerRadius" => {
+                only(kind == SeriesKind::Pie)?;
+                let n = num(x, k)?;
+                let p = &mut s.pie;
+                match k.as_str() {
+                    "pushout" => p.pushout = n,
+                    "innerRadius" => p.inner_radius = n,
+                    "outerRadiusOffset" => p.outer_radius_offset = n,
+                    "hoverPushout" => p.hover_pushout = n,
+                    "relativeInnerRadius" => p.relative_inner_radius = n,
+                    "relativeOuterRadius" => p.relative_outer_radius = n,
+                    "maxRadialColumnWidth" => p.max_radial_column_width = n,
+                    _ => p.corner_radius = n,
+                }
+                match k.as_str() {
+                    "pushout" => "pushout",
+                    "innerRadius" => "innerRadius",
+                    "outerRadiusOffset" => "outerRadiusOffset",
+                    "hoverPushout" => "hoverPushout",
+                    "relativeInnerRadius" => "relativeInnerRadius",
+                    "relativeOuterRadius" => "relativeOuterRadius",
+                    "maxRadialColumnWidth" => "maxRadialColumnWidth",
+                    _ => "cornerRadius",
+                }
+            }
+            "invertedCornerRadius" | "isFillSeries" | "isRelativeToMinValue" => {
+                only(kind == SeriesKind::Pie)?;
+                let b = boolean(x, k)?;
+                match k.as_str() {
+                    "invertedCornerRadius" => {
+                        s.pie.inverted_corner_radius = b;
+                        "invertedCornerRadius"
+                    }
+                    "isFillSeries" => {
+                        s.pie.is_fill_series = b;
+                        "isFillSeries"
+                    }
+                    _ => {
+                        s.pie.is_relative_to_min_value = b;
+                        "isRelativeToMinValue"
+                    }
+                }
+            }
+            "radialAlign" => {
+                only(kind == SeriesKind::Pie)?;
+                s.pie.radial_align = x
+                    .as_str()
+                    .and_then(crate::pie::RadialAlign::parse)
+                    .ok_or("'radialAlign' must be outer, center or inner")?;
+                "radialAlign"
+            }
+            "toolTipLabelFormatter" => {
+                only(kind == SeriesKind::Pie)?;
+                let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
+                let names = crate::series::POINT_NAMES;
+                s.pie.tooltip_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
+                "toolTipLabelFormatter"
             }
             _ => return Err(format!("series property '{k}' is not in the Rust port yet")),
         };
@@ -1288,13 +1391,16 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
 
 fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> {
     let (host, fx) = (&e.host, &e.functions);
-    if let Some(t) = v.get("chart").and_then(|t| t.as_str()) {
-        if t != "cartesian" {
-            return Err(format!("chart type '{t}' is not in the Rust slice (cartesian)"));
-        }
-    }
+    let is_pie = match v.get("chart").and_then(|t| t.as_str()) {
+        None | Some("cartesian") => false,
+        Some("pie") => true,
+        Some(t) => return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie)")),
+    };
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations, host.clone());
+    if is_pie {
+        c.pie = Some(crate::pie::PieView::default());
+    }
     c.st.scene.set_time(e.time);
     if let Some(d) = v.get("defaults") {
         c.defaults = obj(d)?.clone();
@@ -1318,7 +1424,12 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             | "tooltipBackgroundPaint"
             | "tooltipTextPaint"
             | "tooltipTextSize"
-            | "findingStrategy" => chart_prop(&mut c, k, x)?,
+            | "findingStrategy"
+            | "initialRotation"
+            | "maxAngle"
+            | "minValue"
+            | "maxValue"
+            | "isClockwise" => chart_prop(&mut c, k, x)?,
             "legend" => {
                 if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
                     return Err("'legend' must be a \"legend\"".into());
@@ -1355,9 +1466,11 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             "series" => {
                 for s in x.as_arr().ok_or("'series' must be an array")? {
                     let s = series_from(&mut c.st.scene, s, &c.defaults, fx)?;
+                    check_series_kind(&c, &s)?;
                     c.series.push(s);
                 }
             }
+            "xAxes" | "yAxes" if is_pie => return Err(format!("'{k}' is not a pie chart property")),
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
                     let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
@@ -1375,6 +1488,44 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
         }
     }
     Ok(c)
+}
+
+/// A pie chart takes pie series only (PieChart.Series is IEnumerable<IPieSeries>), a cartesian chart no pie series.
+fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
+    match (c.pie.is_some(), s.kind == SeriesKind::Pie) {
+        (true, false) => Err(format!("a pie chart cannot take a '{}' series", s.type_name)),
+        (false, true) => Err(format!("a cartesian chart cannot take a '{}' series", s.type_name)),
+        _ => Ok(()),
+    }
+}
+
+/// Ext.Gauges.AssignSlots (XamlGeneration.SetupGaugeSeries / SetupBackgroundGaugeSeries): each gauge ring's value
+/// goes to its slot among the chart's rings (the non-fill pie series), null in the others; a background gets a
+/// new 0 per ring.
+fn assign_gauge_slots(c: &mut Chart) {
+    if c.pie.is_none() {
+        return;
+    }
+    let rings: Vec<usize> = c
+        .series
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == SeriesKind::Pie && !s.pie.is_fill_series)
+        .map(|(i, _)| i)
+        .collect();
+    let n = rings.len();
+    for (slot, &si) in rings.iter().enumerate() {
+        let s = &mut c.series[si];
+        let Some(ring) = s.pie.ring else { continue };
+        s.values = (0..n).map(|j| if j == slot { Item::Entity(ring) } else { Item::Null }).collect();
+    }
+    for s in c.series.iter_mut() {
+        if s.type_name != "gaugeBackground" {
+            continue;
+        }
+        let entities = &mut s.entities;
+        s.values = (0..n).map(|_| Item::Entity(entities.add(Entity::new(Model::Value(Some(0.0)))))).collect();
+    }
 }
 
 /// An axis with the "defaults" of its type ("axis") applied first: the axis' own properties win.
@@ -1416,6 +1567,18 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
                 .and_then(crate::hover::FindingStrategy::parse)
                 .ok_or("'findingStrategy' is not a strategy")?
         }
+        "initialRotation" | "maxAngle" | "minValue" | "maxValue" | "isClockwise" => {
+            let Some(view) = c.pie.as_mut() else {
+                return Err(format!("'{k}' is a pie chart property"));
+            };
+            match k {
+                "initialRotation" => view.initial_rotation = num(x, k)?,
+                "maxAngle" => view.max_angle = num(x, k)?,
+                "minValue" => view.min_value = num(x, k)?,
+                "maxValue" => view.max_value = if x.is_null() { f64::NAN } else { num(x, k)? },
+                _ => view.is_clockwise = boolean(x, k)?,
+            }
+        }
         _ => return Err(format!("'set {k}' on a chart is not in the Rust port yet")),
     }
     Ok(())
@@ -1443,6 +1606,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
         charts.push(chart_from(&entry, i, animations, e)?);
     }
     for mut c in charts {
+        assign_gauge_slots(&mut c); // Spec.AfterApply
         let h = e.charts.next_handle();
         doc.ids.push((c.spec_id.clone(), h, Target::Chart));
         for (si, s) in c.series.iter().enumerate() {
@@ -1582,6 +1746,42 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             chart.pending = true; // the collection changed -> Update
             Ok(())
         }
+        ("set", Some(si))
+            if chart.series[si].pie.ring.is_some()
+                && op.get("path").and_then(|x| x.as_str()).is_some_and(|p| p.eq_ignore_ascii_case("gaugeValue")) =>
+        {
+            // GaugeTypes.TrySetGaugeValue: the ring's ObservableValue changes in place (it animates)
+            let v = num(op.get("value").ok_or("'value' is required")?, "value")?;
+            let s = &mut chart.series[si];
+            s.entities[s.pie.ring.unwrap()].model = Model::Value(Some(v));
+            chart.pending = true;
+            Ok(())
+        }
+        ("update", Some(si)) => {
+            // Runtime.Update: the fields of the item at the index change in place
+            let s = &mut chart.series[si];
+            if op.get("key").is_some() {
+                return Err("'update' by key is not in the Rust port yet".into());
+            }
+            let i = index(s.values.len())?;
+            let Some(Item::Entity(e)) = s.values.get(i) else {
+                return Err("'update' needs an entity item (a model, not a number)".into());
+            };
+            let e = *e;
+            let fields = op.get("fields").ok_or("'fields' is required")?;
+            for (f, x) in obj(fields)? {
+                match &mut s.entities[e].model {
+                    Model::Value(v) if f.eq_ignore_ascii_case("value") => *v = opt_num(Some(x), "value")?,
+                    Model::Object(fs) => match fs.iter_mut().find(|(k, _)| k == f) {
+                        Some((_, old)) => *old = x.clone(),
+                        None => fs.push((f.clone(), x.clone())),
+                    },
+                    _ => return Err(format!("'update' of '{f}' is not in the Rust port yet")),
+                }
+            }
+            chart.pending = true; // the entity changed -> Update
+            Ok(())
+        }
         ("set", Some(si)) => {
             let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
             let v = op.get("value").ok_or("'value' is required")?;
@@ -1641,6 +1841,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
         ("addSeries", None) if t == Target::Chart => {
             let s =
                 series_from(&mut chart.st.scene, op.get("value").ok_or("'value' is required")?, &chart.defaults, fx)?;
+            check_series_kind(chart, &s)?;
             match op.get("index") {
                 Some(x) => {
                     let i = num(x, "index")? as usize;
@@ -1651,6 +1852,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
                 }
                 None => chart.series.push(s),
             }
+            assign_gauge_slots(chart);
             chart.pending = true;
             reindex(e, d, h);
             Ok(())
@@ -1675,6 +1877,7 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             };
             let s = chart.series.remove(i);
             chart.removed_series.push(s);
+            assign_gauge_slots(chart);
             chart.pending = true;
             reindex(e, d, h);
             Ok(())
