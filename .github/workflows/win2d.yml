@@ -143,7 +143,7 @@ jobs:
             echo "### Sizes ($RUNNER_OS)"; echo
             echo "| file | bytes | gzip -9 |"; echo "|---|---:|---:|"
             echo "| $dyn (without the painter) | $(size target/native/$dyn) | $(gz target/native/$dyn) |"
-            f=hosts/dotnet/LiveChartsRs.Native/bin/Release/net8.0/LiveChartsRs.Native.dll
+            f=$(find hosts/dotnet/LiveChartsRs.Native/bin -path '*Release*' -name LiveChartsRs.Native.dll | head -1)
             echo "| LiveChartsRs.Native.dll | $(size $f) | $(gz $f) |"
             echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
