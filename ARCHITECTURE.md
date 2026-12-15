@@ -151,19 +151,27 @@ valid); the rest are listed in the pull requests of steps 1 to 4.
 
 ## Chart kinds on the new architecture
 
-Step 5 ported the pie chart, the first chart kind after 4b, without new shared state (the ownership counts did not
-change). How it fits:
+Step 5 ported the pie chart, the first chart kind after 4b, and step 6 the polar chart, without new shared state
+(the ownership counts did not change). How they fit:
 
-- **A chart kind is a view on the same `Chart`.** `Chart::pie` holds IPieChartView's properties and
-  PieChartEngine's bounds (`pie::PieView`); a chart with one measures as a pie (`Chart::measure_pie`), finds its
-  hovered points with the pie rules and places its tooltip at the furthest slice. The cartesian fields stay empty.
-  With more kinds (polar, maps) this becomes an enum of per-kind state.
-- **A series kind is a `SeriesKind` and its properties.** `SeriesKind::Pie` with `pie::PieProps` (the gauge flags,
-  the radii, the push-outs, the polar label position, the gauge ring's entity). The stackers are keyed like C#'s
-  `$"{SeriesProperties}.{stackGroup}"`, so pies, gauge rings and gauge backgrounds never share one.
-- **A geometry kind's own properties are boxed in its geometry.** `Kind::Doughnut` keeps its seven motion
-  properties in `DoughnutState`, so the other geometries grow by one pointer, not by seven motions. They join the
-  geometry's transitions table like the others.
+- **A chart kind is an enum of per-kind state on the same `Chart`.** `Chart::kind` is a `ChartKind`: a cartesian
+  chart's axes, sections and draw margin frame (`CartesianView`), IPieChartView's properties and PieChartEngine's
+  bounds (`pie::PieView`), or IPolarChartView's properties and axes (`polar::PolarView`). A measure takes the kind's
+  state out of the chart while it runs (an empty cartesian view takes its place, without allocating), so the kind's
+  measure borrows it next to the rest of the chart. Each kind finds its hovered points with its own rules.
+- **A series kind is a `SeriesKind` and its properties.** The cartesian series keep theirs in the series' fields;
+  `Series::props` is a `KindProps` enum that boxes the others: `pie::PieProps` (the gauge flags, the radii, the
+  push-outs, the polar label position, the gauge ring's entity) and `polar::PolarProps` (closed or not, the axes it
+  scales at, the label position, the tooltip formatters). A cartesian series carries 16 bytes for them. The stackers
+  are keyed like C#'s `$"{SeriesProperties}.{stackGroup}"`, so pies, gauge rings and gauge backgrounds never share
+  one.
+- **A geometry kind's own properties are boxed in its geometry.** A label's state, a layout's state, the pop-up
+  settings and the doughnut's seven motion properties are one `KindState` enum behind one pointer, so a geometry
+  carries 16 bytes for them, not four fields. The motion properties join the geometry's transitions table like the
+  others (a label's background is one of them).
+- **The order .NET collects visuals in is kept.** A polar chart makes new default axes on every measure; the old
+  ones leave the UI when the visuals are collected, in `_everMeasuredElements`' `HashSet` order (`polar::PolarView`
+  keeps it as a `NetMap`), because the order they free their canvas slots in decides the next draw order.
 - **A hover area is an enum** (`hover::Area`: rectangle or semicircle) that fits in the rectangle's 28 bytes, so the
   cartesian points did not grow.
 - **What the C# computes lazily across series is computed before the series loop.** SeriesContext measures the outer
@@ -177,7 +185,8 @@ change). How it fits:
 - **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
   stress, and so does the formatting table.
 - **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
-  engine, and six long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge). The
+  engine, and seven long-lived charts keep changing (data, series, pointer, per-point delays, a pie, a gauge, a polar
+  chart). The
   live heap must
   return to its baseline, byte for byte. conformance/expected-leaks.tsv is empty.
 - **The report's fourth table** shows the ownership counts and the leak test, base vs head.

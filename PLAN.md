@@ -236,6 +236,17 @@ animation suites, with and without GC stress; the leak test runs them and two mo
 `PolarChart`, polar axes (angle and radius), `PolarLineSeries` with areas, rotated labels.
 Specs (3): `samples/Polar.Basic`, `samples/Polar.Coordinates`, `samples/Polar.RadialArea`.
 
+Done: the polar chart (`PolarChartEngine.Measure` with its default axes and the visuals collector's order,
+`FitToBounds`, `FindHoveredPointsBy`), `PolarScaler`, `CorePolarAxis` (circle and radial separators, rotated and
+tangent labels with their background, the polar ticks), `CorePolarLineSeries` (closed and open lines, areas, the
+spline in pixels with LiveCharts' sign, geometries, data labels at the polar positions, hover, the polar tooltip
+texts), the polar point model and the polar theme rules. First, the per-kind state became enums (`ChartKind`,
+`KindProps`, `KindState`; ARCHITECTURE.md, "Chart kinds on the new architecture"), in their own commits with no
+output change: a series is 1472 -> 1328 bytes, a geometry 624 -> 584, a chart 2112 -> 1984. All 3 specs pass their
+settled, hover and animation suites, with and without GC stress, and so does `samples/VisualTest.ReattachVisual`
+(its third chart is polar). The leak test runs them and one more long-lived chart (`stream/polar`); every case
+returns to its baseline. The ownership counts did not change. Nothing was deferred.
+
 ### 7. Financial, box, heat and error series
 
 Candlesticks and OHLC, box series, heat series with their legend, error series.
