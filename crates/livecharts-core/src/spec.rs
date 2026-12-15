@@ -919,7 +919,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
              stackedStepArea, stackedColumn, pie, gauge, gaugeBackground)"
         )
     })?;
-    let gauge = s.pie.gauge;
+    let gauge = s.pie_props().is_some_and(|p| p.gauge);
     if gauge {
         // Ext.Gauges: the values come from gaugeValue and the chart's rings (PieSeries<ObservableValue>)
         for key in ["values", "geometry", "dataLabel"] {
@@ -934,7 +934,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
                 None => 0.0,
             };
             let ring = s.entities.add(Entity::new(Model::Value(Some(value))));
-            s.pie.ring = Some(ring);
+            s.pie_mut().ring = Some(ring);
             s.values = vec![Item::Entity(ring)];
         } else {
             s.values = vec![Item::Entity(s.entities.add(Entity::new(Model::Value(Some(0.0)))))];
@@ -1235,7 +1235,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "dataLabelsPadding"
             }
             "dataLabelsPosition" if kind == SeriesKind::Pie => {
-                s.pie.labels_position = x
+                s.pie_mut().labels_position = x
                     .as_str()
                     .and_then(crate::pie::PolarPosition::parse)
                     .ok_or("'dataLabelsPosition' must be middle, chartCenter, end, start or outer")?;
@@ -1273,7 +1273,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
             }
             "gaugeValue" => {
                 // read by the "gauge" constructor (a background ignores it)
-                only(s.pie.gauge)?;
+                only(s.pie_props().is_some_and(|p| p.gauge))?;
                 continue;
             }
             "pushout"
@@ -1286,7 +1286,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
             | "cornerRadius" => {
                 only(kind == SeriesKind::Pie)?;
                 let n = num(x, k)?;
-                let p = &mut s.pie;
+                let p = s.pie_mut();
                 match k.as_str() {
                     "pushout" => p.pushout = n,
                     "innerRadius" => p.inner_radius = n,
@@ -1313,22 +1313,22 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 let b = boolean(x, k)?;
                 match k.as_str() {
                     "invertedCornerRadius" => {
-                        s.pie.inverted_corner_radius = b;
+                        s.pie_mut().inverted_corner_radius = b;
                         "invertedCornerRadius"
                     }
                     "isFillSeries" => {
-                        s.pie.is_fill_series = b;
+                        s.pie_mut().is_fill_series = b;
                         "isFillSeries"
                     }
                     _ => {
-                        s.pie.is_relative_to_min_value = b;
+                        s.pie_mut().is_relative_to_min_value = b;
                         "isRelativeToMinValue"
                     }
                 }
             }
             "radialAlign" => {
                 only(kind == SeriesKind::Pie)?;
-                s.pie.radial_align = x
+                s.pie_mut().radial_align = x
                     .as_str()
                     .and_then(crate::pie::RadialAlign::parse)
                     .ok_or("'radialAlign' must be outer, center or inner")?;
@@ -1338,7 +1338,8 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 only(kind == SeriesKind::Pie)?;
                 let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
                 let names = crate::series::POINT_NAMES;
-                s.pie.tooltip_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
+                s.pie_mut().tooltip_formatter =
+                    Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
                 "toolTipLabelFormatter"
             }
             _ => return Err(format!("series property '{k}' is not in the Rust port yet")),
@@ -1510,13 +1511,13 @@ fn assign_gauge_slots(c: &mut Chart) {
         .series
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.kind == SeriesKind::Pie && !s.pie.is_fill_series)
+        .filter(|(_, s)| s.pie_props().is_some_and(|p| !p.is_fill_series))
         .map(|(i, _)| i)
         .collect();
     let n = rings.len();
     for (slot, &si) in rings.iter().enumerate() {
         let s = &mut c.series[si];
-        let Some(ring) = s.pie.ring else { continue };
+        let Some(ring) = s.pie().ring else { continue };
         s.values = (0..n).map(|j| if j == slot { Item::Entity(ring) } else { Item::Null }).collect();
     }
     for s in c.series.iter_mut() {
@@ -1747,13 +1748,14 @@ fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<()> {
             Ok(())
         }
         ("set", Some(si))
-            if chart.series[si].pie.ring.is_some()
+            if chart.series[si].pie_props().is_some_and(|p| p.ring.is_some())
                 && op.get("path").and_then(|x| x.as_str()).is_some_and(|p| p.eq_ignore_ascii_case("gaugeValue")) =>
         {
             // GaugeTypes.TrySetGaugeValue: the ring's ObservableValue changes in place (it animates)
             let v = num(op.get("value").ok_or("'value' is required")?, "value")?;
             let s = &mut chart.series[si];
-            s.entities[s.pie.ring.unwrap()].model = Model::Value(Some(v));
+            let ring = s.pie().ring.unwrap();
+            s.entities[ring].model = Model::Value(Some(v));
             chart.pending = true;
             Ok(())
         }

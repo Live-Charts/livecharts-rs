@@ -834,7 +834,7 @@ impl Chart {
             let now = self.st.scene.time.now_ticks();
             let mut out = Vec::new();
             for (i, s) in self.series.iter_mut().enumerate() {
-                if !s.is_visible || s.pie.is_fill_series || !s.is_hoverable {
+                if !s.is_visible || s.pie().is_fill_series || !s.is_hoverable {
                     continue;
                 }
                 for p in s.find_points_in_position(&mut self.st.scene.points, pointer, FindingStrategy::CompareAll, now)

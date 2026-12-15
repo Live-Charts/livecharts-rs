@@ -590,8 +590,15 @@ pub struct Series {
     stroke_paths: Vec<GeomId>,
     /// A range line's low stroke paths (`stroke_paths` are the high ones, `fill_paths` the bands).
     low_stroke_paths: Vec<GeomId>,
-    /// A pie series' properties.
-    pub pie: crate::pie::PieProps,
+    /// The properties only the series' kind has.
+    pub props: KindProps,
+}
+
+/// The properties only one kind of series has. The cartesian series share theirs (they are the series' own fields);
+/// a pie series boxes its own, so the other series do not carry them.
+pub enum KindProps {
+    Cartesian,
+    Pie(Box<crate::pie::PieProps>),
 }
 
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
@@ -812,7 +819,7 @@ impl Series {
             fill_paths: Vec::new(),
             stroke_paths: Vec::new(),
             low_stroke_paths: Vec::new(),
-            pie: crate::pie::PieProps::default(),
+            props: if kind == SeriesKind::Pie { KindProps::Pie(Box::default()) } else { KindProps::Cartesian },
         };
         if kind == SeriesKind::Pie {
             s.data_labels_position = LabelsPosition::Middle;
@@ -829,8 +836,29 @@ impl Series {
 
     /// The key of the series' stacker.
     pub(crate) fn stack_key(&self) -> StackKey {
-        let flags = if self.kind == SeriesKind::Pie { self.pie.flags() } else { 0 };
+        let flags = self.pie_props().map(|p| p.flags()).unwrap_or(0);
         (self.kind, self.horizontal, self.stack_group(), flags)
+    }
+
+    /// A pie series' properties, None for the other kinds.
+    pub fn pie_props(&self) -> Option<&crate::pie::PieProps> {
+        match &self.props {
+            KindProps::Pie(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// A pie series' properties (panics for the other kinds).
+    pub fn pie(&self) -> &crate::pie::PieProps {
+        self.pie_props().expect("a pie series")
+    }
+
+    /// A pie series' properties, to change (panics for the other kinds).
+    pub fn pie_mut(&mut self) -> &mut crate::pie::PieProps {
+        match &mut self.props {
+            KindProps::Pie(p) => p,
+            _ => panic!("a pie series"),
+        }
     }
 
     /// GetStackGroup(): StackGroup for stacked columns, 0 for the rest.
@@ -876,7 +904,7 @@ impl Series {
                 crate::scene::mark(&mut marked, *e);
             }
         }
-        if let Some(e) = self.pie.ring {
+        if let Some(e) = self.pie_props().and_then(|p| p.ring) {
             crate::scene::mark(&mut marked, e);
         }
         self.entities.sweep(&marked);

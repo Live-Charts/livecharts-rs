@@ -186,12 +186,12 @@ impl Series {
     /// (a gauge-fill PieSeries: zIndex -1, a fill series, not in the legend).
     pub(crate) fn pie_init(&mut self, type_name: &str) {
         match type_name {
-            "gauge" => self.pie.gauge = true,
+            "gauge" => self.pie_mut().gauge = true,
             "gaugeBackground" => {
-                self.pie.gauge = true;
-                self.pie.gauge_fill = true;
+                self.pie_mut().gauge = true;
+                self.pie_mut().gauge_fill = true;
                 self.zindex = -1.0;
-                self.pie.is_fill_series = true;
+                self.pie_mut().is_fill_series = true;
                 self.is_visible_at_legend = false;
                 self.user_set.extend(["zIndex", "isFillSeries", "isVisibleAtLegend"]);
             }
@@ -202,7 +202,7 @@ impl Series {
     /// The theme's pie rule, or its gauge or gauge fill rule.
     pub(crate) fn apply_pie_theme(&mut self, sc: &mut Scene, palette: Color) {
         use crate::states::{Prop, State, Value};
-        if self.pie.gauge_fill {
+        if self.pie().gauge_fill {
             if self.can_set("fill") {
                 self.fill = Some(crate::axis::fill_paint(sc, Color::rgba(30, 30, 30, 10)));
             }
@@ -214,9 +214,9 @@ impl Series {
         if self.can_set("fill") {
             self.fill = Some(crate::axis::fill_paint(sc, palette));
         }
-        if self.pie.gauge {
+        if self.pie().gauge {
             if self.can_set("dataLabelsPosition") {
-                self.pie.labels_position = PolarPosition::ChartCenter;
+                self.pie_mut().labels_position = PolarPosition::ChartCenter;
             }
             if self.can_set("dataLabelsPaint") {
                 // the setter: a paint shows the labels
@@ -224,12 +224,12 @@ impl Series {
                 self.show_data_labels = true;
             }
             if self.can_set("cornerRadius") {
-                self.pie.corner_radius = 8.0;
+                self.pie_mut().corner_radius = 8.0;
             }
             return;
         }
         if self.show_data_labels && self.can_set("dataLabelsPaint") {
-            let c = if self.pie.labels_position == PolarPosition::Outer {
+            let c = if self.pie().labels_position == PolarPosition::Outer {
                 Color::rgb(45, 45, 45)
             } else {
                 Color::rgb(245, 245, 245)
@@ -238,7 +238,10 @@ impl Series {
         }
         self.visual_states.has_state(State {
             name: "Hover".into(),
-            setters: vec![(Prop::PushOut, Value::F32(self.pie.hover_pushout as f32)), (Prop::Opacity, Value::F32(0.8))],
+            setters: vec![
+                (Prop::PushOut, Value::F32(self.pie().hover_pushout as f32)),
+                (Prop::Opacity, Value::F32(0.8)),
+            ],
             internal: true,
         });
     }
@@ -253,12 +256,12 @@ impl Series {
     ) -> (Bounds, Bounds, Bounds) {
         let pos = ctx.stack_position(index, self);
         let key = self.stack_key();
-        let reservation = if self.pie.gauge {
+        let reservation = if self.pie().gauge {
             0.0
-        } else if self.pie.pushout > self.pie.hover_pushout {
-            self.pie.pushout
+        } else if self.pie().pushout > self.pie().hover_pushout {
+            self.pie().pushout
         } else {
-            self.pie.hover_pushout
+            self.pie().hover_pushout
         };
         let (mut pri, mut sec, mut ter) = (Bounds::new(), Bounds::new(), Bounds::new());
         let mut has_data = false;
@@ -294,7 +297,7 @@ impl Series {
         mut space: f32,
     ) -> f32 {
         let Some(paint) = self.data_labels_paint else { return space };
-        if self.pie.labels_position != PolarPosition::Outer {
+        if self.pie().labels_position != PolarPosition::Outer {
             return space;
         }
         let Some((stacker, pos)) = ctx.stacker_at(index, self) else { return space };
@@ -343,22 +346,22 @@ impl Series {
         let (dl, dms) = (st.draw_margin_location, st.draw_margin_size);
         let mut min_dimension = if dms.0 < dms.1 { dms.0 } else { dms.1 };
         let max_pushout = view.pushout_bounds.max as f32;
-        let inner_radius = self.pie.inner_radius as f32;
+        let inner_radius = self.pie().inner_radius as f32;
         let stroke_thickness = self.stroke.map(|p| st.scene.paints[p].stroke_thickness.to_value()).unwrap_or(0.0);
         min_dimension = min_dimension - stroke_thickness * 2.0 - max_pushout * 2.0;
         min_dimension -= outer_labels_space;
-        min_dimension -= self.pie.outer_radius_offset as f32;
+        min_dimension -= self.pie().outer_radius_offset as f32;
         let stacked_inner_radius0 = inner_radius;
-        let mut relative_inner_radius = self.pie.relative_inner_radius as f32;
-        let mut relative_outer_radius = self.pie.relative_outer_radius as f32;
-        let max_radial_width = self.pie.max_radial_column_width as f32;
+        let mut relative_inner_radius = self.pie().relative_inner_radius as f32;
+        let mut relative_outer_radius = self.pie().relative_outer_radius as f32;
+        let max_radial_width = self.pie().max_radial_column_width as f32;
         let mdc = min_dimension;
         let wc = mdc
             - (mdc - 2.0 * inner_radius) * (slice_count - 1) as f32 / slice_count as f32
             - relative_outer_radius * 2.0;
         if wc * 0.5 - stacked_inner_radius0 > max_radial_width {
             let dw = wc * 0.5 - stacked_inner_radius0 - max_radial_width;
-            match self.pie.radial_align {
+            match self.pie().radial_align {
                 RadialAlign::Outer => {
                     relative_outer_radius = 0.0;
                     relative_inner_radius = dw;
@@ -379,10 +382,10 @@ impl Series {
             cy: dl.1 + dms.1 * 0.5,
             min_dimension,
             inner_radius,
-            pushout: self.pie.pushout as f32,
+            pushout: self.pie().pushout as f32,
             relative_inner_radius,
             relative_outer_radius,
-            corner_radius: self.pie.corner_radius as f32,
+            corner_radius: self.pie().corner_radius as f32,
             initial_rotation: view.initial_rotation.trunc() as f32,
             complete_angle: view.max_angle as f32,
             start_value: view.min_value,
@@ -466,7 +469,7 @@ impl Series {
             let ca = c.complete_angle as f64;
             let raw_start = if total == 0.0 {
                 0.0
-            } else if self.pie.is_relative_to_min_value {
+            } else if self.pie().is_relative_to_min_value {
                 let h = total - c.start_value;
                 let mut rs = min(stacked_value, h) / h * ca;
                 if !c.is_clockwise {
@@ -505,8 +508,8 @@ impl Series {
                     sc.points[pid].visual = Some(v);
                     // OnPointCreated: SetDefaultPointTransitions (none for a fill series; a gauge animates its
                     // angles only)
-                    if !self.pie.is_fill_series {
-                        if self.pie.gauge {
+                    if !self.pie().is_fill_series {
+                        if self.pie().gauge {
                             sc.geoms[v].animate_angles(animation);
                         } else {
                             sc.animate_all(v, animation);
@@ -533,7 +536,7 @@ impl Series {
             if total == 0.0 {
                 start = 0.0;
                 sweep = 0.0;
-            } else if self.pie.is_relative_to_min_value {
+            } else if self.pie().is_relative_to_min_value {
                 let h = total - c.start_value;
                 let clamped_stacked = min(stacked_value, h);
                 let clamped_top = min(stacked_value + value, h);
@@ -553,7 +556,7 @@ impl Series {
                     start = ca - start - sweep;
                 }
             }
-            if self.pie.is_fill_series {
+            if self.pie().is_fill_series {
                 start = 0.0;
                 sweep = (c.complete_angle - 0.1) as f64;
             }
@@ -587,7 +590,7 @@ impl Series {
             vm.dset(DProp::StartAngle, layout.start_angle);
             vm.dset(DProp::SweepAngle, layout.sweep_angle);
             vm.dset(DProp::CornerRadius, c.corner_radius);
-            vm.doughnut.as_deref_mut().unwrap().inverted_corner_radius = self.pie.inverted_corner_radius;
+            vm.doughnut.as_deref_mut().unwrap().inverted_corner_radius = self.pie().inverted_corner_radius;
             vm.remove_on_completed = false;
 
             let point = &mut sc.points[pid];
@@ -601,7 +604,7 @@ impl Series {
             }));
             cleanup.clean(point);
 
-            if let Some(paint) = labels_paint.filter(|_| !self.pie.is_fill_series) {
+            if let Some(paint) = labels_paint.filter(|_| !self.pie().is_fill_series) {
                 self.measure_pie_label(
                     sc,
                     pid,
@@ -676,7 +679,7 @@ impl Series {
         let start = (layout.start_angle - c.initial_rotation) as f64;
         let (ir, sweep) = (c.initial_rotation as f64, layout.sweep_angle as f64);
         let lm = &mut sc.geoms[label];
-        match self.pie.labels_position {
+        match self.pie().labels_position {
             PolarPosition::Middle | PolarPosition::ChartCenter | PolarPosition::Outer => {
                 let l = lm.label_mut();
                 l.h_align = Align::Middle;
@@ -731,7 +734,7 @@ impl Series {
         sweep_angle: f32,
         size: (f32, f32),
     ) -> (f32, f32) {
-        let (angle, radius) = match self.pie.labels_position {
+        let (angle, radius) = match self.pie().labels_position {
             PolarPosition::End => (start_angle + sweep_angle, inner + (outer - inner) * 0.5),
             PolarPosition::Start => (start_angle, inner + (outer - inner) * 0.5),
             PolarPosition::Outer => (
@@ -739,7 +742,7 @@ impl Series {
                 outer + 0.45f32 * ((size.0 as f64).powf(2.0) + (size.1 as f64).powf(2.0)).sqrt() as f32,
             ),
             PolarPosition::Middle => {
-                let f = if self.pie.gauge { 0.5f32 } else { 0.65 };
+                let f = if self.pie().gauge { 0.5f32 } else { 0.65 };
                 (start_angle + sweep_angle * 0.5, inner + (outer - inner) * f)
             }
             PolarPosition::ChartCenter => return (c.cx, c.cy),
@@ -768,7 +771,7 @@ impl Series {
 
     /// GetPrimaryToolTipText: the ToolTipLabelFormatter, or the value.
     pub(crate) fn pie_tooltip_text(&self, point: &crate::series::Point, now: i64) -> String {
-        match &self.pie.tooltip_formatter {
+        match &self.pie().tooltip_formatter {
             Some(t) => t.eval(&|h, m| self.point_name(point, h, m), now).unwrap_or_default(),
             None => crate::expr::Val::Num(point.y).text().unwrap_or_default(),
         }
