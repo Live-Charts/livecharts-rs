@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The repo's LiveChartsCore.SkiaSharpView sources, unchanged, compiled against SkiaSharp.Recording instead of
+  SkiaSharp: every frame becomes a command buffer (spec/BUFFER.md) instead of native Skia calls.
+  The assembly keeps the name LiveChartsCore.SkiaSharpView, so LiveChartsCore's InternalsVisibleTo applies.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsCore.SkiaSharpView</AssemblyName>
+    <RootNamespace>LiveChartsCore.SkiaSharpView</RootNamespace>
+    <PublishTrimmed>false</PublishTrimmed>
+    <SelfContained>false</SelfContained>
+    <DefineConstants>$(DefineConstants);SKIA_IMAGE_LVC</DefineConstants>
+    <NoWarn>$(NoWarn);CS1591;CS1574;CS0618;CS8602;CS0108;CS0067</NoWarn>
+    <SkiaViewDir>$(LvcRoot)src/skiasharp/LiveChartsCore.SkiaSharp/</SkiaViewDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(SkiaViewDir)**/*.cs" Exclude="$(SkiaViewDir)obj/**;$(SkiaViewDir)bin/**" Link="SkiaSharpView/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Import Project="$(LvcRoot)src/skiasharp/_Shared/_Shared.projitems" Label="Shared" />
+
+  <ItemGroup>
+    <ProjectReference Include="../SkiaSharp.Recording/SkiaSharp.Recording.csproj" />
+    <ProjectReference Include="$(LvcRoot)src/LiveChartsCore/LiveChartsCore.csproj" />
+    <ProjectReference Include="$(LvcRoot)generators/LiveChartsGenerators/LiveChartsGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

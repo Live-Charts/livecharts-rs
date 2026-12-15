@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Replays buffer v2 frames (spec/BUFFER.md) on a real SkiaSharp canvas. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsBuffer.Skia</AssemblyName>
+    <PublishTrimmed>false</PublishTrimmed>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../BufferFormat/BufferOps.cs" Link="BufferOps.cs" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+  </ItemGroup>
+
+</Project>
