@@ -262,6 +262,10 @@ pub struct Chart {
     pub kind: ChartKind,
     pub series: Vec<Series>,
     pub removed_series: Vec<Series>,
+    /// VisualElements (cartesian and pie charts; a map keeps its own).
+    pub visuals: Vec<crate::visual::Visual>,
+    /// Visual elements that left the chart since the last measure (CollectVisuals removes them from the canvas).
+    pub removed_visuals: Vec<crate::visual::Visual>,
     pub title: Option<Title>,
     pub background: Option<Color>,
     pub legend: crate::legend::Legend,
@@ -357,6 +361,8 @@ impl Chart {
             kind: ChartKind::default(),
             series: Vec::new(),
             removed_series: Vec::new(),
+            visuals: Vec::new(),
+            removed_visuals: Vec::new(),
             title: None,
             background: None,
             legend,
@@ -783,6 +789,11 @@ impl Chart {
             }
         }
 
+        // visual elements (AddVisual)
+        for vis in self.visuals.iter_mut() {
+            vis.invalidate(&mut self.st, crate::visual::Host::Cartesian(v));
+        }
+
         // series: AddVisual (Invalidate) and mark drawn
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
@@ -822,6 +833,7 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, xa, ya);
             self.forget_drawn(s.series_id);
         }
+        self.collect_visuals();
 
         true
     }
@@ -920,6 +932,10 @@ impl Chart {
                 }
             }
         }
+        // visual elements (AddVisual)
+        for vis in self.visuals.iter_mut() {
+            vis.invalidate(&mut self.st, crate::visual::Host::Pie(view));
+        }
         // series: AddVisual (Invalidate) and mark drawn, the invisible ones too (they animate when hidden)
         for i in 0..self.series.len() {
             let id = self.series[i].series_id;
@@ -938,7 +954,15 @@ impl Chart {
             s.soft_delete_or_dispose(&mut self.st, None, None);
             self.forget_drawn(s.series_id);
         }
+        self.collect_visuals();
         true
+    }
+
+    /// CollectVisuals: the visual elements that left the chart leave the canvas.
+    fn collect_visuals(&mut self) {
+        for vis in std::mem::take(&mut self.removed_visuals) {
+            vis.remove_from_ui(&mut self.st);
+        }
     }
 
     /// TreemapChartEngine.Measure and SankeyChartEngine.Measure; false when the draw margin is empty (nothing is
@@ -1673,7 +1697,9 @@ impl Chart {
             return false;
         }
         if changed {
-            let rows = self.tooltip_rows(&hovered);
+            let template = self.tooltip.template.as_ref().is_some_and(|t| t.item.is_some());
+            let rows = self.tooltip_rows(&hovered, !template);
+            let layout = if template { Some(self.template_tooltip_layout(&hovered)) } else { None };
             let text_paint = self.tooltip_text_paint.unwrap_or(self.theme.tooltip_text_paint);
             let text_size = if self.tooltip_text_size < 0.0 { 16.0 } else { self.tooltip_text_size as f32 };
             let input = crate::tooltip::TooltipInput {
@@ -1684,8 +1710,9 @@ impl Chart {
                 theme_background: self.theme.tooltip_background_paint,
                 position: self.tooltip_position,
                 pie: self.is_pie(),
+                layout,
             };
-            self.tooltip.show(&input, &mut self.st, &mut self.auto_placement);
+            self.tooltip.show(&input, &mut self.st, &mut self.auto_placement, &self.theme);
             self.is_tooltip_open = true;
         }
         true
@@ -1772,8 +1799,43 @@ impl Chart {
         out
     }
 
-    /// The tooltip's rows: each point's texts, series name and miniature.
-    fn tooltip_rows(&mut self, hovered: &[(usize, PointId)]) -> Vec<TooltipRow> {
+    /// SpecTooltip.GetLayout: the template's layout (a vertical, centered stack by default) with an item per found
+    /// point.
+    fn template_tooltip_layout(&mut self, hovered: &[(usize, PointId)]) -> GeomId {
+        use crate::elements::Env;
+        let t = self.tooltip.template.as_ref().expect("a template tooltip");
+        let sc = &mut self.st.scene;
+        let now = sc.time.now_ticks();
+        let theme = &self.theme;
+        // the templates were checked when parsed: their names are a point's, a layout has none
+        let l = match &t.layout {
+            Some(l) => {
+                l.build(sc, &Env { names: None, series: None, point: None, theme, now }).expect("a tooltip layout")
+            }
+            None => {
+                let s = sc.stack(crate::drawing::Orientation::Vertical);
+                let st = sc.geoms[s].stack_mut();
+                st.h_align = crate::drawing::Align::Middle;
+                st.v_align = crate::drawing::Align::Middle;
+                s
+            }
+        };
+        let item = t.item.as_ref().expect("a template tooltip item");
+        for &(si, pid) in hovered.iter() {
+            let s = &self.series[si];
+            let p = sc.points[pid].names_copy();
+            let names = |h: &str, m: Option<&str>| s.point_name(&p, h, m);
+            let env = Env { names: Some(&names), series: Some(s), point: Some(pid), theme, now };
+            // an item that fails to evaluate is left out (as a failing label formatter leaves "")
+            if let Ok(child) = item.build(sc, &env) {
+                sc.geoms[l].stack_mut().children.push(child);
+            }
+        }
+        l
+    }
+
+    /// The tooltip's rows: each point's texts, series name and miniature (none for a template tooltip).
+    fn tooltip_rows(&mut self, hovered: &[(usize, PointId)], miniatures: bool) -> Vec<TooltipRow> {
         let mut rows = Vec::with_capacity(hovered.len());
         let mut titled = false;
         for &(si, pid) in hovered.iter() {
@@ -1786,7 +1848,7 @@ impl Chart {
                 titled = true;
             }
             let hover_area = p.hover_area;
-            let miniature = s.miniature(&mut self.st.scene, Some(pid));
+            let miniature = if miniatures { Some(s.miniature(&mut self.st.scene, Some(pid))) } else { None };
             rows.push(TooltipRow { secondary, primary, name: s.name.clone(), miniature, hover_area });
         }
         rows
@@ -1990,6 +2052,9 @@ impl Chart {
         }
         for s in self.series.iter().chain(self.removed_series.iter()) {
             s.trace(m);
+        }
+        for v in self.visuals.iter().chain(self.removed_visuals.iter()) {
+            v.trace(m);
         }
         if let Some(t) = &self.title {
             t.trace(m);

@@ -19,6 +19,10 @@ using Oracle;
 //   oracle formats --out <file.tsv>
 //       The formatting conformance table (FormatTable.cs): the spec's format codes, expressions and templates with
 //       the C# loader's results (committed as conformance/formatting.tsv).
+//
+//   oracle tightbounds --out <file.tsv> [--corpus <dir>]
+//       The tight-bounds table (TightBoundsTable.cs): SVG path data with what the recording shim's
+//       SKPath.ParseSvgPathData and GetTightBounds give (committed as conformance/tightbounds.tsv).
 
 var command = args.FirstOrDefault();
 string Arg(string name, string? fallback = null)
@@ -43,8 +47,9 @@ switch (command)
     case "references": return References_();
     case "bench": return Bench_();
     case "formats": return Formats_();
+    case "tightbounds": return TightBounds_();
     default:
-        Console.Error.WriteLine("usage: oracle references|bench|formats ... (see Program.cs)");
+        Console.Error.WriteLine("usage: oracle references|bench|formats|tightbounds ... (see Program.cs)");
         return 2;
 }
 
@@ -54,6 +59,15 @@ int Formats_()
     var outFile = Path.GetFullPath(Arg("--out"));
     File.WriteAllText(outFile, string.Join("\n", rows) + "\n");
     Console.WriteLine($"formatting table: {rows.Count(r => !r.StartsWith('#') && !r.StartsWith("names\t"))} rows -> {outFile}");
+    return 0;
+}
+
+int TightBounds_()
+{
+    var rows = TightBoundsTable.Rows(corpus);
+    var outFile = Path.GetFullPath(Arg("--out"));
+    File.WriteAllText(outFile, string.Join("\n", rows) + "\n");
+    Console.WriteLine($"tight-bounds table: {rows.Count(r => !r.StartsWith('#'))} paths -> {outFile}");
     return 0;
 }
 

@@ -13,6 +13,7 @@ use crate::motion::{Anim, Color, Easing, Pt};
 use crate::netset::{FastMap, NetMap};
 use crate::scene::{Arena, GeomId, Id, Marker, PaintId, Scene, SegmentId};
 use crate::template::Template;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SeriesKind {
@@ -215,6 +216,40 @@ pub struct Point {
     pub is_entity: bool,
     /// What only the financial, box and error points have (boxed: the other points carry one pointer).
     pub more: Option<Box<PointMore>>,
+}
+
+impl Point {
+    /// A copy of what the template names read ([`Series::point_name`]): a template that builds elements while it
+    /// reads them needs the scene, the point stays in it.
+    pub fn names_copy(&self) -> Point {
+        Point {
+            id: self.id,
+            entity_index: self.entity_index,
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            empty: self.empty,
+            remove_on_completed: false,
+            visual: None,
+            label: None,
+            segment: None,
+            visual_low: None,
+            segment_low: None,
+            hover_area: None,
+            hover_key: self.hover_key,
+            stacked: self.stacked.clone(),
+            is_entity: self.is_entity,
+            more: self.more.as_ref().map(|m| {
+                Box::new(PointMore {
+                    quaternary: m.quaternary,
+                    quinary: m.quinary,
+                    senary: m.senary,
+                    error: m.error,
+                    error_visuals: None,
+                })
+            }),
+        }
+    }
 }
 
 /// The coordinate values past the tertiary one, the point's error and its error bars: what only the points of
@@ -630,6 +665,22 @@ impl SeriesContext {
     }
 }
 
+/// "dataLabel": the labels' program and the LabelGeometry properties set on every label when its point is measured.
+#[derive(Default)]
+pub struct DataLabel {
+    pub program: Option<Rc<crate::program::Program>>,
+    pub translate: Option<Pt>,
+}
+
+/// A series' GeometrySvg: an SVG path (a VariableSVGPathGeometry's), or the program of the spec's DrawnGeometry
+/// (the oracle passes the program's text as the GeometrySvg). `Rc`: parsed once, immutable, shared with the visuals
+/// (ARCHITECTURE.md, shared immutable values).
+#[derive(Clone)]
+pub enum GeometrySvg {
+    Path(Rc<crate::path::SvgPath>),
+    Program(Rc<crate::program::Program>),
+}
+
 pub struct Series {
     pub kind: SeriesKind,
     /// The spec's series type ("line", "stackedArea"...).
@@ -695,7 +746,16 @@ pub struct Series {
     // line, step line
     pub geometry_size: f32,
     pub line_smoothness: f32,
-    pub star: bool,
+    /// The point visual's type (TVisual) when the spec names one ("geometry"): None is the series' own (a circle,
+    /// a rounded rectangle for bars).
+    pub marker: Option<Kind>,
+    /// GeometrySvg: the path a VariableSVGPathGeometry visual draws, or a DrawnGeometry's program.
+    pub geometry_svg: Option<GeometrySvg>,
+    /// Series._geometrySvgChanged: the measure gives the visuals the new GeometrySvg (then it is false again).
+    pub geometry_svg_changed: bool,
+    /// The spec's "dataLabel" (oracle Ext.Labels.cs): the data labels are DrawnLabelGeometry, set up when their
+    /// point is measured.
+    pub data_label: Option<Box<DataLabel>>,
     pub data_padding: (f32, f32),
     // column
     pub rx: f64,
@@ -899,7 +959,7 @@ impl Series {
             "stackedColumn" => (SeriesKind::Column, true, false, false),
             "stackedRow" => (SeriesKind::Column, true, true, false),
             // CorePieSeries: SeriesProperties.Stacked
-            "pie" | "gauge" | "gaugeBackground" => (SeriesKind::Pie, true, false, false),
+            "pie" | "gauge" | "gaugeBackground" | "angularGauge" => (SeriesKind::Pie, true, false, false),
             "polarLine" => (SeriesKind::PolarLine, false, false, false),
             "candlesticks" | "ohlc" => (SeriesKind::Financial, false, false, false),
             "box" => (SeriesKind::BoxPlot, false, false, false),
@@ -956,7 +1016,10 @@ impl Series {
             geometry_stroke: None,
             geometry_size: 14.0,
             line_smoothness: 0.65,
-            star: false,
+            marker: None,
+            geometry_svg: None,
+            geometry_svg_changed: false,
+            data_label: None,
             data_padding: match kind {
                 SeriesKind::Line | SeriesKind::StepLine => (0.5, 1.0),
                 // HorizontalBarSeries: (1, 0)
@@ -1301,6 +1364,15 @@ impl Series {
         }
     }
 
+    /// `if (ctx.HasSvg && (_geometrySvgChanged || svgVisual.SVGPath is null)) svgVisual.SVGPath = GeometrySvg`.
+    fn give_geometry_svg(&self, sc: &mut Scene, visual: GeomId) {
+        if let Some(svg) = &self.geometry_svg {
+            if self.geometry_svg_changed || !sc.geoms[visual].has_svg() {
+                sc.geoms[visual].set_svg(svg);
+            }
+        }
+    }
+
     /// The error settings, created when the spec first sets one.
     pub fn error_props_mut(&mut self) -> &mut ErrorProps {
         match &mut self.props {
@@ -1320,7 +1392,7 @@ impl Series {
         let (kind, fill, stroke) = match self.kind {
             // CoreRangeLineSeries.GetMiniatureGeometry: always the marker
             SeriesKind::Line if self.range => (
-                if self.star { Kind::Star } else { Kind::Circle },
+                self.marker.unwrap_or(Kind::Circle),
                 v_fill.or(self.geometry_fill).or(self.fill),
                 v_stroke.or(self.geometry_stroke).or(self.stroke),
             ),
@@ -1344,14 +1416,19 @@ impl Series {
                     (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke))
                 } else {
                     (
-                        if self.star { Kind::Star } else { Kind::Circle },
+                        self.marker.unwrap_or(Kind::Circle),
                         v_fill.or(self.geometry_fill).or(self.fill),
                         v_stroke.or(self.geometry_stroke).or(self.stroke),
                     )
                 }
             }
-            SeriesKind::Column => (Kind::RoundRect, v_fill.or(self.fill), v_stroke.or(self.stroke)),
-            SeriesKind::Scatter | SeriesKind::Pie => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
+            SeriesKind::Column => {
+                (self.marker.unwrap_or(Kind::RoundRect), v_fill.or(self.fill), v_stroke.or(self.stroke))
+            }
+            SeriesKind::Scatter => {
+                (self.marker.unwrap_or(Kind::Circle), v_fill.or(self.fill), v_stroke.or(self.stroke))
+            }
+            SeriesKind::Pie => (Kind::Circle, v_fill.or(self.fill), v_stroke.or(self.stroke)),
             SeriesKind::Financial | SeriesKind::BoxPlot => return self.candle_miniature(sc, v),
             // CoreHeatSeries.GetMiniatureGeometry: an empty cell
             SeriesKind::Heat => return sc.geom(Kind::ColoredRect),
@@ -1361,6 +1438,10 @@ impl Series {
         let g = sc.geom(kind);
         sc.set_fill(g, fill);
         sc.set_stroke(g, stroke);
+        // `if (m is IVariableSvgPath svg) svg.SVGPath = GeometrySvg;`
+        if let Some(svg) = &self.geometry_svg {
+            sc.geoms[g].set_svg(svg);
+        }
         let gm = &mut sc.geoms[g];
         gm.set_stroke_thickness(thickness);
         gm.set_width(size);
@@ -1850,6 +1931,16 @@ impl Series {
     /// Series.OnPointMeasured with the spec's handlers: "pointStyle", "visualStates", then "pointAnimation" (the
     /// visual takes the point's transition).
     pub(crate) fn on_point_measured(&mut self, sc: &mut Scene, point: PointId) {
+        if let Some(d) = &self.data_label {
+            // LabelTypes.Attach's PointMeasured handler: label.Program = program, then the properties
+            if let Some(label) = sc.points[point].label {
+                let lm = &mut sc.geoms[label];
+                lm.label_mut().program = d.program.clone();
+                if let Some(t) = d.translate {
+                    lm.set_translate(t);
+                }
+            }
+        }
         if !self.point_style.is_empty() {
             self.apply_point_style(sc, point);
         }
@@ -1916,14 +2007,33 @@ impl Series {
         for (name, template) in self.point_style.iter() {
             let now = sc.time.now_ticks();
             let p = &sc.points[point];
-            let text = match template.eval(&|h, m| self.point_name(p, h, m), now) {
-                Ok(t) => t,
+            let value = match template.eval_val(&|h, m| self.point_name(p, h, m), now) {
+                Ok(v) => v,
                 Err(_) => continue,
             };
-            let paint = if text == "null" { None } else { style_paint(sc, &text) };
+            if matches!(name.as_str(), "fill" | "stroke") {
+                // a color text becomes a solid paint, "null" (or null) removes the paint
+                let text = value.text();
+                let paint = match text.as_deref() {
+                    None | Some("null") => None,
+                    Some(t) => style_paint(sc, t),
+                };
+                match name.as_str() {
+                    "fill" => sc.set_fill(visual, paint),
+                    _ => sc.set_stroke(visual, paint),
+                }
+                continue;
+            }
+            // a float property: (float)Expr.Num(value) (null leaves... sets null: not a float, skipped)
+            if matches!(&value, crate::expr::Val::Null) || value.text().as_deref() == Some("null") {
+                continue;
+            }
+            let Ok(v) = value.num() else { continue };
+            let gm = &mut sc.geoms[visual];
             match name.as_str() {
-                "fill" => sc.set_fill(visual, paint),
-                _ => sc.set_stroke(visual, paint),
+                "rotateTransform" => gm.set_rotate(v as f32),
+                "opacity" => gm.set_opacity(v as f32),
+                _ => gm.set_stroke_thickness(v as f32),
             }
         }
     }
@@ -2150,7 +2260,7 @@ impl Series {
                 }
                 if is_visual_new {
                     // EnsureLineVisualForPoint
-                    let g = sc.geom(if self.star { Kind::Star } else { Kind::Circle });
+                    let g = sc.geom(self.marker.unwrap_or(Kind::Circle));
                     let gm = &mut sc.geoms[g];
                     gm.set_x(secondary_scale.to_pixels(point_x));
                     gm.set_y(pivot_px);
@@ -2177,6 +2287,7 @@ impl Series {
                 let s = point.segment.unwrap();
                 let entity_index = point.entity_index;
                 sc.geoms[g].set_opacity(1.0);
+                self.give_geometry_svg(sc, g);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
@@ -2240,6 +2351,7 @@ impl Series {
         // the data labels' task, then the error paint's
         self.add_error_task(st, actual_zindex);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
+        self.geometry_svg_changed = false;
     }
 
     /// The line context's UnitWidthX: the secondary axis' unit width in pixels, at least the geometry size.
@@ -2499,7 +2611,7 @@ impl Series {
                     let high_y = py(point_y);
                     let low_y = py(point_w);
                     let mid_y = (high_y + low_y) * 0.5;
-                    let kind = if self.star { Kind::Star } else { Kind::Circle };
+                    let kind = self.marker.unwrap_or(Kind::Circle);
                     let hg = sc.geom(kind);
                     let lg = sc.geom(kind);
                     let mut hs = Segment::new();
@@ -2795,7 +2907,7 @@ impl Series {
                 }
                 if is_visual_new {
                     // EnsureStepLineVisualForPoint
-                    let g = sc.geom(if self.star { Kind::Star } else { Kind::Circle });
+                    let g = sc.geom(self.marker.unwrap_or(Kind::Circle));
                     let gm = &mut sc.geoms[g];
                     gm.set_x(secondary_scale.to_pixels(px));
                     gm.set_y(pivot_px);
@@ -2818,6 +2930,7 @@ impl Series {
                 let sg = point.segment.unwrap();
                 let entity_index = point.entity_index;
                 sc.geoms[g].set_opacity(1.0);
+                self.give_geometry_svg(sc, g);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
@@ -2868,6 +2981,7 @@ impl Series {
         self.scratch = scratch;
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
+        self.geometry_svg_changed = false;
     }
 
     // ------------------------------------------------------------------------------------------ columns
@@ -2984,7 +3098,7 @@ impl Series {
                         (&p_helper, &previous_secondary, &previous_primary)
                     };
                     let c = ss.to_pixels(point_x) - h.uwm + h.cp;
-                    let r = sc.geom(Kind::RoundRect);
+                    let r = sc.geom(self.marker.unwrap_or(Kind::RoundRect));
                     let rm = &mut sc.geoms[r];
                     if self.range {
                         // the range bars enter at the middle of [low, high]
@@ -3011,7 +3125,9 @@ impl Series {
                         rm.set_width(h.uw);
                         rm.set_height(0.0);
                     }
-                    rm.set_border_radius(Pt::new(rx, ry));
+                    if rm.kind == Kind::RoundRect {
+                        rm.set_border_radius(Pt::new(rx, ry));
+                    }
                     // the error bars enter at the bar's center, at the pivot
                     self.create_error_visuals(sc, pid, c + h.uw * 0.5, h.p, animation);
                     sc.points[pid].visual = Some(r);
@@ -3021,6 +3137,7 @@ impl Series {
                     r
                 }
             };
+            self.give_geometry_svg(sc, visual);
             if let Some(f) = self.fill {
                 sc.paints[f].add_geometry(visual);
             }
@@ -3097,7 +3214,9 @@ impl Series {
                 )
             });
             let vm = &mut sc.geoms[visual];
-            vm.set_border_radius(Pt::new(rx, ry));
+            if vm.kind == Kind::RoundRect {
+                vm.set_border_radius(Pt::new(rx, ry));
+            }
             vm.remove_on_completed = false;
             // the hover area: the category strip (the drawn bar with ExactMatch), the tooltip at the bar's end
             let auw = secondary_scale.measure_in_pixels(secondary_axis.unit_width);
@@ -3163,6 +3282,7 @@ impl Series {
         }
         self.scratch.fetched = fetched;
         self.collect_points(sc, cleanup, &primary_scale, &secondary_scale);
+        self.geometry_svg_changed = false;
     }
 
     /// InitializePaints of a bar or scatter series: the fill and the stroke join the canvas.
@@ -3330,7 +3450,7 @@ impl Series {
                 }
                 None => {
                     let (x0, y0) = (x_scale.to_pixels(point_x), y_scale.to_pixels(point_y));
-                    let r = sc.geom(Kind::Circle);
+                    let r = sc.geom(self.marker.unwrap_or(Kind::Circle));
                     let rm = &mut sc.geoms[r];
                     rm.set_x(x0);
                     rm.set_y(y0);
@@ -3344,6 +3464,7 @@ impl Series {
                     r
                 }
             };
+            self.give_geometry_svg(sc, visual);
             if let Some(f) = self.fill {
                 sc.paints[f].add_geometry(visual);
             }
@@ -3379,6 +3500,7 @@ impl Series {
         }
         self.scratch.fetched = fetched;
         self.collect_points(sc, cleanup, &y_scale, &x_scale);
+        self.geometry_svg_changed = false;
     }
 
     fn soft_delete_scatter_point(&mut self, sc: &mut Scene, pid: PointId, primary: &Scaler, secondary: &Scaler) {

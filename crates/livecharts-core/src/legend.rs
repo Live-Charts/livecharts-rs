@@ -61,7 +61,7 @@ pub struct Legend {
     pub container: GeomId,
     initialized: bool,
     task: Option<PaintId>,
-    pub template: Option<LegendTemplate>,
+    pub template: Option<Box<LegendTemplate>>,
     /// SKHeatLegend instead of SKDefaultLegend (the spec's {"type": "heatLegend"}; boxed: few charts have one).
     pub heat: Option<Box<crate::heat::HeatLegend>>,
 }
@@ -85,7 +85,7 @@ impl Legend {
             sc.geoms[self.container].set_content(Some(layout));
             return (sc.measure(self.container), !found);
         }
-        let layout = match self.template.as_ref() {
+        let layout = match self.template.as_deref() {
             // a template that fails to evaluate leaves an empty layout (as a failing label formatter leaves "")
             Some(LegendTemplate { layout, item: Some(item) }) => {
                 match Legend::template_layout(sc, layout.as_ref(), item, input) {

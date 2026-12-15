@@ -3,12 +3,6 @@
 # suite starts passing (remove it here: the pull request shows the progress). Suites the oracle skips
 # (oracle/skip.tsv) are not listed.
 
-animation/General.DrawOnCanvas	settled
-animation/General.DrawOnCanvas	hover
-animation/General.DrawOnCanvas	anim
-animation/Pies.AngularGauge	settled
-animation/Pies.AngularGauge	hover
-animation/Pies.AngularGauge	anim
 dynamic/General.Scrollable	settled
 dynamic/General.Scrollable	hover
 dynamic/General.Scrollable	anim
@@ -18,36 +12,6 @@ samples/Axes.MatchScale	anim
 samples/Axes.Shared	settled
 samples/Axes.Shared	hover
 samples/Axes.Shared	anim
-samples/Bars.Custom	settled
-samples/Bars.Custom	hover
-samples/Bars.Custom	anim
-samples/General.DrawOnCanvas	settled
-samples/General.DrawOnCanvas	hover
-samples/General.DrawOnCanvas	anim
 samples/General.Scrollable	settled
 samples/General.Scrollable	hover
 samples/General.Scrollable	anim
-samples/General.TemplatedTooltips	settled
-samples/General.TemplatedTooltips	hover
-samples/General.TemplatedTooltips	anim
-samples/General.VisualElements	settled
-samples/General.VisualElements	hover
-samples/General.VisualElements	anim
-samples/Lines.Custom	settled
-samples/Lines.Custom	hover
-samples/Lines.Custom	anim
-samples/Lines.CustomPoints	settled
-samples/Lines.CustomPoints	hover
-samples/Lines.CustomPoints	anim
-samples/Pies.AngularGauge	settled
-samples/Pies.AngularGauge	hover
-samples/Pies.AngularGauge	anim
-samples/Pies.Icons	settled
-samples/Pies.Icons	hover
-samples/Pies.Icons	anim
-samples/Scatter.Custom	settled
-samples/Scatter.Custom	hover
-samples/Scatter.Custom	anim
-samples/StepLines.Custom	settled
-samples/StepLines.Custom	hover
-samples/StepLines.Custom	anim

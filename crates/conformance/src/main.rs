@@ -2,10 +2,11 @@
 //! pull-request report.
 //!
 //!   conformance run --references <dir> [--corpus corpus] [--out results.json] [--expected <file>]
-//!                   [--formats conformance/formatting.tsv] [spec ...]
+//!                   [--formats conformance/formatting.tsv] [--tight-bounds conformance/tightbounds.tsv] [spec ...]
 //!       Every spec and suite of the references, through the conformance driver (drive.rs), compared float for
 //!       float. Prints a table; with --expected, fails (exit 1) on any difference from the expected-unsupported list.
 //!       --formats also checks the formatting table (formats.rs): any row that differs fails.
+//!       --tight-bounds also checks the tight-bounds table (tightbounds.rs): any row that differs fails.
 //!       LVC_DUMP=<dir> writes the Rust frames of every failing suite (.frames format) for inspection.
 //!   conformance bench --references <dir> [--corpus corpus] --out <file> [--runs 5] (--passing <results.json> | spec ...)
 //!   conformance specs --passing <results.json>       the specs whose settled and anim suites pass (the bench list)
@@ -31,6 +32,7 @@ mod ownership;
 mod refs;
 mod report;
 mod table;
+mod tightbounds;
 
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;
@@ -212,17 +214,36 @@ fn run(args: &Args) -> i32 {
         formatting = json!({ "rows": s.rows(), "matched": s.matched(), "kinds": kinds });
     }
 
+    // the tight-bounds table: every row must match
+    let mut bounds_failures = 0;
+    let mut bounds = Value::Null;
+    if let Some(path) = args.get("--tight-bounds") {
+        let s = tightbounds::check(Path::new(&path)).unwrap_or_else(|e| fail(e));
+        println!(
+            "\ntight-bounds table ({path}): {} of {} paths match ({} invalid paths)",
+            s.matched, s.rows, s.invalid
+        );
+        for f in s.failures.iter().take(50) {
+            println!("  DIFF {f}");
+        }
+        bounds_failures = s.failures.len();
+        bounds = json!({ "rows": s.rows, "matched": s.matched, "invalid": s.invalid });
+    }
+
     if let Some(out) = args.get("--out") {
         let mut doc = json!({ "engine": "livecharts-core", "specs": results });
         if !formatting.is_null() {
             doc["formatting"] = formatting;
+        }
+        if !bounds.is_null() {
+            doc["tightBounds"] = bounds;
         }
         std::fs::write(&out, serde_json::to_string_pretty(&doc).unwrap() + "\n").unwrap_or_else(|e| fail(e));
     }
 
     // the expected-unsupported list: every suite not in it must pass; every suite in it must not
     let Some(expected_path) = args.get("--expected") else {
-        return if fails > 0 || format_failures > 0 { 1 } else { 0 };
+        return if fails > 0 || format_failures > 0 || bounds_failures > 0 { 1 } else { 0 };
     };
     let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
     let listed: std::collections::BTreeSet<(String, String)> = expected
@@ -256,6 +277,9 @@ fn run(args: &Args) -> i32 {
     }
     if format_failures > 0 {
         problems.push(format!("the formatting table: {format_failures} row(s) differ"));
+    }
+    if bounds_failures > 0 {
+        problems.push(format!("the tight-bounds table: {bounds_failures} row(s) differ"));
     }
     if problems.is_empty() {
         println!("expected-unsupported list ({} suites): up to date", listed.len());

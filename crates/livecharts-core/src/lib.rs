@@ -40,8 +40,11 @@ pub mod map;
 pub mod motion;
 pub mod netset;
 pub mod netsort;
+pub mod path;
+pub mod pathops;
 pub mod pie;
 pub mod polar;
+pub mod program;
 pub mod recorder;
 pub mod sankey;
 pub mod scene;
@@ -53,6 +56,7 @@ pub mod template;
 pub mod text;
 pub mod tooltip;
 pub mod treemap;
+pub mod visual;
 
 pub use engine::{Document, Engine};
 

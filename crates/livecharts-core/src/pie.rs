@@ -74,8 +74,13 @@ pub struct PieProps {
     pub labels_position: PolarPosition,
     /// ToolTipLabelFormatter (the spec's template).
     pub tooltip_formatter: Option<Template>,
-    /// A gauge ring's ObservableValue (the oracle's "gaugeValue"): the series' values hold it at the ring's slot.
+    /// A gauge ring's ObservableValue (the oracle's "gaugeValue"): the series' values hold it at the ring's slot
+    /// (an angular gauge's section: its only value).
     pub ring: Option<EntityId>,
+    /// An angular gauge section (its value is not slotted among the rings).
+    pub angular: bool,
+    /// Series.AnimationsSpeed (milliseconds; None: the chart's animation, GetAnimation).
+    pub animations_speed: Option<i64>,
 }
 
 impl Default for PieProps {
@@ -98,6 +103,8 @@ impl Default for PieProps {
             labels_position: PolarPosition::Middle,
             tooltip_formatter: None,
             ring: None,
+            angular: false,
+            animations_speed: None,
         }
     }
 }
@@ -187,6 +194,26 @@ impl Series {
     pub(crate) fn pie_init(&mut self, type_name: &str) {
         match type_name {
             "gauge" => self.pie_mut().gauge = true,
+            "angularGauge" => {
+                // Ext.Gauges: new GaugeSeries(isGauge: true) { HoverPushout = 0, IsHoverable = false,
+                // DataLabelsPaint = null, AnimationsSpeed = TimeSpan.Zero, IsRelativeToMinValue = true }
+                let p = self.pie_mut();
+                p.gauge = true;
+                p.angular = true;
+                p.hover_pushout = 0.0;
+                p.animations_speed = Some(0);
+                p.is_relative_to_min_value = true;
+                self.is_hoverable = false;
+                self.data_labels_paint = None;
+                self.show_data_labels = false;
+                self.user_set.extend([
+                    "hoverPushout",
+                    "isHoverable",
+                    "dataLabelsPaint",
+                    "animationsSpeed",
+                    "isRelativeToMinValue",
+                ]);
+            }
             "gaugeBackground" => {
                 self.pie_mut().gauge = true;
                 self.pie_mut().gauge_fill = true;
@@ -337,7 +364,11 @@ impl Series {
         outer_labels_space: f32,
         is_first_draw: bool,
     ) {
-        let animation = st.animation;
+        // Series.GetAnimation: the chart's, or the series' speed with the chart's easing
+        let animation = match self.pie().animations_speed {
+            None => st.animation,
+            Some(ms) => crate::motion::Anim { duration: ms, easing: st.animation.easing },
+        };
         let mut fetched = std::mem::take(&mut self.scratch.fetched);
         self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), &mut fetched);
         let slice_count = fetched.len() as i32;
