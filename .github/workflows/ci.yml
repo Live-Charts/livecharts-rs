@@ -166,6 +166,13 @@ jobs:
             --expected conformance/expected-unsupported.tsv --formats conformance/formatting.tsv \
             | tee artifacts/report/conformance.txt
 
+      - name: Conformance under GC stress (every scene collects after every engine call; the same output)
+        run: |
+          set -o pipefail
+          LVC_GC_STRESS=1 ./target/bench-native/conformance run --references artifacts/references \
+            --expected conformance/expected-unsupported.tsv --formats conformance/formatting.tsv \
+            | tee artifacts/report/conformance-gc-stress.txt
+
       - name: Leak test (charts created, updated and removed; the heap returns to its baseline)
         run: |
           set -o pipefail

@@ -29,6 +29,10 @@ in the pull request.
 `LVC_DUMP=<dir>` writes the Rust frames of every failing suite in the references' `.frames` format, next to the
 oracle's, for a diff.
 
+`LVC_GC_STRESS=1` makes every chart's scene collect after every engine call (`api::set_gc_stress`) instead of when
+it allocated enough: an object the chart still uses but no longer reaches fails the next call instead of drawing
+something else. The output must not change; CI runs the suites a second time with it.
+
 ## The formatting table
 
 `formatting.tsv` is the formatting conformance table (spec/SPEC.md 4a.5): the spec's number, date and time span

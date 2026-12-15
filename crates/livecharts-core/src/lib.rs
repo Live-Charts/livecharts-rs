@@ -55,14 +55,17 @@ pub struct Engine {
     pub documents: Vec<Option<Document>>,
     pub charts: Vec<Option<Chart>>,
     pub recorder: Recorder,
+    /// Collect every chart's scene after every engine call (a test switch, [`api::set_gc_stress`]).
+    pub gc_stress: bool,
 }
 
 impl Engine {
-    /// The end of an engine call on a chart: its scene collects what it no longer reaches, when it allocated
-    /// enough since the last collection.
+    /// The end of an engine call on a chart: its scene collects what it no longer reaches (always under the
+    /// stress switch, otherwise when it allocated enough since the last collection).
     fn collect(&mut self, h: usize) {
+        let force = self.gc_stress;
         if let Some(Some(c)) = self.charts.get_mut(h) {
-            c.collect(false);
+            c.collect(force);
         }
     }
 
@@ -239,6 +242,13 @@ pub mod api {
         })?
     }
 
+    /// The collector's stress switch: every chart's scene collects after every engine call (instead of when it
+    /// allocated enough), so an object the chart still uses but does not reach fails the next call. A test switch:
+    /// slower, same output.
+    pub fn set_gc_stress(on: bool) -> Result<(), Error> {
+        with(|e| e.gc_stress = on)
+    }
+
     /// Collects every chart's scene now (what a leak test runs before it reads the heap, as a .NET one runs
     /// GC.Collect).
     pub fn collect() -> Result<(), Error> {
@@ -272,7 +282,10 @@ pub mod api {
     /// Drops every document and chart, and the text caches (a fresh engine; the conformance runner calls it
     /// between specs).
     pub fn reset() -> Result<(), Error> {
-        with(|e| *e = Engine::default())?;
+        with(|e| {
+            let gc_stress = e.gc_stress;
+            *e = Engine { gc_stress, ..Engine::default() };
+        })?;
         text::reset();
         motion::set_clock(-1.0);
         Ok(())
@@ -286,6 +299,39 @@ mod tests {
     use crate::functions;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    /// The stress switch collects after every engine call; without it, a small chart that only animates never
+    /// collects. Removed points' visuals go once their animation ends, and the frames stay the same.
+    #[test]
+    fn gc_stress_collects_after_every_call() {
+        let spec = r#"{"series": [{"type": "column", "id": "s", "values": [1, 2, 3]}]}"#;
+        let run = |stress: bool| {
+            api::reset().unwrap();
+            api::set_gc_stress(stress).unwrap();
+            api::set_clock(0.0);
+            let doc = api::load(spec, true).unwrap();
+            let h = api::charts(doc).unwrap()[0];
+            let mut frames = Vec::new();
+            api::measure(h).unwrap();
+            frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            api::apply(doc, r#"{"op": "remove", "target": "s", "index": 0}"#).unwrap();
+            api::measure(h).unwrap();
+            for t in [100.0, 2000.0] {
+                api::set_clock(t);
+                frames.push(api::frame(h, |f| f.to_vec()).unwrap());
+            }
+            let stats = api::scene_stats(h).unwrap();
+            api::set_gc_stress(false).unwrap();
+            api::reset().unwrap();
+            (frames, stats)
+        };
+        let (plain, (geoms, _, _, collections)) = run(false);
+        let (stressed, (stressed_geoms, _, _, stressed_collections)) = run(true);
+        assert_eq!(plain, stressed);
+        assert_eq!(collections, 0);
+        assert!(stressed_collections >= 6, "{stressed_collections} collections");
+        assert!(stressed_geoms < geoms, "the removed bar's geometry is collected: {stressed_geoms} vs {geoms}");
+    }
 
     /// A host function as an axis labeler ("@name", SPEC.md 4a tier 3): the load fails until the host registers it,
     /// then the engine calls it per label with the label's value and draws the text it returns.

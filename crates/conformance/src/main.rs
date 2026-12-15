@@ -118,6 +118,11 @@ fn run(args: &Args) -> i32 {
     if names.is_empty() {
         fail(format!("no references in {}", refs_dir.display()));
     }
+    // LVC_GC_STRESS=1: every chart's scene collects after every engine call (the output must not change)
+    if std::env::var("LVC_GC_STRESS").as_deref() == Ok("1") {
+        livecharts_core::api::set_gc_stress(true).unwrap_or_else(|e| fail(e.message));
+        println!("GC stress: every scene collects after every engine call (LVC_GC_STRESS=1)");
+    }
     let mut results = Map::new();
     let mut outcomes: BTreeMap<(String, String), Outcome> = BTreeMap::new();
     println!("{:<48} {:<22} {:<22} {:<22}", "spec", "settled", "hover", "anim");
