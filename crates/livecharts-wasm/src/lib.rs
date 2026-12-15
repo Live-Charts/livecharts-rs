@@ -503,6 +503,37 @@ pub extern "C" fn lvc_zoom_fit(h: i32) -> i32 {
     })
 }
 
+/// Whether the chart's zoom left its debounced fit waiting (a wheel or a pinch zoomed it): 1 or 0, or -1 (no such
+/// chart: lvc_text has the error). A host starts or restarts the chart's 300 ms timer only then, and calls
+/// lvc_zoom_fit when it fires.
+#[no_mangle]
+pub extern "C" fn lvc_zoom_fit_pending(h: i32) -> i32 {
+    guard(panicked, || match api::zoom_fit_pending(h as usize) {
+        Ok(p) => p as i32,
+        Err(e) => fail(e),
+    })
+}
+
+/// The chart's view left the page (Chart.Unload: a canvas removed from the document): the canvas forgets what it
+/// drew, the hovered points, the zooming section and the zoom's fit are dropped, and nothing is measured until
+/// lvc_attach. 0, or -1 (lvc_text has the error).
+#[no_mangle]
+pub extern "C" fn lvc_detach(h: i32) -> i32 {
+    guard(panicked, || match api::detach(h as usize) {
+        Ok(()) => 0,
+        Err(e) => fail(e),
+    })
+}
+
+/// The chart's view is in the page again (Chart.Load): an update is requested. 0, or -1 (lvc_text has the error).
+#[no_mangle]
+pub extern "C" fn lvc_attach(h: i32) -> i32 {
+    guard(panicked, || match api::attach(h as usize) {
+        Ok(()) => 0,
+        Err(e) => fail(e),
+    })
+}
+
 /// The update throttler's action (the glue calls it 50 ms after the first update request): measures when an
 /// update is pending, counted as a UI-thread call.
 #[no_mangle]
