@@ -41,6 +41,8 @@ pub enum ModelKind {
     TimeSpanPoint,
     /// RangeValue: Coordinate(high, index, low).
     RangeValue,
+    /// ObservablePolarPoint: Coordinate(angle, radius) (a Model::Point), empty without one of them.
+    PolarPoint,
 }
 
 /// The state of an IChartEntity model.

@@ -1,7 +1,8 @@
 //! The JSON spec (spec/SPEC.md), the subset the port runs: a cartesian chart (or a layout of them) with line, step
-//! line, column, scatter and stacked (area, step area, column) series, or a pie chart with pie series and solid
-//! gauges ("gauge", "gaugeBackground"), over numbers, ObservableValue,
-//! ObservablePoint, WeightedPoint, DateTimePoint, TimeSpanPoint or object models (with a mapping), "axis",
+//! line, column, scatter and stacked (area, step area, column) series, a pie chart with pie series and solid
+//! gauges ("gauge", "gaugeBackground"), or a polar chart with "polarLine" series and "polarAxis" angle and radius
+//! axes, over numbers, ObservableValue, ObservablePoint, ObservablePolarPoint, WeightedPoint, DateTimePoint,
+//! TimeSpanPoint or object models (with a mapping), "axis",
 //! "dateTimeAxis", "timeSpanAxis" and "logarithmicAxis" axes, "section" sections, a "label" title, a draw margin
 //! frame, "resources" and "defaults"; the update operations append / insert / remove / replace / clear / update /
 //! set (on series and axes) / addSeries / removeSeries. Anything else is rejected with a message, so a spec never renders
@@ -36,6 +37,15 @@ pub enum Target {
 
 fn num(v: &Json, what: &str) -> R<f64> {
     v.as_f64().ok_or_else(|| format!("'{what}' must be a number"))
+}
+
+/// A rotation: a number, or the sentinels "tangent" / "cotangent" (LiveCharts.TangentAngle / CotangentAngle).
+fn rotation(v: &Json, what: &str) -> R<f64> {
+    match v.as_str() {
+        Some("tangent") => Ok(crate::polar::TANGENT_ANGLE as f64),
+        Some("cotangent") => Ok(crate::polar::COTANGENT_ANGLE as f64),
+        _ => num(v, what),
+    }
 }
 
 fn boolean(v: &Json, what: &str) -> R<bool> {
@@ -328,6 +338,15 @@ fn padding(v: &Json) -> R<Padding> {
 
 const SKIP: [&str; 3] = ["$comment", "test", "type"];
 
+/// An axis' "labels": the named labeler of the texts (null: none).
+fn named_labeler(x: &Json) -> R<Option<Labeler>> {
+    if x.is_null() {
+        return Ok(None);
+    }
+    let arr = x.as_arr().ok_or("'labels' must be an array")?;
+    Ok(Some(Labeler::Named(Rc::new(arr.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect()))))
+}
+
 /// An axis: "axis", or the scaled axes as the XAML classes build them (Ext.Axes.cs): "dateTimeAxis" (interval,
 /// dateFormatter), "timeSpanAxis" (interval, timeFormatter), "logarithmicAxis" (logBase).
 fn axis_from(sc: &mut Scene, v: &Json, fx: &Functions) -> R<Axis> {
@@ -397,11 +416,9 @@ fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json, fx: &Functions) ->
     };
     let key: &'static str = match k {
         "labels" => {
-            a.labels = if x.is_null() {
-                None
-            } else {
-                let arr = x.as_arr().ok_or("'labels' must be an array")?;
-                Some(Rc::new(arr.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect()))
+            a.labels = match named_labeler(x)? {
+                Some(Labeler::Named(labels)) => Some(labels),
+                _ => None,
             };
             "labels"
         }
@@ -560,6 +577,133 @@ fn axis_prop(sc: &mut Scene, a: &mut Axis, k: &str, x: &Json, fx: &Functions) ->
 
 /// A "section" (RectangularSection): xi, xj, yi, yj (null = the draw margin edge), fill, stroke, label,
 /// labelSize, labelPaint, zIndex, isVisible.
+/// A polar axis ("polarAxis"): CorePolarAxis' properties; the paints through SetPaintProperty.
+fn polar_axis_from(sc: &mut Scene, a: &mut crate::polar::PolarAxis, v: &Json, fx: &Functions) -> R<()> {
+    use crate::drawing::{STYLE_STROKE, STYLE_TEXT};
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("polarAxis");
+    if kind != "polarAxis" {
+        return Err(format!("a polar chart's axes are \"polarAxis\", not '{kind}'"));
+    }
+    for (k, x) in obj(v)? {
+        if SKIP.contains(&k.as_str()) {
+            continue;
+        }
+        let mut set_paint = |a: &mut crate::polar::PolarAxis,
+                             which: fn(&mut crate::polar::PolarAxis) -> &mut Option<PaintId>,
+                             style: u8|
+         -> R<()> {
+            let p = paint(sc, x, style, k)?;
+            let mut deleting = std::mem::take(&mut a.deleting);
+            crate::polar::PolarAxis::replace_paint(which(a), p, &mut deleting);
+            a.deleting = deleting;
+            Ok(())
+        };
+        let key: &'static str = match k.as_str() {
+            "id" => {
+                a.spec_id = x.as_str().map(String::from);
+                continue;
+            }
+            "labels" => {
+                a.labels = named_labeler(x)?;
+                "labels"
+            }
+            "labeler" => {
+                a.labeler = if x.is_null() {
+                    Labeler::Default
+                } else {
+                    Labeler::Template(template_of(x, template::Kind::Num, k, fx)?)
+                };
+                "labeler"
+            }
+            "name" => {
+                a.name = x.as_str().map(String::from);
+                "name"
+            }
+            "nameTextSize" => {
+                a.name_text_size = num(x, k)?;
+                "nameTextSize"
+            }
+            "labelsAngle" => {
+                a.labels_angle = num(x, k)?;
+                "labelsAngle"
+            }
+            "labelsRotation" => {
+                a.labels_rotation = rotation(x, k)?;
+                "labelsRotation"
+            }
+            "minStep" => {
+                a.min_step = num(x, k)?;
+                "minStep"
+            }
+            "forceStepToMin" => {
+                a.force_step_to_min = boolean(x, k)?;
+                "forceStepToMin"
+            }
+            "minSeparators" => {
+                a.min_separators = num(x, k)? as i32;
+                "minSeparators"
+            }
+            "minLimit" => {
+                a.min_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+                "minLimit"
+            }
+            "maxLimit" => {
+                a.max_limit = if x.is_null() { None } else { Some(num(x, k)?) };
+                "maxLimit"
+            }
+            "unitWidth" => {
+                a.unit_width = num(x, k)?;
+                "unitWidth"
+            }
+            "textSize" => {
+                a.text_size = num(x, k)?;
+                "textSize"
+            }
+            "labelsPadding" => {
+                a.labels_padding = padding(x)?;
+                "labelsPadding"
+            }
+            "labelsBackground" => {
+                a.labels_background = parse_color(x.as_str().ok_or("'labelsBackground' must be a color")?)?;
+                "labelsBackground"
+            }
+            "showSeparatorLines" => {
+                a.show_separator_lines = boolean(x, k)?;
+                "showSeparatorLines"
+            }
+            "isInverted" => {
+                a.is_inverted = boolean(x, k)?;
+                "isInverted"
+            }
+            "isVisible" => {
+                a.is_visible = boolean(x, k)?;
+                "isVisible"
+            }
+            "animationsSpeed" => {
+                a.animations_speed = if x.is_null() { None } else { Some(time_span(x, k)? / TICKS_PER_MS) };
+                "animationsSpeed"
+            }
+            "namePaint" => {
+                set_paint(a, |a| &mut a.name_paint, STYLE_TEXT)?;
+                "namePaint"
+            }
+            "labelsPaint" => {
+                set_paint(a, |a| &mut a.labels_paint, STYLE_TEXT)?;
+                "labelsPaint"
+            }
+            "separatorsPaint" => {
+                set_paint(a, |a| &mut a.separators_paint, STYLE_STROKE)?;
+                "separatorsPaint"
+            }
+            _ => return Err(format!("polar axis property '{k}' is not in the Rust port yet")),
+        };
+        if !a.user_set.contains(&key) {
+            a.user_set.push(key);
+        }
+    }
+    Ok(())
+}
+
 fn section_from(sc: &mut Scene, v: &Json) -> R<Section> {
     if v.get("type").and_then(|t| t.as_str()) != Some("section") {
         return Err("a section must be a \"section\" in the Rust port".into());
@@ -600,6 +744,7 @@ fn model_of(v: &Json) -> R<ModelKind> {
             Some("timeSpanPoint") => Ok(ModelKind::TimeSpanPoint),
             Some("object") => Ok(ModelKind::Object),
             Some("rangeValue") => Ok(ModelKind::RangeValue),
+            Some("polarPoint") => Ok(ModelKind::PolarPoint),
             Some(m) => Err(format!("modelType '{m}' is not in the Rust port yet")),
             None => Err("'modelType' must be a string".into()),
         };
@@ -733,6 +878,18 @@ fn item(entities: &mut Arena<Entity>, x: &Json, model: ModelKind) -> R<Item> {
                 }
             };
             entity(Model::Range(value("low")?, value("high")?))
+        }
+        ModelKind::PolarPoint => {
+            let o = match x {
+                Json::Obj(o) => o,
+                _ => return Err("an ObservablePolarPoint is an object with angle and radius".into()),
+            };
+            if let Some((k, _)) =
+                o.iter().find(|(k, _)| !k.eq_ignore_ascii_case("angle") && !k.eq_ignore_ascii_case("radius"))
+            {
+                return Err(format!("ObservablePolarPoint property '{k}' is not in the Rust port yet"));
+            }
+            entity(Model::Point(opt_num(field(o, "angle"), "angle")?, opt_num(field(o, "radius"), "radius")?))
         }
         ModelKind::Object => match x {
             Json::Obj(o) => entity(Model::Object(o.clone())),
@@ -891,7 +1048,7 @@ fn point_animation_from(v: &Json, now: i64) -> R<PointAnimation> {
 const SERIES_KEYS: [&str; 5] = ["values", "mapping", "pointAnimation", "modelType", "type"];
 
 /// The "defaults" entries the port applies: every series ("series") and the series types it has.
-const DEFAULT_KEYS: [&str; 16] = [
+const DEFAULT_KEYS: [&str; 18] = [
     "series",
     "line",
     "stepLine",
@@ -905,6 +1062,8 @@ const DEFAULT_KEYS: [&str; 16] = [
     "stackedColumn",
     "stackedRow",
     "axis",
+    "polarAxis",
+    "polarLine",
     "pie",
     "gauge",
     "gaugeBackground",
@@ -916,7 +1075,7 @@ fn series_from(sc: &mut Scene, v: &Json, defaults: &[(String, Json)], fx: &Funct
     let mut s = Series::of_type(type_name).ok_or_else(|| {
         format!(
             "series type '{type_name}' is not in the Rust port yet (line, stepLine, column, scatter, stackedArea, \
-             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground)"
+             stackedStepArea, stackedColumn, pie, gauge, gaugeBackground, polarLine)"
         )
     })?;
     let gauge = s.pie_props().is_some_and(|p| p.gauge);
@@ -1069,7 +1228,8 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 Err(format!("'{k}' is not a property of a {} series", s.type_name))
             }
         };
-        let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine);
+        let lines = matches!(kind, SeriesKind::Line | SeriesKind::StepLine | SeriesKind::PolarLine);
+        let polar = kind == SeriesKind::PolarLine;
         let key: &'static str = match k.as_str() {
             "type" | "$comment" | "modelType" | "values" | "mapping" | "pointAnimation" | "visualStates" => continue,
             "key" => {
@@ -1093,6 +1253,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "isHoverable"
             }
             "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => {
+                only(!polar)?;
                 let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
                 let names = crate::series::POINT_NAMES;
                 let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
@@ -1141,7 +1302,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "minGeometrySize"
             }
             "lineSmoothness" => {
-                only(kind == SeriesKind::Line)?;
+                only(kind == SeriesKind::Line || polar)?;
                 s.line_smoothness = num(x, k)?.clamp(0.0, 1.0) as f32;
                 "lineSmoothness"
             }
@@ -1199,20 +1360,22 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "zIndex"
             }
             "scalesXAt" => {
+                only(!polar)?;
                 s.scales_x_at = num(x, k)? as usize;
                 "scalesXAt"
             }
             "scalesYAt" => {
+                only(!polar)?;
                 s.scales_y_at = num(x, k)? as usize;
                 "scalesYAt"
             }
             "showDataLabels" => {
-                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie))?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie | SeriesKind::PolarLine))?;
                 s.show_data_labels = boolean(x, k)?;
                 "showDataLabels"
             }
             "dataLabelsPaint" => {
-                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie))?;
+                only(matches!(kind, SeriesKind::Column | SeriesKind::Pie | SeriesKind::PolarLine))?;
                 // the setter: a paint shows the labels
                 s.data_labels_paint = paint(sc, x, crate::drawing::STYLE_TEXT, k)?;
                 s.show_data_labels = s.data_labels_paint.is_some();
@@ -1223,7 +1386,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                 "dataLabelsSize"
             }
             "dataLabelsRotation" => {
-                s.data_labels_rotation = num(x, k)?;
+                s.data_labels_rotation = rotation(x, k)?;
                 "dataLabelsRotation"
             }
             "dataLabelsMaxWidth" => {
@@ -1240,6 +1403,42 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json, fx: &Functions) -> R<(
                     .and_then(crate::pie::PolarPosition::parse)
                     .ok_or("'dataLabelsPosition' must be middle, chartCenter, end, start or outer")?;
                 "dataLabelsPosition"
+            }
+            "dataLabelsPosition" if polar => {
+                s.polar_mut().labels_position = x
+                    .as_str()
+                    .and_then(crate::pie::PolarPosition::parse)
+                    .ok_or("'dataLabelsPosition' must be middle, chartCenter, end, start or outer")?;
+                "dataLabelsPosition"
+            }
+            "isClosed" => {
+                only(polar)?;
+                s.polar_mut().is_closed = boolean(x, k)?;
+                "isClosed"
+            }
+            "scalesAngleAt" | "scalesRadiusAt" => {
+                only(polar)?;
+                let n = num(x, k)? as usize;
+                if k == "scalesAngleAt" {
+                    s.polar_mut().scales_angle_at = n;
+                    "scalesAngleAt"
+                } else {
+                    s.polar_mut().scales_radius_at = n;
+                    "scalesRadiusAt"
+                }
+            }
+            "angleToolTipLabelFormatter" | "radiusToolTipLabelFormatter" => {
+                only(polar)?;
+                let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
+                let names = crate::series::POINT_NAMES;
+                let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num), fx)?);
+                if k.starts_with('a') {
+                    s.polar_mut().angle_tooltip_formatter = t;
+                    "angleToolTipLabelFormatter"
+                } else {
+                    s.polar_mut().radius_tooltip_formatter = t;
+                    "radiusToolTipLabelFormatter"
+                }
             }
             "dataLabelsPosition" => {
                 s.data_labels_position = x
@@ -1392,15 +1591,20 @@ fn title_from(sc: &mut Scene, v: &Json) -> R<Title> {
 
 fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> {
     let (host, fx) = (&e.host, &e.functions);
-    let is_pie = match v.get("chart").and_then(|t| t.as_str()) {
-        None | Some("cartesian") => false,
-        Some("pie") => true,
-        Some(t) => return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie)")),
+    let (is_pie, is_polar) = match v.get("chart").and_then(|t| t.as_str()) {
+        None | Some("cartesian") => (false, false),
+        Some("pie") => (true, false),
+        Some("polar") => (false, true),
+        Some(t) => return Err(format!("chart type '{t}' is not in the Rust slice (cartesian, pie, polar)")),
     };
+    let is_cartesian = !is_pie && !is_polar;
     let id = v.get("id").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| format!("chart{index}"));
     let mut c = Chart::new(id, animations, host.clone());
     if is_pie {
         c.kind = crate::chart::ChartKind::Pie(crate::pie::PieView::default());
+    }
+    if is_polar {
+        c.kind = crate::chart::ChartKind::Polar(crate::polar::PolarView::default());
     }
     c.st.scene.set_time(e.time);
     if let Some(d) = v.get("defaults") {
@@ -1430,7 +1634,10 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             | "maxAngle"
             | "minValue"
             | "maxValue"
-            | "isClockwise" => chart_prop(&mut c, k, x)?,
+            | "isClockwise"
+            | "totalAngle"
+            | "innerRadius"
+            | "fitToBounds" => chart_prop(&mut c, k, x)?,
             "legend" => {
                 if x.get("type").and_then(|t| t.as_str()) != Some("legend") {
                     return Err("'legend' must be a \"legend\"".into());
@@ -1449,7 +1656,23 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                 }
                 c.legend.template = Some(t);
             }
-            "sections" | "drawMarginFrame" if is_pie => return Err(format!("'{k}' is not a pie chart property")),
+            "sections" | "drawMarginFrame" | "xAxes" | "yAxes" if !is_cartesian => {
+                return Err(format!("'{k}' is not a {} chart property", if is_pie { "pie" } else { "polar" }))
+            }
+            "angleAxes" | "radiusAxes" => {
+                let crate::chart::ChartKind::Polar(view) = &mut c.kind else {
+                    return Err(format!("'{k}' is a polar chart property"));
+                };
+                for a in x.as_arr().ok_or_else(|| format!("'{k}' must be an array"))? {
+                    let mut axis = view.new_axis();
+                    polar_axis_from(&mut c.st.scene, &mut axis, &with_defaults(a, &c.defaults)?, fx)?;
+                    if k == "angleAxes" {
+                        view.angle_axes.push(axis);
+                    } else {
+                        view.radius_axes.push(axis);
+                    }
+                }
+            }
             "sections" => {
                 for sec in x.as_arr().ok_or("'sections' must be an array")? {
                     let sec = section_from(&mut c.st.scene, sec)?;
@@ -1473,7 +1696,6 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
                     c.series.push(s);
                 }
             }
-            "xAxes" | "yAxes" if is_pie => return Err(format!("'{k}' is not a pie chart property")),
             "xAxes" => {
                 for a in x.as_arr().ok_or("'xAxes' must be an array")? {
                     let a = axis_from(&mut c.st.scene, &with_defaults(a, &c.defaults)?, fx)?;
@@ -1490,16 +1712,36 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
             _ => return Err(format!("chart property '{k}' is not in the Rust slice")),
         }
     }
+    if let crate::chart::ChartKind::Polar(view) = &mut c.kind {
+        // GetDefaultPolarAxis on every measure for the missing ones
+        view.default_angle = view.angle_axes.is_empty();
+        view.default_radius = view.radius_axes.is_empty();
+    }
     Ok(c)
 }
 
 /// A pie chart takes pie series only (PieChart.Series is IEnumerable<IPieSeries>), a cartesian chart no pie series.
 fn check_series_kind(c: &Chart, s: &Series) -> R<()> {
-    match (c.is_pie(), s.kind == SeriesKind::Pie) {
-        (true, false) => Err(format!("a pie chart cannot take a '{}' series", s.type_name)),
-        (false, true) => Err(format!("a cartesian chart cannot take a '{}' series", s.type_name)),
-        _ => Ok(()),
+    let chart = if c.is_pie() {
+        SeriesKind::Pie
+    } else if c.is_polar() {
+        SeriesKind::PolarLine
+    } else {
+        SeriesKind::Line
+    };
+    let series = match s.kind {
+        SeriesKind::Pie | SeriesKind::PolarLine => s.kind,
+        _ => SeriesKind::Line,
+    };
+    if chart == series {
+        return Ok(());
     }
+    let name = match chart {
+        SeriesKind::Pie => "pie",
+        SeriesKind::PolarLine => "polar",
+        _ => "cartesian",
+    };
+    Err(format!("a {name} chart cannot take a '{}' series", s.type_name))
 }
 
 /// Ext.Gauges.AssignSlots (XamlGeneration.SetupGaugeSeries / SetupBackgroundGaugeSeries): each gauge ring's value
@@ -1569,6 +1811,15 @@ fn chart_prop(c: &mut Chart, k: &str, x: &Json) -> R<()> {
                 .as_str()
                 .and_then(crate::hover::FindingStrategy::parse)
                 .ok_or("'findingStrategy' is not a strategy")?
+        }
+        "initialRotation" | "totalAngle" | "innerRadius" | "fitToBounds" if c.is_polar() => {
+            let crate::chart::ChartKind::Polar(view) = &mut c.kind else { unreachable!() };
+            match k {
+                "initialRotation" => view.initial_rotation = num(x, k)?,
+                "totalAngle" => view.total_angle = num(x, k)?,
+                "innerRadius" => view.inner_radius = num(x, k)?,
+                _ => view.fit_to_bounds = boolean(x, k)?,
+            }
         }
         "initialRotation" | "maxAngle" | "minValue" | "maxValue" | "isClockwise" => {
             let crate::chart::ChartKind::Pie(view) = &mut c.kind else {
