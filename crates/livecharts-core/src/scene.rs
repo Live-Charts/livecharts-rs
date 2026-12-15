@@ -250,6 +250,8 @@ pub struct Scene {
     pub style_paints: Vec<(String, PaintId)>,
     /// Collections run, for tests and the report.
     pub collections: u32,
+    /// Whether the chart's first population was taken as live (see [`Scene::wants_collection`]).
+    populated: bool,
 }
 
 impl Scene {
@@ -268,12 +270,23 @@ impl Scene {
         self.segments.add(s)
     }
 
-    /// Whether enough was allocated since the last collection for one to be worth it.
-    pub fn wants_collection(&self) -> bool {
+    /// Whether enough was allocated since the last collection for one to be worth it: more drawn objects than
+    /// were alive after it (and at least 256). The first time that holds, the objects are the chart's first
+    /// population (its load and first measure), which is all alive: they become the baseline instead of being
+    /// traced, so a chart's first frame never pays for a collection.
+    pub fn wants_collection(&mut self) -> bool {
         const MIN: usize = 256;
         let added = self.geoms.added + self.paints.added + self.segments.added;
         let live = self.geoms.live + self.paints.live + self.segments.live;
-        added > MIN && added > live - added.min(live)
+        let wants = added > MIN && added > live - added.min(live);
+        if wants && !self.populated {
+            self.populated = true;
+            self.geoms.added = 0;
+            self.paints.added = 0;
+            self.segments.added = 0;
+            return false;
+        }
+        wants
     }
 
     /// Mark and sweep: `roots` marks what the chart holds; everything those objects reach is kept, the rest freed.
@@ -348,6 +361,14 @@ mod tests {
     fn a_collection_waits_for_enough_garbage() {
         let mut sc = Scene::default();
         for _ in 0..256 {
+            sc.geom(Kind::Rect);
+        }
+        assert!(!sc.wants_collection());
+        // the first population is taken as alive, not traced
+        sc.geom(Kind::Rect);
+        assert!(!sc.wants_collection());
+        // then a collection waits until more than the 257 alive were allocated
+        for _ in 0..257 {
             sc.geom(Kind::Rect);
         }
         assert!(!sc.wants_collection());
