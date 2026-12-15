@@ -590,7 +590,7 @@ impl Series {
             vm.dset(DProp::StartAngle, layout.start_angle);
             vm.dset(DProp::SweepAngle, layout.sweep_angle);
             vm.dset(DProp::CornerRadius, c.corner_radius);
-            vm.doughnut.as_deref_mut().unwrap().inverted_corner_radius = self.pie().inverted_corner_radius;
+            vm.doughnut_mut().unwrap().inverted_corner_radius = self.pie().inverted_corner_radius;
             vm.remove_on_completed = false;
 
             let point = &mut sc.points[pid];
