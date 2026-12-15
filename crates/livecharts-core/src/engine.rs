@@ -58,6 +58,10 @@ impl<T> Table<T> {
     pub fn len(&self) -> usize {
         self.items.len()
     }
+    /// Drops every object; the handles stay unused (the next insert still gets a new one).
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -273,6 +277,14 @@ impl Engine {
     /// Measure statistics of a chart: (time in measures, ms; throttled measures run; measures started).
     pub fn measure_stats(&mut self, h: usize) -> Result<(f64, i32, i32), Error> {
         self.chart(h).map(|c| (c.measure_ms, c.measure_count, c.measures))
+    }
+
+    /// Drops every document and chart, after a panic inside an engine call may have left one half updated (the FFI
+    /// edge, [`crate::with`]); keeps everything else, the handle counters included: a dropped chart's handle
+    /// addresses nothing, never a chart loaded later.
+    pub fn drop_documents(&mut self) {
+        self.documents.clear();
+        self.charts.clear();
     }
 
     /// Drops every document and chart (and with them their text caches); keeps the host, the host functions and the

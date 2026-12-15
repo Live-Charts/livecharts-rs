@@ -1,0 +1,162 @@
+# Architecture
+
+livecharts-rs ports LiveCharts (C#) to Rust and is checked against it float for float (PLAN.md, conformance/).
+Steps 1 to 4 ported the cartesian chart 1:1, with LiveCharts' object graph kept as shared `Rc<RefCell<…>>` objects.
+Step 4b redesigned the core once, the Rust way. The frames it records did not change: every suite that passed
+before still passes, bit for bit. This document describes the design after 4b. Steps 5 to 13 port the rest of
+LiveCharts onto it.
+
+## The shape of it
+
+```
+host (wasm page, native app, the conformance runner)
+  │  messages in: load, resize, measure, apply, pointer, clock, remove
+  ▼
+api (the FFI edge: one Engine per thread, try_borrow guard, catch_unwind)
+  ▼
+Engine ─ documents (handle table) ─ the spec ids of their objects
+       ─ charts (handle table) ─ Chart ─ axes, series, sections, legend, tooltip, title, theme
+       │                               └ ChartState ─ Scene ─ arenas: geometries, paints, segments, points
+       │                                                    ─ text backend (caches), style paints, keys, time
+       ─ host (Rc<dyn Host>: text measurement, clocks)   ─ host functions (Functions)
+       ─ clock (motion::Clock)                           ─ recorder (buffer v2 frames)
+  ▲
+  │  state out: frames, handles, events, errors
+```
+
+## Single ownership
+
+`Engine` (crates/livecharts-core/src/engine.rs) is a plain value that owns everything. A Rust host holds one and
+calls its methods. Documents and charts live in handle tables. A handle is never reused, so a handle kept after its
+object was removed addresses nothing, never another object (spec/CAPI.md asks this of the C API's handles). A
+removed chart frees its table entry, and with it everything the chart owns.
+
+Each chart owns a `Scene` (scene.rs): the arenas of its geometries, paints, segments and points. The rest of the
+engine holds small `Copy` ids (`GeomId`, `PaintId`, `SegmentId`, `PointId`) where the C# code holds references. An
+id is a slot index plus the slot's generation. A freed slot gets a new generation, so a stale id never reads
+another object: it panics, as an access to a disposed object would fail (and the panic boundary below turns that
+into an error). Objects are boxed in their slots, so growing a table moves 16 bytes per object, not a 1 KB
+geometry. A series owns its entities in its own arena (`EntityId`).
+
+Every object is changed through `&mut`, and the borrow checker, not a runtime borrow, keeps the engine consistent:
+no `RefCell` or `Cell` is left in the chart model.
+
+**Lifetime is reachability**, as under the .NET garbage collector that LiveCharts relies on. A geometry removed from
+its point can still be fading out in a paint; a hovered point outlives its series' removal. `Chart::trace` marks
+what the chart reaches: the canvas zones and each paint's geometry set; every geometry's paints, children, content,
+shape and segments; the series' paints, paths and points (their visuals, labels and segments); the axes' visuals,
+paints and deleting lists; the sections, the title, the draw margin frame, the legend, the tooltip, the theme paints,
+the hovered points and the style-paint cache. The scene frees the rest (`Scene::collect`, mark and sweep).
+
+- **When it runs:** at the end of an engine call, when the scene allocated more objects since the last collection
+  than were alive after it (at least 256). Drawn objects and points count apart. A chart that only animates never
+  collects.
+- **The first population** (a chart's load and first measure) becomes the baseline instead of being traced, because
+  everything a fresh chart made is alive.
+- **Removing a chart** drops its scene, and everything in it, at once.
+- **GC stress** (`LVC_GC_STRESS=1`, `api::set_gc_stress`) collects after every engine call. CI runs the conformance
+  suite a second time under it. Every suite passes, which shows the roots are complete for what the suites exercise.
+
+### What is still shared, and why
+
+`conformance ownership` counts these, and CI shows the counts in every pull request. After 4b: 52 `Rc`, 5 `RefCell`,
+0 `Cell`, 0 `Weak`, 2 `thread_local!`. Every remaining `Rc` is an immutable value with several owners, and its
+declaration says so:
+
+| `Rc` of | shared by | why not a value |
+|---|---|---|
+| `dyn Host` | the engine and every chart's text backend | one host per engine; its methods take `&self` |
+| `Typeface`, shaped advances, `BlobArray` | the text caches and the labels that drew them | interned or cached results, never changed |
+| `Template`, labelers, named labels | an axis and the tooltips that read its labels | parsed once; cloned on every tooltip read otherwise |
+| host functions (`dyn Fn`) | the registry and the specs bound to them | a spec keeps the function it loaded with |
+| `str` in expression values | expression results | immutable strings |
+
+The five `RefCell` uses and the two `thread_local!`s are at the FFI edge: the engine of `api` (lib.rs) and the
+wasm exports' output buffers. Two process-wide statics remain, both read-only or pure:
+the star's path commands and bounds (`OnceLock`, built once), and the last ExponentialOut input and value (one
+`AtomicU64` caching a pure function, so any pair it holds is correct, from any thread).
+
+## Messages in, state out
+
+A host sends messages and reads state back. During an engine call, nothing calls into the engine:
+
+- **Host functions** (`"@name"` in a spec) get only immutable inputs (`functions::Args`: the label's or point's
+  names), never the engine.
+- **The host** answers text measurement and clocks through `&self` methods.
+- **For Rust callers, re-entrancy is impossible by construction:** an engine call holds `&mut Engine`, which a host
+  closure cannot borrow again.
+- **At the FFI edge**, `api::with` uses `try_borrow_mut`, so a nested call (a host function that calls an `lvc_*`
+  export) gets "the engine is busy" instead of a second borrow. The step-3 re-entrancy tests check this.
+
+## Motion and the clock
+
+The engine owns the clock (`motion::Clock`): a controlled time in milliseconds, or a stopwatch over the host's real
+time. Each engine call reads it once (`motion::Time`) and hands it to every chart's scene; the arenas pass it to the
+objects they lend out (`scene::Timed`). `Motion::get` and `Motion::set` (LiveCharts' MotionProperty) are pure
+functions of the motion's state and that time; nothing reads a global per property. LiveCharts' per-property
+semantics are unchanged: on the controlled clock every property read of a frame already saw the same millisecond.
+The expressions' `now()` takes the same reading.
+
+The C# `Animation` objects that an element's properties reference are the element's own small table
+(`motion::Transitions`). Each property keeps a one-byte index into it, and each easing carries its parameters. When
+every property gets the same transition, the table is reset to that one entry; a partial animate reuses a slot no
+property points to. A table therefore never holds more entries than its object has properties, and it is freed with
+the object. The interned, ever-growing easing table of step 1 is gone; the leak test's `stream/delays` case keeps
+changing per-point delays and returns to its baseline. EaseOut's lookup table is built at compile time.
+
+## Allocations
+
+A frame reuses its buffers: a series keeps its measure buffers (fetched points, null-gap runs, the spline), the
+canvas keeps its frame lists, and vector paths are written in place in the recording. Axis labels are measured
+without building their blobs, and the default labeler formats on the stack. perf/Lines.10k allocates 6.7 KB per
+frame (4.16 MB at step 4) and keeps 1.1 MB more between frames for those buffers.
+
+## No panic crosses the API
+
+- **Native:** `api::with` runs every engine call under `catch_unwind`. A panic comes back as the error "the engine
+  panicked: <message> (every document was dropped; load again)". The engine drops every document and chart, because
+  a panic can leave a chart half updated. It keeps the host, the host functions, the clock and the handle counters:
+  old handles fail like any unknown handle, and the next load works. Every `lvc_*` export also guards its own code
+  and returns its usual error status (-1 with the message in `lvc_text`, `{"ok":false,…}` for `lvc_apply`).
+  Unwinding needs `panic = "unwind"`: the `native` profile builds the exports as a C library that way, while
+  `release` (wasm) stays `abort` for size.
+- **wasm32** cannot unwind on stable Rust. A panic hook writes the message into a fixed buffer, without allocating,
+  before the trap (`lvc_panic_text`). The JS glue calls every export through a wrapper that catches the
+  `WebAssembly.RuntimeError`, returns the export's error status with the recorded message, and marks the instance
+  dead, so later calls fail the same way instead of entering a broken engine.
+
+spec/CAPI.md describes the statuses.
+
+## Where LiveCharts' quirks live
+
+The port copies LiveCharts' quirks while the oracle encodes them (each is described where the code copies it, with
+the C# names). 4b moved none of them out of the code that copies them. It moved these pieces of state, without
+changing any output:
+
+| quirk or state | before 4b | now |
+|---|---|---|
+| object identities for native objects (shaders, filters) | a thread-local id counter | a per-scene counter (`scene::Keys`); separator and point ids per axis and per series |
+| "a gradient paint is alive" (recorder matrix tracking) | a thread-local count | a per-scene count, lowered when a collection frees the paint |
+| PointStyles.s_paints, process-wide in the oracle | a thread-local cache | per chart (`Scene::style_paints`): its SKPaint takes its style at first use, so a color used as a fill in one chart and a stroke in another could differ; the oracle's specs only fill |
+| ChartPoint.Empty | a new point per fetch | one per series, never changed |
+| the spline's stack reads | once per window | once per point before the curve, the same values |
+| a point's end of life | its last `Rc` dropping | the scene's next collection |
+| `now()` under a controlled clock (epoch + clock, the oracle's `HostEngine.SetClock`) | `motion.rs` thread-locals | `motion::Time::now_ticks` |
+| the real-time stopwatch | started at the process's first property read | started at an engine's first call |
+| EaseOut's table | built lazily (as the C# `Lazy`) | built at compile time, bit for bit the same |
+
+Quirks 4b left as they are: a reused `RectangleHoverArea` keeps its suggested location; a series removed while
+hovered is found by index in the hover cleanup, so it can find a different series (the point id itself stays
+valid); the rest are listed in the pull requests of steps 1 to 4.
+
+## How the redesign is checked
+
+- **Conformance:** every suite outside conformance/expected-unsupported.tsv passes, bit for bit, with and without GC
+  stress, and so does the formatting table.
+- **The leak test** (`conformance leak`): each benchmarked spec is loaded, updated and removed repeatedly on one
+  engine, and four long-lived charts keep changing (data, series, pointer, per-point delays). The live heap must
+  return to its baseline, byte for byte. conformance/expected-leaks.tsv is empty.
+- **The report's fourth table** shows the ownership counts and the leak test, base vs head.
+- **Unit tests** cover the arenas, the collector's trigger, the clock, the transitions table, the handle tables,
+  re-entrancy and the panic boundary. A node test (crates/livecharts-wasm/test-glue) traps the wasm engine through
+  the glue.

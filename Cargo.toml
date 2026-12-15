@@ -9,13 +9,21 @@ license = "MIT"
 repository = "https://github.com/Live-Charts/livecharts-rs"
 publish = false
 
-# the wasm engine: small, as the spike's slice was built
+# the wasm engine: small, as the spike's slice was built. panic = "abort": wasm32-unknown-unknown cannot unwind on
+# stable Rust, so a panic traps the instance after the exports' panic hook recorded its message (spec/CAPI.md)
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# the engine as a native library (the lvc_* exports in a cdylib, for a C host): full speed, and panic = "unwind" so
+# that the exports catch a panic and return an error status instead of aborting the host process (spec/CAPI.md)
+[profile.native]
+inherits = "release"
+opt-level = 3
+panic = "unwind"
 
 # the conformance runner and the benchmark: the engine at full speed (opt-level 3), same arithmetic
 [profile.bench-native]

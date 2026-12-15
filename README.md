@@ -44,6 +44,7 @@ The layout fills in as the first pull requests land.
 | path | what |
 |---|---|
 | `PLAN.md` | the porting roadmap, as a sequence of stacked pull requests |
+| `ARCHITECTURE.md` | the engine's design: one owner, per-chart arenas, messages in and state out, the panic boundary |
 | `spec/` | the contracts: the JSON spec and its schema, the drawing-command buffer, the C API |
 | `corpus/` | the conformance corpus: the test specs |
 | `oracle/` | the C# oracle that produces the references from LiveCharts itself |

@@ -13,3 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 livecharts-core = { path = "../livecharts-core" }
+
+[features]
+# test-only: the lvc_test_panic export, which panics inside an engine call (the glue's trap test, CI's rust job)
+panic-test = []

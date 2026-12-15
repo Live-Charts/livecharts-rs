@@ -1,0 +1,52 @@
+// What a panic in the wasm engine does through web/lvc-rust-glue.js: the panic traps the instance, the export
+// returns its error status with the panic's message as lvc_text, and every later call fails the same way without
+// entering the instance. Needs the engine built with the test-only export (feature panic-test):
+//   cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm --features panic-test --target-dir target/panic-test
+//   node crates/livecharts-wasm/test-glue/trap.mjs target/panic-test/wasm32-unknown-unknown/release/livecharts_wasm.wasm
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const wasm = process.argv[2];
+const glue = fileURLToPath(new URL('../web/lvc-rust-glue.js', import.meta.url));
+const errors = [];
+const M = (globalThis.Module = {
+  locateFile: () => wasm,
+  printErr: s => errors.push(s),
+  lvcText: { defaultFamily: () => 'sans-serif', metrics: () => [10, -8, 2, 0, 0], shape: () => [], hasFamily: () => false },
+});
+globalThis.fetch = async url =>
+  new Response(readFileSync(url), { headers: { 'content-type': 'application/wasm' } });
+await new Promise((resolve, reject) => {
+  M.onRuntimeInitialized = resolve;
+  setTimeout(() => reject(new Error('the engine did not load')), 10000);
+  vm.runInThisContext(readFileSync(glue, 'utf8'), { filename: glue });
+});
+
+const text = n => String.fromCharCode(...M.HEAPU16.subarray(M._lvc_text() >> 1, (M._lvc_text() >> 1) + n));
+const apply = json => {
+  const p = M._lvc_alloc(json.length * 2);
+  for (let i = 0; i < json.length; i++) M.HEAPU16[(p >> 1) + i] = json.charCodeAt(i);
+  return text(M._lvc_apply(0, p, json.length));
+};
+
+// a live engine
+assert.equal(M._lvc_clock(0), 0);
+assert.equal(M._lvc_panic_length(), -1);
+assert.equal(JSON.parse(apply('{"op": "clear", "target": "x"}')).ok, false);
+
+// the panic: the export's error status, the message (with where it happened), one printErr
+assert.equal(M._lvc_test_panic(), -1);
+const message = text(M._lvc_text_length());
+assert.match(message, /^the engine panicked: a test panic \(at .*lib\.rs:\d+:\d+\) \(the engine stopped; reload the page\)$/);
+assert.deepEqual(errors, ['lvc-rust-glue: ' + message]);
+
+// the instance is dead: every later call fails the same way, and apply reports it as its JSON result
+assert.equal(M._lvc_clock(0), -1);
+assert.equal(text(M._lvc_text_length()), message);
+assert.equal(M._lvc_load(0, 0, 0), -1);
+assert.equal(M._lvc_pending(), 0);
+assert.deepEqual(JSON.parse(apply('{"op": "clear", "target": "x"}')), { ok: false, error: message });
+assert.equal(errors.length, 1);
+console.log('the glue turns a wasm panic into an error status: ok');

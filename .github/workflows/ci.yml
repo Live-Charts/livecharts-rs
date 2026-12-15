@@ -132,6 +132,14 @@ jobs:
       - name: wasm build
         run: cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm
 
+      - name: native library build (profile native, panic = unwind)
+        run: cargo build --profile native -p livecharts-wasm
+
+      - name: a wasm panic through the glue (test-only export; the export returns an error, the instance is dead)
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p livecharts-wasm --features panic-test --target-dir target/panic-test
+          node crates/livecharts-wasm/test-glue/trap.mjs target/panic-test/wasm32-unknown-unknown/release/livecharts_wasm.wasm
+
   conformance:
     needs: oracle
     runs-on: ubuntu-24.04
