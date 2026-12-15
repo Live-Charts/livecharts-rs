@@ -12,7 +12,7 @@ use crate::json::Json;
 use crate::motion::{Anim, Color, Easing, Pt};
 use crate::netset::{FastMap, NetMap};
 use crate::scene::{Arena, GeomId, Id, Marker, PaintId, Scene, SegmentId};
-use std::rc::Rc;
+use crate::template::Template;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SeriesKind {
@@ -504,11 +504,10 @@ pub struct Series {
     pub data_labels_padding: crate::motion::Padding,
     pub data_labels_max_width: f64,
     pub data_labels_position: LabelsPosition,
-    /// The templates are `Rc`: immutable once parsed, shared with the "set" operations that copy them.
-    pub data_labels_formatter: Option<Rc<crate::template::Template>>,
+    pub data_labels_formatter: Option<Template>,
     pub data_labels_translate: Option<(f32, f32)>,
     /// The spec's "pointStyle": visual property -> template, applied when a point is measured.
-    pub point_style: Vec<(String, Rc<crate::template::Template>)>,
+    pub point_style: Vec<(String, Template)>,
     pub spec_id: Option<String>,
     /// The spec's "key": the field that identifies an item across a "set" of the values.
     pub key: Option<String>,
@@ -537,8 +536,8 @@ pub struct Series {
     pub spec_states: Option<Vec<SpecState>>,
     spec_states_registered: bool,
     /// XToolTipLabelFormatter / YToolTipLabelFormatter (the spec's templates).
-    pub x_tooltip_formatter: Option<Rc<crate::template::Template>>,
-    pub y_tooltip_formatter: Option<Rc<crate::template::Template>>,
+    pub x_tooltip_formatter: Option<Template>,
+    pub y_tooltip_formatter: Option<Template>,
     pub miniature_shape_size: f64,
     pub miniature_stroke_thickness: f64,
     // paints

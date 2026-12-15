@@ -1038,7 +1038,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "yToolTipLabelFormatter" | "xToolTipLabelFormatter" => {
                 let t = x.as_str().ok_or_else(|| format!("'{k}' must be a template"))?;
                 let names = crate::series::POINT_NAMES;
-                let t = Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                let t = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
                 if k.starts_with('y') {
                     s.y_tooltip_formatter = t;
                     "yToolTipLabelFormatter"
@@ -1192,8 +1192,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
             "dataLabelsFormatter" => {
                 let t = x.as_str().ok_or("'dataLabelsFormatter' must be a template")?;
                 let names = crate::series::POINT_NAMES;
-                s.data_labels_formatter =
-                    Some(Rc::new(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?));
+                s.data_labels_formatter = Some(Template::parse_with(t, &names, Some(crate::template::Kind::Num))?);
                 "dataLabelsFormatter"
             }
             "pointStyle" => {
@@ -1204,7 +1203,7 @@ fn series_props(sc: &mut Scene, s: &mut Series, v: &Json) -> R<()> {
                     }
                     let t = t.as_str().ok_or("a pointStyle entry must be a template")?;
                     let names = crate::series::POINT_NAMES;
-                    s.point_style.push((name.clone(), Rc::new(Template::parse_with(t, &names, None)?)));
+                    s.point_style.push((name.clone(), Template::parse_with(t, &names, None)?));
                 }
                 continue;
             }
