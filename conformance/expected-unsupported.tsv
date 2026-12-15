@@ -3,9 +3,6 @@
 # suite starts passing (remove it here: the pull request shows the progress). Suites the oracle skips
 # (oracle/skip.tsv) are not listed.
 
-animation/General.DrawOnCanvas	settled
-animation/General.DrawOnCanvas	hover
-animation/General.DrawOnCanvas	anim
 animation/Pies.AngularGauge	settled
 animation/Pies.AngularGauge	hover
 animation/Pies.AngularGauge	anim
@@ -18,18 +15,12 @@ samples/Axes.MatchScale	anim
 samples/Axes.Shared	settled
 samples/Axes.Shared	hover
 samples/Axes.Shared	anim
-samples/General.DrawOnCanvas	settled
-samples/General.DrawOnCanvas	hover
-samples/General.DrawOnCanvas	anim
 samples/General.Scrollable	settled
 samples/General.Scrollable	hover
 samples/General.Scrollable	anim
 samples/General.TemplatedTooltips	settled
 samples/General.TemplatedTooltips	hover
 samples/General.TemplatedTooltips	anim
-samples/General.VisualElements	settled
-samples/General.VisualElements	hover
-samples/General.VisualElements	anim
 samples/Pies.AngularGauge	settled
 samples/Pies.AngularGauge	hover
 samples/Pies.AngularGauge	anim
