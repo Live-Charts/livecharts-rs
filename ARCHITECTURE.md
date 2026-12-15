@@ -108,7 +108,9 @@ in, state out rule:
   `HoveredPointsChanged` after the hover states changed and before the tooltip shows, and a handler can restyle the
   points the tooltip then reads; so the hover pipeline is `Chart::hover_enter` (states, the event) and
   `Chart::hover_show` (the tooltip), and the engine dispatches in between. A measure is `Chart::measure` (the layout),
-  then the open tooltip's hover pipeline, then `Chart::measured` (`UpdateStarted`). The pointer handlers return before
+  then the open tooltip's hover pipeline, then `Chart::measured` (`UpdateStarted`). A pointer leave is
+  `Chart::pointer_leave` (its `HoveredPointsChanged`) and `Chart::pointer_left` (the points leave, the tooltip closes).
+  The pointer handlers return before
   the hover they request, and the spec's pointer events (`pointerDown`, `pointerMove`, `pointerUp`) are raised last,
   as the oracle's `Runtime.Pointer` does after the chart's own handlers.
 - **The host reads events after the call**: `Engine::events` (the wasm `lvc_events` export) drains the outbox. A host
