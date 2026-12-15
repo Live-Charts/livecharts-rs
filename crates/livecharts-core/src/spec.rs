@@ -76,6 +76,7 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
             let allowed: &[&str] = match kind {
                 "solid" => &["type", "color", "strokeThickness", "strokeCap", "pathEffect", "fontFamily"],
                 "linearGradient" => &["type", "stops", "start", "end", "strokeThickness", "strokeCap"],
+                "radialGradient" => &["type", "stops", "center", "radius", "strokeThickness", "strokeCap"],
                 _ => return Err(format!("'{what}': '{kind}' paints are not in the Rust port yet")),
             };
             for (k, _) in obj(v)? {
@@ -83,8 +84,8 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
                     return Err(format!("'{what}': paint property '{k}' is not in the Rust port yet"));
                 }
             }
-            if kind == "linearGradient" {
-                let stops = v.get("stops").and_then(|x| x.as_arr()).ok_or("a linear gradient needs \"stops\"")?;
+            if kind == "linearGradient" || kind == "radialGradient" {
+                let stops = v.get("stops").and_then(|x| x.as_arr()).ok_or("a gradient needs \"stops\"")?;
                 let stops = stops
                     .iter()
                     .map(|c| c.as_str().ok_or_else(|| "a stop must be a color".to_string()).and_then(parse_color))
@@ -99,7 +100,26 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
                         }
                     }
                 };
-                gradient = Some((stops, point("start", (0.0, 0.5))?, point("end", (1.0, 0.5))?));
+                gradient = Some(if kind == "linearGradient" {
+                    crate::drawing::Gradient {
+                        stops,
+                        shape: crate::drawing::GradientShape::Linear {
+                            start: point("start", (0.0, 0.5))?,
+                            end: point("end", (1.0, 0.5))?,
+                        },
+                        tile: 0, // SKShaderTileMode.Clamp
+                    }
+                } else {
+                    let radius = match v.get("radius") {
+                        Some(r) => num(r, "radius")? as f32,
+                        None => 0.5,
+                    };
+                    crate::drawing::Gradient {
+                        stops,
+                        shape: crate::drawing::GradientShape::Radial { center: point("center", (0.5, 0.5))?, radius },
+                        tile: 0,
+                    }
+                });
             }
             let c = match v.get("color") {
                 Some(Json::Str(s)) => parse_color(s)?,
@@ -115,8 +135,15 @@ fn paint(sc: &mut Scene, v: &Json, style: u8, what: &str) -> R<Option<PaintId>> 
     };
     let mut p = match gradient {
         None => crate::drawing::Paint::solid(color, thickness),
-        Some((stops, start, end)) => {
-            let mut p = crate::drawing::Paint::linear_gradient(stops, start, end, 0); // SKShaderTileMode.Clamp
+        Some(g) => {
+            let mut p = match g.shape {
+                crate::drawing::GradientShape::Linear { start, end } => {
+                    crate::drawing::Paint::linear_gradient(g.stops, start, end, g.tile)
+                }
+                crate::drawing::GradientShape::Radial { center, radius } => {
+                    crate::drawing::Paint::radial_gradient(g.stops, center, radius, g.tile)
+                }
+            };
             p.stroke_thickness.set(thickness, p.now, &p.transitions, &mut p.valid);
             p
         }

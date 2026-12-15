@@ -19,6 +19,7 @@ pub mod op {
     pub const CLEAR: f32 = 12.0;
     pub const PAINT: f32 = 20.0;
     pub const LINEAR_GRADIENT: f32 = 30.0;
+    pub const RADIAL_GRADIENT: f32 = 31.0;
     pub const BLEND_COLOR_FILTER: f32 = 32.0;
     pub const DROP_SHADOW_FILTER: f32 = 33.0;
     pub const DASH_EFFECT: f32 = 36.0;
@@ -497,6 +498,22 @@ impl Recorder {
         self.next_id += 1;
         self.objects.insert(key, id);
         self.add(&[op::LINEAR_GRADIENT, id as f32, start.0, start.1, end.0, end.1, tile as f32, colors.len() as f32]);
+        for c in colors {
+            self.add(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+        }
+        self.data.push(0.0); // no positions
+        id as i32
+    }
+
+    /// SKShader.CreateRadialGradient (no positions): defined once per frame by the shader object (`key`).
+    pub fn radial_gradient(&mut self, key: u32, center: (f32, f32), radius: f32, colors: &[Color], tile: u8) -> i32 {
+        if let Some(&id) = self.objects.get(&key) {
+            return id as i32;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.insert(key, id);
+        self.add(&[op::RADIAL_GRADIENT, id as f32, center.0, center.1, radius, tile as f32, colors.len() as f32]);
         for c in colors {
             self.add(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
         }

@@ -1166,13 +1166,21 @@ impl crate::motion::Lerp for Option<Shadow> {
     }
 }
 
-/// LinearGradientPaint's stops and points (relative to the clip bounds).
+/// LinearGradientPaint's or RadialGradientPaint's stops and geometry (relative to the clip bounds).
 pub struct Gradient {
     pub stops: Vec<Color>,
-    pub start: (f32, f32),
-    pub end: (f32, f32),
+    pub shape: GradientShape,
     /// SKShaderTileMode.
     pub tile: u8,
+}
+
+/// Where a gradient goes, in fractions of the canvas' local clip bounds.
+#[derive(Clone, Copy)]
+pub enum GradientShape {
+    /// LinearGradientPaint: from start to end.
+    Linear { start: (f32, f32), end: (f32, f32) },
+    /// RadialGradientPaint: the center, and the radius in fractions of the clip's smaller side.
+    Radial { center: (f32, f32), radius: f32 },
 }
 
 /// DashEffect (SkiaSharpView's PathEffect): the dash intervals and the phase.
@@ -1263,7 +1271,14 @@ impl Paint {
     /// LinearGradientPaint(stops, start, end): the SKPaint's color is the default black.
     pub fn linear_gradient(stops: Vec<Color>, start: (f32, f32), end: (f32, f32), tile: u8) -> Paint {
         let mut p = Paint::base(Color::rgba(0, 0, 0, 255), 1.0);
-        p.gradient = Some(Gradient { stops, start, end, tile });
+        p.gradient = Some(Gradient { stops, shape: GradientShape::Linear { start, end }, tile });
+        p
+    }
+
+    /// RadialGradientPaint(stops, center, radius): the SKPaint's color is the default black.
+    pub fn radial_gradient(stops: Vec<Color>, center: (f32, f32), radius: f32, tile: u8) -> Paint {
+        let mut p = Paint::base(Color::rgba(0, 0, 0, 255), 1.0);
+        p.gradient = Some(Gradient { stops, shape: GradientShape::Radial { center, radius }, tile });
         p
     }
 
@@ -1353,11 +1368,23 @@ impl Paint {
             let shader = match self.shader {
                 Some((key, built, start, end)) if built == clip => (key, start, end),
                 _ => {
-                    let (xf, yf) = (clip[0], clip[1]);
-                    let xt = xf + (clip[2] - clip[0]);
-                    let yt = yf + (clip[3] - clip[1]);
-                    let start = (xf + (xt - xf) * g.start.0, yf + (yt - yf) * g.start.1);
-                    let end = (xf + (xt - xf) * g.end.0, yf + (yt - yf) * g.end.1);
+                    let (start, end) = match g.shape {
+                        GradientShape::Linear { start, end } => {
+                            let (xf, yf) = (clip[0], clip[1]);
+                            let xt = xf + (clip[2] - clip[0]);
+                            let yt = yf + (clip[3] - clip[1]);
+                            (
+                                (xf + (xt - xf) * start.0, yf + (yt - yf) * start.1),
+                                (xf + (xt - xf) * end.0, yf + (yt - yf) * end.1),
+                            )
+                        }
+                        // RadialGradientPaint.GetShader: (center, (radius, 0))
+                        GradientShape::Radial { center, radius } => {
+                            let (w, h) = (clip[2] - clip[0], clip[3] - clip[1]);
+                            let c = (clip[0] + center.0 * w, clip[1] + center.1 * h);
+                            (c, ((if w < h { w } else { h }) * radius, 0.0))
+                        }
+                    };
                     let key = keys.take();
                     self.shader = Some((key, clip, start, end));
                     (key, start, end)
@@ -1441,7 +1468,10 @@ impl Paint {
         let s = self.skia.unwrap();
         // CommandBuffer.UsePaint: the shader, the color filter, the image filter, the path effect
         let shader = match (s.shader, &self.gradient) {
-            (Some((key, start, end)), Some(g)) => rec.linear_gradient(key, start, end, &g.stops, g.tile),
+            (Some((key, a, b)), Some(g)) => match g.shape {
+                GradientShape::Linear { .. } => rec.linear_gradient(key, a, b, &g.stops, g.tile),
+                GradientShape::Radial { .. } => rec.radial_gradient(key, a, b.0, &g.stops, g.tile),
+            },
             _ => -1,
         };
         let color_filter = match s.color_filter {
