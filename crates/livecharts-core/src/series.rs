@@ -783,6 +783,7 @@ impl Series {
     }
 
     /// Series.OnPointMeasured with the spec's "pointAnimation" handler: the visual takes the point's transition.
+    /// OnPointMeasured: the spec's pointAnimation (callers check that there is one).
     fn on_point_measured(&self, point: &Point) {
         let Some(pa) = &self.point_animation else { return };
         let Some(g) = point.visual.borrow().clone() else { return };
@@ -999,7 +1000,9 @@ impl Series {
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
                 cleanup.clean(&point);
-                self.on_point_measured(&point);
+                if self.point_animation.is_some() {
+                    self.on_point_measured(&point);
+                }
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -1257,7 +1260,9 @@ impl Series {
                 g.set_height(gs);
                 g.remove_on_completed.set(false);
                 cleanup.clean(point);
-                self.on_point_measured(point);
+                if self.point_animation.is_some() {
+                    self.on_point_measured(point);
+                }
                 previous_primary = py + s;
                 previous_secondary = px;
             }
@@ -1377,7 +1382,9 @@ impl Series {
             visual.set_border_radius(Pt::new(rx, ry));
             visual.remove_on_completed.set(false);
             cleanup.clean(&point);
-            self.on_point_measured(&point);
+            if self.point_animation.is_some() {
+                self.on_point_measured(&point);
+            }
         }
         self.collect_points(cleanup, &primary_scale, &secondary_scale);
     }
@@ -1469,7 +1476,9 @@ impl Series {
             visual.set_height(gs);
             visual.remove_on_completed.set(false);
             cleanup.clean(&point);
-            self.on_point_measured(&point);
+            if self.point_animation.is_some() {
+                self.on_point_measured(&point);
+            }
         }
         self.collect_points(cleanup, &y_scale, &x_scale);
     }
