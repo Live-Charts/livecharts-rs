@@ -173,8 +173,15 @@ pub const SANKEY_STREAM: &str = r##"{"id": "chart", "chart": "sankey", "series":
         {"source": "mid", "target": "x", "weight": 6}, {"source": "mid", "target": "y", "weight": 2},
         {"source": "a", "target": "y", "weight": 1}]}]}"##;
 
+/// The map stream's chart: a globe (the world map the runner registers) with a heat land series and markers.
+pub const MAP_STREAM: &str = r##"{"id": "chart", "chart": "map", "mapProjection": "orthographic",
+    "series": [{"type": "heatLand", "id": "lands", "lands": [{"name": "usa", "value": 15}, {"name": "bra", "value": 9}]}],
+    "visualElements": [{"type": "geoVisual", "longitude": -74.0, "latitude": 40.71, "visual": {"type": "visual",
+        "element": {"type": "circleGeometry", "width": 14, "height": 14, "fill": "#FF5733",
+        "translateTransform": [-7, -7]}}}]}"##;
+
 /// The streams: (name, what a step does).
-pub const STREAMS: [(&str, &str); 14] = [
+pub const STREAMS: [(&str, &str); 15] = [
     ("stream/data", "a value appended to and the oldest removed from a line and a column series"),
     ("stream/series", "a scatter series added, drawn, then removed"),
     ("stream/hover", "the pointer moves over the chart (tooltips, hover states)"),
@@ -218,6 +225,12 @@ pub const STREAMS: [(&str, &str); 14] = [
          parent into a leaf and back, a treemap series added and removed, all while hovered",
     ),
     (
+        "stream/map",
+        "a globe's lands set (one land more, one less, a new value), its markers replaced (one added, one gone), a \
+         rotation to a new center run to its end one measure per validated frame, the pointer over the lands; the \
+         heat paints are new on every measure",
+    ),
+    (
         "stream/sankey",
         "a sankey's node with no links replaced, a node renamed, a sankey series with links added, one of its linked \
          nodes removed (its links leave the layout), then the series removed, all while hovered",
@@ -241,6 +254,7 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
             "stream/behaviors" => BEHAVIOR_STREAM,
             "stream/treemap" => TREEMAP_STREAM,
             "stream/sankey" => SANKEY_STREAM,
+            "stream/map" => MAP_STREAM,
             _ => STREAM,
         };
         let doc = api::load(spec, true)?;
@@ -478,6 +492,52 @@ pub fn stream(name: &str, checkpoints: usize) -> SpecLeak {
                         api::apply(doc, r#"{"op": "removeSeries", "target": "chart", "series": "extra"}"#)?;
                     }
                     api::pointer(h, 0, 40.0 + v as f32 * 90.0, 80.0 + (i % 5) as f32 * 110.0, 0.0)?;
+                    settle(&mut clock)?;
+                }
+                "stream/map" => {
+                    let lands = ["chn", "ind", "aus", "deu", "jpn"][i % 5];
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"{{"op": "set", "target": "lands", "path": "lands", "value": [{{"name": "usa", "value": {v}}},
+                                {{"name": "{lands}", "value": 12}}, {{"name": "bra", "value": 9}}]}}"#
+                        ),
+                    )?;
+                    let markers = if i % 2 == 0 {
+                        "[]".to_string()
+                    } else {
+                        format!(
+                            r##"[{{"type": "geoVisual", "longitude": {}, "latitude": 35.69, "visual": {{"type": "visual",
+                                "element": {{"type": "circleGeometry", "width": 14, "height": 14, "fill": "#FF5733"}}}}}},
+                               {{"type": "geoVisual", "longitude": -3.7, "latitude": 40.42, "visual": {{"type": "visual",
+                                "element": {{"type": "rectangleGeometry", "width": 8, "height": 8, "fill": "#3355FF"}}}}}}]"##,
+                            100.0 + v * 4.0
+                        )
+                    };
+                    api::apply(
+                        doc,
+                        &format!(r#"{{"op": "set", "target": "chart", "path": "visualElements", "value": {markers}}}"#),
+                    )?;
+                    api::apply(
+                        doc,
+                        &format!(
+                            r#"{{"op": "command", "target": "chart", "name": "rotateTo",
+                                "args": {{"longitude": {}, "latitude": {}, "durationMs": 300}}}}"#,
+                            -95.0 + v * 25.0,
+                            20.0 + v * 2.0
+                        ),
+                    )?;
+                    api::measure(h)?;
+                    // the rotation: a frame, then the forced measure it asks for, until it ends
+                    for _ in 0..20 {
+                        clock += 50.0;
+                        api::set_clock(clock).expect("the engine is idle");
+                        api::frame(h, |_| ())?;
+                        if api::forced(h)? {
+                            api::measure(h)?;
+                        }
+                    }
+                    api::pointer(h, 0, 300.0 + v as f32 * 30.0, 200.0 + (i % 2) as f32 * 100.0, 0.0)?;
                     settle(&mut clock)?;
                 }
                 "stream/behaviors" => {
