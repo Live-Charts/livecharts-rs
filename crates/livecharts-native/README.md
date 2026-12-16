@@ -110,4 +110,4 @@ int main(void)
 - `examples/png_diff.rs`: the painted PNGs against the oracle's, pixel by pixel.
 - `tests/builtin_text.rs`: the built-in text backend against the oracle's table (`LVC_TEXT_TABLE=<references>/text.json`).
 
-`.github/workflows/native.yml` runs them all on Linux and Windows. GitHub-hosted macOS runners are not available to this repository ("the configuration is not supported"), so macOS (arm64) is checked locally.
+`.github/workflows/native.yml` runs them all on Linux, macOS (arm64, the `macos-26` image) and Windows.
