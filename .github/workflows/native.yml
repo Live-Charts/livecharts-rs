@@ -1,7 +1,7 @@
 name: Native library
 
 # liblvc (crates/livecharts-native): the engine as a C library implementing spec/include/lvc.h, with the Skia painter
-# (crates/livecharts-skia) behind its "skia" feature. On Linux and Windows (macOS hosted runners are not available to this repository; the macOS build is checked locally):
+# (crates/livecharts-skia) behind its "skia" feature. On Linux, macOS (arm64) and Windows:
 # - the library built with and without the painter (profile native: panic = unwind), and their sizes;
 # - every function lvc.h declares exported (Linux), the header compiling as C89, C99 and C++;
 # - the whole conformance corpus through the C API: tests/c/conformance.c (C99, every engine call through lvc.h, text
@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [ubuntu-24.04, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:

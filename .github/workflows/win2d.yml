@@ -4,7 +4,7 @@ name: Win2D host
 # - the .NET bindings (hosts/dotnet/LiveChartsRs.Native) over liblvc built without the painter, checked by running
 #   the whole conformance corpus through them (hosts/dotnet/LiveChartsRs.Native.Conformance: every engine call
 #   through the bindings, text answered by the oracle's recorded table through ITextHost, every frame compared with
-#   the references bit for bit) and a few checks of the bindings themselves; on Windows and Linux;
+#   the references bit for bit) and a few checks of the bindings themselves; on Windows, Linux and macOS (arm64);
 # - the Win2D painter for buffer v2 (hosts/win2d/LiveChartsRs.Win2D), headless: a handful of specs rendered to PNG
 #   with a software (WARP) CanvasDevice, at scale 1 and 2, with DirectWrite text and with the oracle's text table;
 #   frames must be non-empty and repaint identically; the table-text PNGs are compared with the oracle's SkiaSharp
@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04]
+        os: [windows-2022, ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -136,7 +136,7 @@ jobs:
 
       - name: Sizes
         run: |
-          case "$RUNNER_OS" in Linux) dyn=liblvc.so ;; Windows) dyn=lvc.dll ;; esac
+          case "$RUNNER_OS" in Linux) dyn=liblvc.so ;; macOS) dyn=liblvc.dylib ;; Windows) dyn=lvc.dll ;; esac
           size() { wc -c < "$1" | tr -d ' '; }
           gz() { gzip -9c "$1" | wc -c | tr -d ' '; }
           {
