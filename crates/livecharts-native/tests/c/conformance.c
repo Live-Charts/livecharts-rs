@@ -332,6 +332,15 @@ static int record(run* r, lvc_chart* chart, const char* key)
     return 1;
 }
 
+/* How many updates were requested for the chart so far (the oracle counts the update throttler's calls). */
+static uint64_t update_requests(run* r, lvc_chart* chart)
+{
+    uint64_t count = 0;
+    lvc_status s = lvc_debug_update_requests(chart, &count);
+    if (s != LVC_OK) failf(r, "lvc_debug_update_requests", s);
+    return count;
+}
+
 static uint32_t pending(run* r, lvc_chart* chart)
 {
     uint32_t flags = 0;
@@ -517,6 +526,7 @@ static int stepped(run* r, lvc_document** doc)
     size_t next = 0, n = 0, i, j;
     lvc_chart** charts = NULL;
     long* fits;
+    uint64_t* calls;
     int ok = 1;
     char key[64];
     CHECK(r, lvc_set_clock(0));
@@ -525,19 +535,22 @@ static int stepped(run* r, lvc_document** doc)
         return 0;
     }
     fits = (long*)malloc((n ? n : 1) * sizeof(long));
+    calls = (uint64_t*)malloc((n ? n : 1) * sizeof(uint64_t));
     for (i = 0; i < n; i++) fits[i] = -1; /* when each chart's zoom fit is due */
     for (t = from; ok && t <= to; t += step) {
         for (i = 0; ok && i < n; i++) {
             if (fits[i] < 0 || fits[i] > t) continue;
             lvc_set_clock((double)fits[i]);
             fits[i] = -1;
+            for (j = 0; j < n; j++) calls[j] = update_requests(r, charts[j]);
             if (lvc_chart_zoom_fit(charts[i]) != LVC_OK) {
                 ok = failf(r, "lvc_chart_zoom_fit", LVC_ERR_UPDATE);
                 break;
             }
-            /* the updates the fit requested, in chart order */
+            /* the updates the fit requested, in chart order, as the oracle counts the update throttler's calls: an
+             * update still pending from an earlier measure (a shared axis' range) is not the fit's */
             for (j = 0; ok && j < n; j++) {
-                if ((pending(r, charts[j]) & LVC_PENDING_UPDATE) && lvc_chart_measure(charts[j]) != LVC_OK)
+                if (update_requests(r, charts[j]) != calls[j] && lvc_chart_measure(charts[j]) != LVC_OK)
                     ok = failf(r, "lvc_chart_measure", LVC_ERR_UPDATE);
             }
             drain(r);
@@ -583,6 +596,7 @@ static int stepped(run* r, lvc_document** doc)
         }
     }
     free(fits);
+    free(calls);
     free(charts);
     return ok;
 }
