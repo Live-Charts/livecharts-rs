@@ -1267,12 +1267,12 @@ impl Chart {
         }
         self.add_title_to_chart();
 
-        // the radius axes, then the angle axes: the padding, then AddVisual (an axis' scaler reads the other
-        // axes as they are when it is measured)
+        // the radius axes, then the angle axes. Every axis is padded before any is drawn: an axis reads the bounds
+        // of the other one (its scaler, and the radius labels go between two spokes of the angle axis)
         let n_radius = v.radius_axes.len();
-        for k in 0..(n_radius + v.angle_axes.len()) {
-            let (is_radius, i) = if k < n_radius { (true, k) } else { (false, k - n_radius) };
-            let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
+        let n_axes = n_radius + v.angle_axes.len();
+        for k in 0..n_axes {
+            let a = if k < n_radius { &mut v.radius_axes[k] } else { &mut v.angle_axes[k - n_radius] };
             if a.data_bounds.max == a.data_bounds.min {
                 let c = a.data_bounds.min * 0.3;
                 a.data_bounds.min -= c;
@@ -1294,26 +1294,35 @@ impl Chart {
                 a.data_bounds.max += p;
                 a.visible_data_bounds.max += p;
             }
-            if a.is_visible {
-                let scaler = if is_radius {
-                    PolarScaler::new(
+        }
+        // AddVisual
+        for k in 0..n_axes {
+            let (is_radius, i) = if k < n_radius { (true, k) } else { (false, k - n_radius) };
+            let is_visible = if is_radius { v.radius_axes[i].is_visible } else { v.angle_axes[i].is_visible };
+            if is_visible {
+                let (scaler, labels_angle) = if is_radius {
+                    let scaler = PolarScaler::new(
                         self.st.draw_margin_location,
                         self.st.draw_margin_size,
                         &v.angle_axes[0],
                         &v.radius_axes[i],
                         ctx,
-                    )
+                    );
+                    let angle =
+                        v.radius_axes[i].radius_labels_angle(&v.angle_axes[0], self.st.control_size, ctx, &scaler);
+                    (scaler, angle)
                 } else {
-                    PolarScaler::new(
+                    let scaler = PolarScaler::new(
                         self.st.draw_margin_location,
                         self.st.draw_margin_size,
                         &v.angle_axes[i],
                         &v.radius_axes[0],
                         ctx,
-                    )
+                    );
+                    (scaler, 0.0)
                 };
                 let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
-                a.invalidate(&mut self.st, ctx, &scaler);
+                a.invalidate(&mut self.st, ctx, &scaler, labels_angle);
                 // AddVisual: RemoveOldPaints, then the element is measured
                 a.remove_old_paints(&mut self.st);
                 let e = Element::Axis(a.uid);

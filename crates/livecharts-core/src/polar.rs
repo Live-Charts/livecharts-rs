@@ -319,7 +319,8 @@ impl PolarAxis {
             spec_id: None,
             name: None,
             name_text_size: 20.0,
-            labels_angle: 0.0,
+            // NaN: halfway between the first two spokes of the angle axis (radius_labels_angle)
+            labels_angle: f64::NAN,
             labeler: Labeler::Default,
             labels: None,
             min_step: 0.0,
@@ -495,7 +496,41 @@ impl PolarAxis {
 
     /// CorePolarAxis.Invalidate: the separators (lines from the center for an angle, circles for a radius) and
     /// their labels, on a white background.
-    pub fn invalidate(&mut self, st: &mut ChartState, ctx: PolarCtx, scaler: &PolarScaler) {
+    /// GetRadiusLabelsAngle: the angle in degrees of the line the radius labels are drawn along. LabelsAngle when it
+    /// is set, otherwise halfway between the first two spokes of the angle axis: a spoke is where the points of the
+    /// series and the angle labels are, the labels there would sit under the points and the last one on top of an
+    /// angle label. (Polar axes take no custom separators in the spec, so only the step's spokes are read.)
+    pub fn radius_labels_angle(
+        &self,
+        angle_axis: &PolarAxis,
+        control_size: (f32, f32),
+        ctx: PolarCtx,
+        scaler: &PolarScaler,
+    ) -> f64 {
+        if !self.labels_angle.is_nan() {
+            return self.labels_angle;
+        }
+        let min = angle_axis.min_limit.unwrap_or(angle_axis.visible_data_bounds.min);
+        let mut step = angle_axis.get_tick(control_size, ctx, None);
+        if step < angle_axis.min_step {
+            step = angle_axis.min_step;
+        }
+        if angle_axis.force_step_to_min {
+            step = angle_axis.min_step;
+        }
+        if step <= 0.0 {
+            return scaler.get_angle(min) as f64;
+        }
+        let mut first = (min / step).trunc() * step;
+        if first < min {
+            first += step;
+        }
+        let second = first + step;
+        scaler.get_angle((first + second) * 0.5) as f64
+    }
+
+    /// Invalidate. `labels_angle`: the radius labels' angle (radius_labels_angle), unused by an angle axis.
+    pub fn invalidate(&mut self, st: &mut ChartState, ctx: PolarCtx, scaler: &PolarScaler, labels_angle: f64) {
         let animation = self.animation(st);
         // GetTick, then the labeler (labels make the step at least 1), then MinStep and ForceStepToMin
         let labeler = self.actual_labeler();
@@ -527,7 +562,7 @@ impl PolarAxis {
             if angle {
                 scaler.to_pixels(v, scaler.max_radius)
             } else {
-                scaler.to_pixels_in_degrees(self.labels_angle, v)
+                scaler.to_pixels_in_degrees(labels_angle, v)
             }
         };
         let circle_radius = |l: (f32, f32)| (((l.0 - cx) as f64).powi(2) + ((l.1 - cy) as f64).powi(2)).sqrt() as f32;
