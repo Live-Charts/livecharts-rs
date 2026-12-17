@@ -2373,8 +2373,10 @@ impl Chart {
         let default = if self.is_map() { Color::rgba(0, 0, 0, 0) } else { Color::rgb(255, 255, 255) };
         let bg = self.background.unwrap_or(default);
         self.st.canvas.draw_frame(&mut self.st.scene, rec, bg);
-        // GeoMapChart.OnCanvasValidatedForRotation: a validated frame while the globe rotates asks for a forced update
-        if self.st.canvas.valid && self.loaded {
+        // GeoMapChart.OnCanvasFrameDrawnForRotation: every drawn frame (not only the ones that leave the canvas valid:
+        // another running animation would hold the rotation until it settles) asks for a forced update while the
+        // globe rotates; a pending update already serves the request (one queued measure)
+        if self.loaded {
             if let ChartKind::Map(v) = &self.kind {
                 if v.rotating() {
                     self.pending = true;
