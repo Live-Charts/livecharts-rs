@@ -307,10 +307,13 @@ internal static class Program
                     if (fits[i] < 0 || fits[i] > t) continue;
                     Lvc.SetClock(fits[i]);
                     fits[i] = -1;
+                    var calls = new ulong[charts.Count];
+                    for (var k = 0; k < charts.Count; k++) calls[k] = charts[k].DebugUpdateRequests;
                     charts[i].ZoomFit();
-                    // the updates the fit requested, in chart order
-                    foreach (var c in charts)
-                        if ((c.Pending & LvcPending.Update) != 0) c.Measure();
+                    // the updates the fit requested, in chart order, as the oracle counts the update throttler's
+                    // calls: an update still pending from an earlier measure (a shared axis' range) is not the fit's
+                    for (var k = 0; k < charts.Count; k++)
+                        if (charts[k].DebugUpdateRequests != calls[k]) charts[k].Measure();
                     Drain();
                 }
                 while (next < count && Number(events[next], "at", 0) <= t)

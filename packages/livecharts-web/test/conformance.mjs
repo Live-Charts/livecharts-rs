@@ -230,8 +230,13 @@ function makeDriver(engine) {
         if (due === null || due > time) continue;
         fits[i] = null;
         engine.setClock(due);
+        const calls = charts.map((c) => r().check('lvc_test_update_requests', c.handle));
         charts[i].zoomFit();
-        for (const c of charts) if (c.pending) c.measure();
+        // the updates the fit requested, in chart order, as the oracle counts the update throttler's calls: an
+        // update still pending from an earlier measure (a shared axis' range) is not the fit's
+        charts.forEach((c, k) => {
+          if (r().check('lvc_test_update_requests', c.handle) !== calls[k]) c.measure();
+        });
         doc.events();
       }
       while (next < events.length && (events[next].at ?? 0) <= time) {

@@ -562,6 +562,10 @@ LVC_API lvc_status lvc_debug_chart_stats(lvc_chart* chart, lvc_debug_stats* out_
 LVC_API lvc_status lvc_debug_hover(lvc_chart* chart, float x, float y);
 LVC_API lvc_status lvc_debug_pointer_event(lvc_chart* chart, int32_t kind, float x, float y, int32_t pressed);
 
+/* How many updates were requested for the chart so far (the oracle counts the update throttler's calls): the driver
+ * tells the updates a zoom's fit requested from an update already pending. */
+LVC_API lvc_status lvc_debug_update_requests(lvc_chart* chart, uint64_t* out_count);
+
 #ifdef __cplusplus
 }
 #endif

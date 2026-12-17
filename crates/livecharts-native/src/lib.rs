@@ -952,6 +952,22 @@ pub unsafe extern "C" fn lvc_debug_hover(chart: *mut lvc_chart, x: f32, y: f32) 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn lvc_debug_update_requests(chart: *mut lvc_chart, out_count: *mut u64) -> lvc_status {
+    export(
+        false,
+        || {
+            out(out_count, "out_count")?;
+            let h = chart_handle(chart)?;
+            with_edge(|e| {
+                e.chart(h)?;
+                e.engine.update_requests(h).map_err(update)
+            })
+        },
+        |n| *out_count = n,
+    )
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn lvc_debug_pointer_event(
     chart: *mut lvc_chart,
     kind: i32,
