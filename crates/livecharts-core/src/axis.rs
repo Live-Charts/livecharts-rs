@@ -109,6 +109,8 @@ pub struct Axis {
     pub data_bounds: Bounds,
     pub visible_data_bounds: Bounds,
     possible_max_labels_size: Option<(f32, f32)>,
+    /// The range PossibleMaxLabelSize was measured over.
+    possible_max_labels_range: (f64, f64),
     animatable_min: Option<Motion<f64>>,
     animatable_max: Option<Motion<f64>>,
     /// The animated limits' transition.
@@ -285,7 +287,8 @@ impl Axis {
             name_desired_size: Rect::default(),
             data_bounds: Bounds::new(),
             visible_data_bounds: Bounds::new(),
-            possible_max_labels_size: Some((0.0, 0.0)),
+            possible_max_labels_size: None,
+            possible_max_labels_range: (0.0, 0.0),
             animatable_min: None,
             animatable_max: None,
             limits_transitions: Default::default(),
@@ -499,34 +502,55 @@ impl Axis {
         self.labels.is_some() || self.data_bounds.holds_slots
     }
 
+    /// PossibleMaxLabelSize: the series ask for a step while they add their bounds, before the axis knows its whole
+    /// range, so the size is measured again whenever the range it was measured over moves.
     pub fn possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
+        let range = self.labels_range();
         if let Some(s) = self.possible_max_labels_size {
-            return s;
+            if range == self.possible_max_labels_range {
+                return s;
+            }
         }
-        let s = self.compute_possible_max_label_size(sc);
+        let s = self.compute_possible_max_label_size(sc, range.0, range.1);
         self.possible_max_labels_size = Some(s);
+        self.possible_max_labels_range = range;
         s
     }
 
-    fn compute_possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
-        let Some(paint) = self.labels_paint else { return (0.0, 0.0) };
-        let labeler = self.actual_labeler();
+    /// GetLabelsRange: the limits, or the visible data bounds, validated.
+    fn labels_range(&self) -> (f64, f64) {
         let mut max = self.max_limit.unwrap_or(self.visible_data_bounds.max);
         let mut min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
         validate_limits(&mut min, &mut max, self.min_step);
+        (min, max)
+    }
+
+    fn compute_possible_max_label_size(&mut self, sc: &mut Scene, min: f64, max: f64) -> (f32, f32) {
+        let Some(paint) = self.labels_paint else { return (0.0, 0.0) };
+        let labeler = self.actual_labeler();
         let mut s = (max - min) / 25.0;
         if s == 0.0 {
             s = 1.0;
         }
+        // the labels are sampled where a step of 1, 2 or 5 can draw them
+        let magnitude = 10f64.powf(s.log10().floor());
+        let residual = s / magnitude;
+        s = (if residual > 5.0 {
+            10.0
+        } else if residual > 2.0 {
+            5.0
+        } else if residual > 1.0 {
+            2.0
+        } else {
+            1.0
+        }) * magnitude;
         // a slot axis labels whole slots only: each one while there are a few hundred, so the longest name is not
-        // missed, whole slots between samples beyond that. The samples start one step before start, so start is one
-        // step past the first slot in the range, a labeler is never asked for a value before it.
+        // missed, whole slots between samples beyond that
         const MAX_SLOTS: f64 = 250.0;
-        let mut start = min;
-        if self.is_slot_axis() {
-            let uw = self.unit_width;
+        let is_slot_axis = self.is_slot_axis();
+        let uw = self.unit_width;
+        if is_slot_axis {
             s = if (max - min) / uw <= MAX_SLOTS { uw } else { (s / uw).ceil() * uw };
-            start = (min / uw).ceil() * uw + s;
         }
         if s < self.min_step {
             s = self.min_step;
@@ -534,6 +558,10 @@ impl Axis {
         if self.force_step_to_min {
             s = self.min_step;
         }
+        // the samples start one step before start, so start is one step past the first value on the grid inside
+        // the range, a labeler is never asked for a value before it
+        let grid = if is_slot_axis { uw } else { s };
+        let start = (min / grid).ceil() * grid + s;
         let mut size = (0f32, 0f32);
         if max - min == 0.0 {
             return size;
