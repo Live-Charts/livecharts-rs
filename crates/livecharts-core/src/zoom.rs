@@ -128,6 +128,22 @@ pub fn append_limits(v: &mut CartesianView, siblings: &mut [Sibling], r: AxisRef
     }
 }
 
+/// CartesianChartEngine.MarkSlots: the axis, and the axes it shares its limits with, hold slots.
+pub fn mark_slots(v: &mut CartesianView, siblings: &mut [Sibling], r: AxisRef) {
+    let a = r.get_mut(v);
+    a.data_bounds.holds_slots = true;
+    if a.shared.is_none() {
+        return;
+    }
+    for m in shared_with(v, siblings, r) {
+        let a = match m {
+            Member::Own(o) => o.get_mut(v),
+            Member::Lent(k) => &mut *siblings[k].axis,
+        };
+        a.data_bounds.holds_slots = true;
+    }
+}
+
 /// CoreAxis.GetLimits: the axis' limits (MinLimit ?? DataBounds.Min...), widened by the axes it shares them with.
 pub fn get_limits(v: &CartesianView, siblings: &[Sibling], r: AxisRef) -> AxisLimit {
     let a = r.get(v);

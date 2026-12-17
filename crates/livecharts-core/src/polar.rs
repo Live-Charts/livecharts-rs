@@ -425,8 +425,8 @@ impl PolarAxis {
         let min_d = if control_size.0 < control_size.1 { control_size.0 } else { control_size.1 };
         let c = min_d * ctx.total_angle / 360.0;
         let range = max - min;
-        let (separations, max_separations) = if self.orientation == PolarOrientation::Angle {
-            (((c / 30.0) as f64).round_ties_even(), f64::INFINITY)
+        let separations = if self.orientation == PolarOrientation::Angle {
+            ((c / 30.0) as f64).round_ties_even()
         } else {
             // the labels of a radius axis are drawn along one line from the center, the step leaves room for the
             // largest one: what it takes along that line, its width when the line is horizontal, its height when
@@ -459,25 +459,13 @@ impl PolarAxis {
             let r = d as f64 * 0.5 - ctx.inner_radius as f64;
             let radius = if label > r { label } else { r };
             let separations = (radius / label).round_ties_even();
-            let separations = if separations > 1.0 { separations } else { 1.0 };
-            (separations, separations)
-        };
-        let (mut tick, mut magnitude) = self.nice_tick(range, separations);
-        // MinSeparators asks for more labels, but never more than fit along the radius
-        if !self.force_step_to_min {
-            while range / tick > max_separations && tick > 0.0 {
-                let mul = tick / magnitude;
-                if mul < 1.5 {
-                    tick = 2.0 * magnitude;
-                } else if mul < 3.5 {
-                    tick = 5.0 * magnitude;
-                } else {
-                    magnitude *= 10.0;
-                    tick = magnitude;
-                }
+            if separations > 1.0 {
+                separations
+            } else {
+                1.0
             }
-        }
-        tick
+        };
+        self.nice_tick(range, separations).0
     }
 
     /// Extensions.GetPaddingTick: the step a polar line pads its radius bounds with, 90 px per step on the
@@ -488,15 +476,18 @@ impl PolarAxis {
         let min_d = if control_size.0 < control_size.1 { control_size.0 } else { control_size.1 };
         let radius = min_d - ctx.inner_radius;
         let separations = ((radius / 90.0) as f64).round_ties_even();
-        self.nice_tick(max - min, separations).0
+        let (mut tick, mut magnitude) = self.nice_tick(max - min, separations);
+        // the padding keeps the scale it had while MinSeparators (3 by default) applied to it
+        crate::axis::ensure_min_separators(3, self.force_step_to_min, max - min, &mut tick, &mut magnitude);
+        tick
     }
 
-    /// The round tick for `separations` over `range`, then EnsureMinSeparators: (tick, magnitude).
+    /// The round tick for `separations` over `range`: (tick, magnitude).
     fn nice_tick(&self, range: f64, separations: f64) -> (f64, f64) {
         let minimum = range / separations;
-        let mut magnitude = 10f64.powf((minimum.ln() / 10f64.ln()).floor());
+        let magnitude = 10f64.powf((minimum.ln() / 10f64.ln()).floor());
         let residual = minimum / magnitude;
-        let mut tick = if residual > 5.0 {
+        let tick = if residual > 5.0 {
             10.0 * magnitude
         } else if residual > 2.0 {
             5.0 * magnitude
@@ -505,13 +496,6 @@ impl PolarAxis {
         } else {
             magnitude
         };
-        crate::axis::ensure_min_separators(
-            self.min_separators,
-            self.force_step_to_min,
-            range,
-            &mut tick,
-            &mut magnitude,
-        );
         (tick, magnitude)
     }
 

@@ -73,6 +73,9 @@ pub struct Bounds {
     pub padding_min: f64,
     pub requested_geometry_size: f64,
     pub min_delta: f64,
+    /// HoldsSlots: the positions are slots, one item per unit width (columns, rows, boxes or candles use the axis
+    /// for their positions, or heat cells a whole unit apart). A slot axis never steps by less than one slot.
+    pub holds_slots: bool,
 }
 
 impl Bounds {
@@ -85,6 +88,7 @@ impl Bounds {
             padding_min: 0.0,
             requested_geometry_size: 0.0,
             min_delta: f64::MAX,
+            holds_slots: false,
         }
     }
     pub fn append_value(&mut self, v: f64) {
@@ -114,6 +118,9 @@ impl Bounds {
         }
         if self.padding_max < b.padding_max {
             self.padding_max = b.padding_max;
+        }
+        if b.holds_slots {
+            self.holds_slots = true;
         }
         self.is_empty = false;
     }
@@ -600,6 +607,24 @@ impl Chart {
         }
         // _crosshair.Add(axis) for the axes with a crosshair paint
         self.crosshair_ready = true;
+        // the axes bars use for their positions hold slots; they are marked before any series asks an axis for its
+        // step, so the step does not depend on the order of the series
+        for s in self.series.iter() {
+            if !s.is_visible {
+                continue;
+            }
+            // columns, boxes and candles stand on the X axis, rows on the Y axis; heat cells mark their bounds
+            // when they are a whole unit apart, only their data tells
+            if !matches!(s.kind, SeriesKind::Column | SeriesKind::BoxPlot | SeriesKind::Financial) {
+                continue;
+            }
+            let r = if s.kind == SeriesKind::Column && s.horizontal {
+                AxisRef { x: false, i: if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at } }
+            } else {
+                AxisRef { x: true, i: if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at } }
+            };
+            zoom::mark_slots(v, siblings, r);
+        }
         self.set_draw_margin(Padding::all(0.0));
         let mut ctx = SeriesContext::new(&self.series);
         let mut are_all_columns = true;
@@ -778,7 +803,7 @@ impl Chart {
             if a.min_limit.is_none() {
                 let s = a.next_scaler(&self.st);
                 let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
-                if a.data_bounds.padding_min > p {
+                if a.data_bounds.padding_min > p && !a.data_bounds.holds_slots {
                     p = a.data_bounds.padding_min;
                 }
                 a.data_bounds.min -= p;
@@ -795,7 +820,7 @@ impl Chart {
             if a.max_limit.is_none() {
                 let s = a.next_scaler(&self.st);
                 let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
-                if a.data_bounds.padding_max > p {
+                if a.data_bounds.padding_max > p && !a.data_bounds.holds_slots {
                     p = a.data_bounds.padding_max;
                 }
                 a.data_bounds.max += p;

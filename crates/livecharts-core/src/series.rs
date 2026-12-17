@@ -1921,6 +1921,11 @@ impl Series {
                     b.max += d;
                     b.min -= d;
                 }
+                // cells a whole unit apart are slots, the axis then never labels half a cell; a finer grid (a cell
+                // every 0.1) is a measurement
+                const SLOT_TOLERANCE: f64 = 0.999;
+                s.holds_slots = x_step >= x.unit_width * SLOT_TOLERANCE;
+                pr.holds_slots = y_step >= y.unit_width * SLOT_TOLERANCE;
             }
             return SeriesBounds { secondary: s, primary: pr, visible_secondary: vs, visible_primary: vp, is_empty };
         }

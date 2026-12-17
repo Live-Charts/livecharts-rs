@@ -190,26 +190,34 @@ pub(crate) fn ensure_min_separators(
     if force_step_to_min || min_separators <= 0 || *tick <= 0.0 || *magnitude <= 0.0 || range <= 0.0 {
         return;
     }
-    let mut mul = *tick / *magnitude;
     let mut safety = 0;
-    while range / (mul * *magnitude) < min_separators as f64 && {
+    // each iteration at least doubles the separator count, so 32 covers any int MinSeparators with headroom
+    while range / *tick < min_separators as f64 && {
         let ok = safety < 32;
         safety += 1;
         ok
     } {
-        if mul > 7.5 {
-            mul = 5.0;
-        } else if mul > 3.5 {
-            mul = 2.0;
-        } else if mul > 1.5 {
-            mul = 1.0;
-        } else {
-            mul = 5.0;
-            *magnitude /= 10.0;
-        }
+        step_down(tick, magnitude);
+        // also breaks on NaN since any comparison with NaN is false
         if !(*magnitude > 0.0) {
             break;
         }
+    }
+}
+
+/// StepDown: the next nice step down, 10 → 5 → 2 → 1 → 0.5 → … The thresholds sit between the steps (7.5, 3.5,
+/// 1.5) so a noisy 9.9999 still drops one step instead of two.
+pub(crate) fn step_down(tick: &mut f64, magnitude: &mut f64) {
+    let mut mul = *tick / *magnitude;
+    if mul > 7.5 {
+        mul = 5.0;
+    } else if mul > 3.5 {
+        mul = 2.0;
+    } else if mul > 1.5 {
+        mul = 1.0;
+    } else {
+        mul = 5.0;
+        *magnitude /= 10.0;
     }
     *tick = mul * *magnitude;
 }
@@ -477,13 +485,18 @@ impl Axis {
         self.possible_max_labels_size = None;
     }
 
-    /// GetActualLabeler: named labels set MinStep to 1.
+    /// GetActualLabeler: names make a slot axis, GetTick steps it by whole slots; MinStep stays what the user set.
     fn actual_labeler(&mut self) -> Labeler {
         if let Some(l) = &self.labels {
-            self.min_step = 1.0;
             return Labeler::Named(l.clone());
         }
         self.labeler.clone()
+    }
+
+    /// IsSlotAxis: the positions of the axis are slots, one item per unit width: it has names, or columns, rows,
+    /// boxes, candles or heat cells a whole unit apart use it for their positions.
+    pub fn is_slot_axis(&self) -> bool {
+        self.labels.is_some() || self.data_bounds.holds_slots
     }
 
     pub fn possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
@@ -505,6 +518,16 @@ impl Axis {
         if s == 0.0 {
             s = 1.0;
         }
+        // a slot axis labels whole slots only: each one while there are a few hundred, so the longest name is not
+        // missed, whole slots between samples beyond that. The samples start one step before start, so start is one
+        // step past the first slot in the range, a labeler is never asked for a value before it.
+        const MAX_SLOTS: f64 = 250.0;
+        let mut start = min;
+        if self.is_slot_axis() {
+            let uw = self.unit_width;
+            s = if (max - min) / uw <= MAX_SLOTS { uw } else { (s / uw).ceil() * uw };
+            start = (min / uw).ceil() * uw + s;
+        }
         if s < self.min_step {
             s = self.min_step;
         }
@@ -516,7 +539,7 @@ impl Axis {
             return size;
         }
         let r = self.labels_rotation as f32;
-        for i in self.enumerate_separators(min, max, s) {
+        for i in self.enumerate_separators(start, max, s) {
             // labeler(i): unlike the other calls, not guarded (a labeler that throws fails the measure in C#)
             let m = measure_label(
                 &mut sc.text,
@@ -539,11 +562,23 @@ impl Axis {
         };
         let (mut w, mut h) = self.possible_max_label_size(sc);
         let r = (self.labels_rotation % 90.0).abs();
+        // the text of a label along the axis, without the space around it
+        let text: f32;
         if (20.0..=70.0).contains(&r) {
+            // if the labels are rotated, we assume that they can overlap
             let d = 0.35f32 * ((w * w + h * h) as f64).sqrt() as f32;
             w = d;
             h = d;
+            text = d;
         } else {
+            // the space a label asks for along the axis includes the axis padding on both sides, that keeps the
+            // labels of a value axis comfortably apart; the text alone is what must not touch
+            let p = self.padding;
+            let swapped = ((self.labels_rotation / 90.0).round_ties_even() as i32) % 2 != 0;
+            let (lr, tb) = ((p.l as f64 + p.r as f64) as f32, (p.t as f64 + p.b as f64) as f32);
+            let (across_x, across_y) = if swapped { (tb, lr) } else { (lr, tb) };
+            text = if self.orientation == Orientation::X { w - across_x } else { h - across_y };
+            // LabelsDensity scales that space, below 0 the labels overlap
             let density = 1.0 + self.labels_density;
             if self.orientation == Orientation::X {
                 w *= density / 2.0;
@@ -552,11 +587,12 @@ impl Axis {
                 h *= density / 2.0;
             }
         }
-        if w < 10.0 {
-            w = 10.0;
+        const MIN_LABEL_SIZE: f32 = 10.0;
+        if w < MIN_LABEL_SIZE {
+            w = MIN_LABEL_SIZE;
         }
-        if h < 10.0 {
-            h = 10.0;
+        if h < MIN_LABEL_SIZE {
+            h = MIN_LABEL_SIZE;
         }
         let mut max = self.max_limit.unwrap_or(bmax);
         let mut min = self.min_limit.unwrap_or(bmin);
@@ -567,6 +603,9 @@ impl Axis {
         let mut range = max - min;
         if range == 0.0 {
             range = 0.15 * max / unit;
+        }
+        if self.labels.is_some() {
+            return self.names_tick(control_size, range, unit, text);
         }
         let separations = if self.orientation == Orientation::Y {
             ((control_size.1 / h) as f64).round_ties_even()
@@ -585,8 +624,64 @@ impl Axis {
         } else {
             magnitude
         };
-        ensure_min_separators(self.min_separators, self.force_step_to_min, range, &mut tick, &mut magnitude);
-        ensure_min_separators(self.min_separators, self.force_step_to_min, range, &mut tick, &mut magnitude);
+        // rounding the step up to 1, 2 or 5 can leave less than half the labels that fit. While there are fewer than
+        // 3 separators, smaller steps are taken as long as the texts do not touch (MinSeparators is ignored)
+        let length = if self.orientation == Orientation::Y { control_size.1 } else { control_size.0 };
+        if !self.force_step_to_min && max > min {
+            let (mut t, mut m) = (tick, magnitude);
+            let mut safety = 0;
+            while range / tick < 3.0 && {
+                let ok = safety < 32;
+                safety += 1;
+                ok
+            } {
+                step_down(&mut t, &mut m);
+                if !(t > 0.0) || t / range * (length as f64) < (text as f64) {
+                    break;
+                }
+                tick = t;
+                magnitude = m;
+            }
+        }
+        // nothing exists between two bars, a slot axis keeps the spacing of numbers but never labels half a slot
+        if tick < 1.0 && self.data_bounds.holds_slots {
+            tick = 1.0;
+            magnitude = 1.0;
+        }
+        (tick * unit, magnitude * unit)
+    }
+
+    /// GetNamesTick: the names of an axis are one per slot, the step is a whole number of slots: as few as the text
+    /// of a name and a small gap need, so every name that fits is drawn.
+    fn names_tick(&self, control_size: (f32, f32), range: f64, unit: f64, text: f32) -> (f64, f64) {
+        const MIN_LABEL_SIZE: f32 = 10.0;
+        let length = if self.orientation == Orientation::Y { control_size.1 } else { control_size.0 };
+        let pixels_per_slot = length as f64 / range;
+        let text = if text < MIN_LABEL_SIZE { MIN_LABEL_SIZE } else { text };
+        let mut size = text as f64 + 0.5 * self.text_size;
+        // LabelsDensity scales that space, except for rotated labels, as on other axes
+        let r = (self.labels_rotation % 90.0).abs();
+        if !(20.0..=70.0).contains(&r) {
+            size *= ((1.0 + self.labels_density) / 2.0) as f64;
+        }
+        let mut slots = (size / pixels_per_slot).ceil();
+        if !(slots >= 1.0) {
+            slots = 1.0; // also when the size per slot is not a number
+        }
+        // 1, 2, 3 or 5 x a power of ten, so long axes read every 5 or 10 items
+        let magnitude = 10f64.powf(slots.log10().floor());
+        let residual = slots / magnitude;
+        let tick = (if residual <= 1.0 {
+            1.0
+        } else if residual <= 2.0 {
+            2.0
+        } else if residual <= 3.0 {
+            3.0
+        } else if residual <= 5.0 {
+            5.0
+        } else {
+            10.0
+        }) * magnitude;
         (tick * unit, magnitude * unit)
     }
 
