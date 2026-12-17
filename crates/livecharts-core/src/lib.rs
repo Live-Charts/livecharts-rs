@@ -37,6 +37,7 @@ pub mod hover;
 pub mod json;
 pub mod legend;
 pub mod map;
+pub mod markers;
 pub mod motion;
 pub mod netset;
 pub mod netsort;

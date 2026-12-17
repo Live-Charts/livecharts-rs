@@ -70,6 +70,13 @@ pub struct StatesTracker {
     originals: Vec<(Prop, Value)>,
 }
 
+impl StatesTracker {
+    /// ActiveStates.Contains.
+    pub fn is_active(&self, name: &str) -> bool {
+        self.active.iter().any(|a| a == name)
+    }
+}
+
 impl Value {
     fn trace(&self, m: &mut Marker) {
         if let Value::Paint(p) = self {

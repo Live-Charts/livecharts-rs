@@ -501,6 +501,10 @@ impl Geom {
     pub fn set_opacity(&mut self, v: f32) {
         self.opacity.set(v, self.now, &self.transitions, &mut self.valid)
     }
+    /// CompleteTransition(Opacity).
+    pub fn complete_opacity_transition(&mut self) {
+        self.opacity.finish();
+    }
     pub fn width(&mut self) -> f32 {
         self.width.get(self.now, &self.transitions, &mut self.valid)
     }

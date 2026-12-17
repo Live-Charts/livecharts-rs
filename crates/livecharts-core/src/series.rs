@@ -745,6 +745,10 @@ pub struct Series {
     pub geometry_stroke: Option<PaintId>,
     // line, step line
     pub geometry_size: f32,
+    /// GeometryVisibility (line, step line, range line, polar line).
+    pub geometry_visibility: crate::markers::GeometryVisibility,
+    /// Hides the geometries while the points are too close (GeometryVisibility.Auto).
+    pub(crate) auto_geometries: crate::markers::AutoGeometryVisibility,
     pub line_smoothness: f32,
     /// The point visual's type (TVisual) when the spec names one ("geometry"): None is the series' own (a circle,
     /// a rounded rectangle for bars).
@@ -1047,6 +1051,8 @@ impl Series {
             point_animation: None,
             deleting: Vec::new(),
             ever_fetched: NetMap::new(),
+            geometry_visibility: crate::markers::GeometryVisibility::Auto,
+            auto_geometries: crate::markers::AutoGeometryVisibility::default(),
             scratch: LineScratch::default(),
             next_point_id: 1,
             fill_paths: Vec::new(),
@@ -1531,9 +1537,12 @@ impl Series {
 
     /// Series.OnPointerEnter: the visual takes the "Hover" state.
     pub fn on_pointer_enter(&self, sc: &mut Scene, point: PointId) {
-        if let Some(v) = sc.points[point].visual {
+        let v = sc.points[point].visual;
+        if let Some(v) = v {
             self.visual_states.set_state("Hover", sc, v);
         }
+        // the line series show a hidden geometry under the pointer (GeometryVisibility.Auto)
+        self.auto_geometries.on_pointer_enter(sc, v, self.geometry_visibility);
     }
 
     /// Series.OnPointerLeft (a step line first resets the visual's scale).
@@ -1546,6 +1555,7 @@ impl Series {
         if let Some(v) = v {
             self.visual_states.clear_state("Hover", sc, v);
         }
+        self.auto_geometries.on_pointer_left(sc, v, self.geometry_visibility);
     }
 
     /// Runtime.ToJson of the item at `index` (a point's DataSource): a plain value is its number, an entity its
@@ -2212,10 +2222,15 @@ impl Series {
         self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
         let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
+        let mode = self.geometry_visibility;
+        self.auto_geometries.begin();
         let mut segment_i = 0usize;
         for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
+            // a segment of a single point has no line, see AutoGeometryVisibility::keep_visible
+            let mut segment_points = 0;
+            let mut segment_geometry: Option<(GeomId, Option<GeomId>)> = None;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
             Self::spline(&mut st.scene.points, segment, self.line_smoothness, &cs, spline_points, highs);
@@ -2287,7 +2302,7 @@ impl Series {
                 let g = point.visual.unwrap();
                 let s = point.segment.unwrap();
                 let entity_index = point.entity_index;
-                sc.geoms[g].set_opacity(1.0);
+                self.auto_geometries.apply(sc, Some(g), mode);
                 self.give_geometry_svg(sc, g);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
@@ -2332,9 +2347,15 @@ impl Series {
                 let point = &mut sc.points[pid];
                 let px = secondary_scale.to_pixels(point.x);
                 let py = primary_scale.to_pixels(point.y + cs(point));
+                self.auto_geometries.add(px, py, false);
                 Self::line_hover_area(point, px, py, uwx, gs);
                 cleanup.clean(point);
                 self.on_point_measured(sc, pid);
+                segment_points += 1;
+                segment_geometry = Some((g, None));
+            }
+            if segment_points == 1 {
+                self.keep_segment_geometry_visible(&mut st.scene, segment_geometry);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -2351,8 +2372,42 @@ impl Series {
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
         // the data labels' task, then the error paint's
         self.add_error_task(st, actual_zindex);
+        // the geometries that were measured before the visibility changed take the new opacity
+        self.end_auto_geometries(&mut st.scene, false);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
         self.geometry_svg_changed = false;
+    }
+
+    /// GetGeometryDiameter: the size of a geometry, its stroke included.
+    fn geometry_diameter(&self, sc: &Scene) -> f32 {
+        self.geometry_size + self.geometry_stroke.map(|p| sc.paints[p].stroke_thickness.to_value()).unwrap_or(0.0)
+    }
+
+    /// AutoGeometryVisibility.KeepVisible of a segment's only point (its geometry, and a range line's low one).
+    pub(crate) fn keep_segment_geometry_visible(&mut self, sc: &mut Scene, g: Option<(GeomId, Option<GeomId>)>) {
+        let mode = self.geometry_visibility;
+        let Some((g, low)) = g else { return };
+        self.auto_geometries.keep_visible(sc, Some(g), mode);
+        if low.is_some() {
+            self.auto_geometries.keep_visible(sc, low, mode);
+        }
+    }
+
+    /// AutoGeometryVisibility.End, then the geometries of every fetched point take the new opacity when the
+    /// visibility changed (a range line's high geometry, then its low one).
+    pub(crate) fn end_auto_geometries(&mut self, sc: &mut Scene, along_path: bool) {
+        let mode = self.geometry_visibility;
+        let diameter = self.geometry_diameter(sc);
+        if !self.auto_geometries.end(mode, diameter, along_path) {
+            return;
+        }
+        for &p in self.ever_fetched.values() {
+            let (g, low) = (sc.points[p].visual, sc.points[p].visual_low);
+            self.auto_geometries.apply(sc, g, mode);
+            if low.is_some() {
+                self.auto_geometries.apply(sc, low, mode);
+            }
+        }
     }
 
     /// The line context's UnitWidthX: the secondary axis' unit width in pixels, at least the geometry size.
@@ -2552,10 +2607,15 @@ impl Series {
         self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
         let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
+        let mode = self.geometry_visibility;
+        self.auto_geometries.begin();
         let mut segment_i = 0usize;
         for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
+            // a segment of a single point has no line, see AutoGeometryVisibility::keep_visible
+            let mut segment_points = 0;
+            let mut segment_geometry: Option<(GeomId, Option<GeomId>)> = None;
             let mut vectors: Option<[VectorManager; 4]> = None;
             let points = &mut st.scene.points;
             let smoothness = self.line_smoothness;
@@ -2645,8 +2705,8 @@ impl Series {
                 let hs = point.segment.unwrap();
                 let ls = point.segment_low.unwrap();
                 let segment_id = point.entity_index;
-                sc.geoms[hg].set_opacity(1.0);
-                sc.geoms[lg].set_opacity(1.0);
+                self.auto_geometries.apply(sc, Some(hg), mode);
+                self.auto_geometries.apply(sc, Some(lg), mode);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(hg);
@@ -2693,7 +2753,13 @@ impl Series {
                 ha.set_dimensions(x - uwx * 0.5, min_y, uwx, band_h).center_x_tooltip().start_y_tooltip();
                 point.hover_area = Some(crate::hover::Area::Rect(ha));
                 cleanup.clean(point);
+                self.auto_geometries.add(x, 0.0, false);
                 self.on_point_measured(sc, pid);
+                segment_points += 1;
+                segment_geometry = Some((hg, Some(lg)));
+            }
+            if segment_points == 1 {
+                self.keep_segment_geometry_visible(&mut st.scene, segment_geometry);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -2707,6 +2773,8 @@ impl Series {
         }
         self.cleanup_orphan_range_paths(&mut st.scene, segment_i);
         self.scratch = scratch;
+        // the geometries that were measured before the visibility changed take the new opacity
+        self.end_auto_geometries(&mut st.scene, false);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
     }
 
@@ -2859,10 +2927,15 @@ impl Series {
         self.fetch_into(&mut st.scene.points, st.scene.time.now_ticks(), fetched);
         let runs_len = Self::split_by_null_gaps(&st.scene.points, fetched, runs);
 
+        let mode = self.geometry_visibility;
+        self.auto_geometries.begin();
         let mut segment_i = 0usize;
         for segment in runs[..runs_len].iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
+            // a segment of a single point has no line, see AutoGeometryVisibility::keep_visible
+            let mut segment_points = 0;
+            let mut segment_geometry: Option<(GeomId, Option<GeomId>)> = None;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
             let (mut previous_primary, mut previous_secondary) = (0f64, 0f64);
@@ -2930,7 +3003,7 @@ impl Series {
                 let g = point.visual.unwrap();
                 let sg = point.segment.unwrap();
                 let entity_index = point.entity_index;
-                sc.geoms[g].set_opacity(1.0);
+                self.auto_geometries.apply(sc, Some(g), mode);
                 self.give_geometry_svg(sc, g);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
@@ -2964,9 +3037,15 @@ impl Series {
                 let point = &mut sc.points[pid];
                 Self::line_hover_area(point, hx, hy, uwx, gs);
                 cleanup.clean(point);
+                self.auto_geometries.add(hx, hy, false);
                 self.on_point_measured(sc, pid);
+                segment_points += 1;
+                segment_geometry = Some((g, None));
                 previous_primary = py + s;
                 previous_secondary = px;
+            }
+            if segment_points == 1 {
+                self.keep_segment_geometry_visible(&mut st.scene, segment_geometry);
             }
             self.add_geometry_tasks(st, actual_zindex);
             if !is_segment_empty {
@@ -2981,6 +3060,8 @@ impl Series {
         }
         self.scratch = scratch;
         self.cleanup_orphan_segment_paths(&mut st.scene, segment_i);
+        // the geometries that were measured before the visibility changed take the new opacity
+        self.end_auto_geometries(&mut st.scene, false);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
         self.geometry_svg_changed = false;
     }

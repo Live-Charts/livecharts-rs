@@ -1160,11 +1160,16 @@ impl Series {
             segments.push(current);
         }
 
+        let mode = self.geometry_visibility;
+        self.auto_geometries.begin();
         let mut spline = Vec::new();
         let mut segment_i = 0usize;
         for segment in segments.iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
+            // a segment of a single point has no line, see AutoGeometryVisibility::keep_visible
+            let mut segment_points = 0;
+            let mut segment_geometry = None;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
             polar_spline(&st.scene, segment, scaler, self.line_smoothness, is_closed, &mut spline);
@@ -1209,6 +1214,7 @@ impl Series {
                 let point = &sc.points[pid];
                 let (g, s) = (point.visual.unwrap(), point.segment.unwrap());
                 let (point_id, entity_index) = (point.id, point.entity_index);
+                self.auto_geometries.apply(sc, Some(g), mode);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
@@ -1231,6 +1237,7 @@ impl Series {
                 sm.set_xj(data.x2 as f32);
                 sm.set_yj(data.y2 as f32);
                 let (x, y) = cp;
+                self.auto_geometries.add(x, y, true);
                 let gm = &mut sc.geoms[g];
                 gm.set_x(x - hgs);
                 gm.set_y(y - hgs);
@@ -1256,6 +1263,11 @@ impl Series {
                     );
                 }
                 self.on_point_measured(sc, pid);
+                segment_points += 1;
+                segment_geometry = Some((g, None));
+            }
+            if segment_points == 1 {
+                self.keep_segment_geometry_visible(&mut st.scene, segment_geometry);
             }
             if let Some(p) = self.geometry_fill {
                 st.canvas.add_task(p, ZONE_DRAW_MARGIN);
@@ -1281,6 +1293,8 @@ impl Series {
             st.canvas.add_task(p, ZONE_DRAW_MARGIN);
             st.scene.paints[p].zindex = actual_zindex + 0.5;
         }
+        // the geometries that were measured before the visibility changed take the new opacity
+        self.end_auto_geometries(&mut st.scene, true);
         // ChartPointCleanupContext.CollectPoints
         if cleanup.to_delete != 0 {
             let sc = &mut st.scene;
