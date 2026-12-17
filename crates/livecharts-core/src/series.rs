@@ -810,16 +810,17 @@ pub struct ErrorProps {
 /// LiveCharts.IgnoreSeriesName: the theme's name for a series without one.
 pub const IGNORE_SERIES_NAME: &str = "{{Series Name not set}}";
 
+/// ColorPalletes.Default: the default theme's colors, the same in light and dark.
 pub const PALETTE: [Color; 9] = [
-    Color::rgb(33, 150, 243),
-    Color::rgb(244, 67, 54),
-    Color::rgb(139, 195, 74),
-    Color::rgb(0, 188, 212),
-    Color::rgb(63, 81, 181),
-    Color::rgb(255, 193, 7),
-    Color::rgb(0, 150, 136),
-    Color::rgb(233, 30, 99),
-    Color::rgb(96, 125, 139),
+    Color::rgb(33, 150, 243), // blue
+    Color::rgb(244, 67, 54),  // red
+    Color::rgb(0, 188, 212),  // cyan
+    Color::rgb(63, 81, 181),  // indigo
+    Color::rgb(255, 193, 7),  // amber
+    Color::rgb(0, 150, 136),  // teal
+    Color::rgb(139, 195, 74), // light green
+    Color::rgb(233, 30, 99),  // pink
+    Color::rgb(96, 125, 139), // blue gray
 ];
 
 /// The visible bounds and the bounds of a series (DimensionalBounds, the parts the cartesian chart reads).
