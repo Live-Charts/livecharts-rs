@@ -2220,6 +2220,8 @@ impl Series {
         let pivot_px = primary_scale.to_pixels(0.0);
         let cs = |p: &mut Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
+        // MarkerHoverArea: the geometry's stroke and the hover state's scale
+        let marker = (self.paint_thickness(&st.scene, self.geometry_stroke), self.hover_scale());
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -2353,7 +2355,7 @@ impl Series {
                 let px = secondary_scale.to_pixels(point.x);
                 let py = primary_scale.to_pixels(point.y + cs(point));
                 self.auto_geometries.add(px, py, false);
-                Self::line_hover_area(point, px, py, uwx, gs);
+                Self::line_hover_area(point, px, py, uwx, gs, marker);
                 cleanup.clean(point);
                 self.on_point_measured(sc, pid);
                 segment_points += 1;
@@ -2381,6 +2383,19 @@ impl Series {
         self.end_auto_geometries(&mut st.scene, false);
         self.collect_points(&mut st.scene, cleanup, &primary_scale, &secondary_scale);
         self.geometry_svg_changed = false;
+    }
+
+    /// A paint's StrokeThickness, 0 without the paint.
+    pub(crate) fn paint_thickness(&self, sc: &Scene, paint: Option<PaintId>) -> f32 {
+        paint.map(|p| sc.paints[p].stroke_thickness.to_value()).unwrap_or(0.0)
+    }
+
+    /// MarkerHoverArea.GetHoverScale: the absolute ScaleTransform of the series' "Hover" state, 1 without one.
+    pub(crate) fn hover_scale(&self) -> (f32, f32) {
+        match self.visual_states.setter("Hover", crate::states::Prop::ScaleTransform) {
+            Some(crate::states::Value::Pt(p)) => (p.x.abs(), p.y.abs()),
+            _ => (1.0, 1.0),
+        }
     }
 
     /// GetGeometryDiameter: the size of a geometry, its stroke included.
@@ -2427,8 +2442,9 @@ impl Series {
 
     /// The line and step line points' hover area: a unit wide, a geometry tall, the tooltip at its top (its
     /// bottom below the pivot).
-    fn line_hover_area(point: &mut Point, x: f32, y: f32, uwx: f32, gs: f32) {
+    fn line_hover_area(point: &mut Point, x: f32, y: f32, uwx: f32, gs: f32, marker: (f32, (f32, f32))) {
         let mut ha = crate::hover::Area::rect(point.hover_area);
+        ha.set_marker(x, y, gs, gs, marker.0, marker.1);
         ha.set_dimensions(x - uwx * 0.5, y - gs / 2.0, uwx, gs).center_x_tooltip();
         if point.y >= 0.0 {
             ha.start_y_tooltip();
@@ -2925,6 +2941,8 @@ impl Series {
         let pivot_px = primary_scale.to_pixels(0.0);
         let cs = |p: &mut Point| stack.map(|(st, pos)| st.get_stack(p, pos).cumulative_start).unwrap_or(0.0);
         let uwx = Self::unit_width_x(&secondary_scale, x, gs);
+        // MarkerHoverArea: the geometry's stroke and the hover state's scale
+        let marker = (self.paint_thickness(&st.scene, self.geometry_stroke), self.hover_scale());
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -3040,7 +3058,7 @@ impl Series {
                 let hx = secondary_scale.to_pixels(px);
                 let hy = primary_scale.to_pixels(py + s);
                 let point = &mut sc.points[pid];
-                Self::line_hover_area(point, hx, hy, uwx, gs);
+                Self::line_hover_area(point, hx, hy, uwx, gs, marker);
                 cleanup.clean(point);
                 self.auto_geometries.add(hx, hy, false);
                 self.on_point_measured(sc, pid);
@@ -3507,6 +3525,9 @@ impl Series {
         self.initialize_fill_and_stroke(st, actual_zindex);
         self.add_error_task(st, actual_zindex);
         let sc = &mut st.scene;
+        // MarkerHoverArea: the series' stroke and the hover state's scale
+        let marker_stroke = self.paint_thickness(sc, self.stroke);
+        let hover_scale = self.hover_scale();
         let mut fetched = std::mem::take(&mut self.scratch.fetched);
         self.fetch_into(&mut sc.points, sc.time.now_ticks(), &mut fetched);
         for &pid in fetched.iter() {
@@ -3580,7 +3601,9 @@ impl Series {
             sc.geoms[visual].remove_on_completed = false;
             let point = &mut sc.points[pid];
             let mut ha = crate::hover::Area::rect(point.hover_area);
-            ha.set_dimensions(data_x - hgs, data_y - hgs, gs, gs).center_x_tooltip().center_y_tooltip();
+            let (lx, ly) = (data_x - hgs, data_y - hgs);
+            ha.set_marker(lx + gs * 0.5, ly + gs * 0.5, gs, gs, marker_stroke, hover_scale);
+            ha.set_dimensions(lx, ly, gs, gs).center_x_tooltip().center_y_tooltip();
             point.hover_area = Some(crate::hover::Area::Rect(ha));
             cleanup.clean(point);
             self.on_point_measured(sc, pid);

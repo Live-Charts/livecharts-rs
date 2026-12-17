@@ -133,6 +133,11 @@ impl VisualStates {
         self.states.iter().for_each(|s| s.trace(m));
     }
 
+    /// The value a state sets a property to (the state's DrawnPropertiesDictionary.TryGetValue).
+    pub fn setter(&self, name: &str, prop: Prop) -> Option<&Value> {
+        self.get(name)?.setters.iter().find(|(p, _)| *p == prop).map(|(_, v)| v)
+    }
+
     fn get(&self, name: &str) -> Option<&State> {
         self.states.iter().find(|s| s.name == name)
     }

@@ -1124,6 +1124,8 @@ impl Series {
         let labels_paint = if self.show_data_labels { self.data_labels_paint } else { None };
         let is_closed = self.polar().is_closed;
         let labels_position = self.polar().labels_position;
+        // MarkerHoverArea: the geometry's stroke and the hover state's scale
+        let marker = (self.paint_thickness(&st.scene, self.geometry_stroke), self.hover_scale());
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
         let mut fetched = std::mem::take(&mut self.scratch.fetched);
@@ -1231,6 +1233,7 @@ impl Series {
                 let hags = if gs < 16.0 { 16.0 } else { gs };
                 let point = &mut sc.points[pid];
                 let mut ha = crate::hover::Area::rect(point.hover_area);
+                ha.set_marker(x, y, gs, gs, marker.0, marker.1);
                 ha.set_dimensions(x - hags * 0.5, y - hags * 0.5, hags, hags).center_x_tooltip().center_y_tooltip();
                 point.hover_area = Some(crate::hover::Area::Rect(ha));
                 cleanup.clean(point);

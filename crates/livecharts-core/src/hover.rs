@@ -87,9 +87,37 @@ pub struct HoverArea {
     pub sx: f32,
     pub sy: f32,
     pub less_than_pivot: bool,
+    /// MarkerHoverArea: the marker the tooltip points at (line, step line, polar line and scatter points).
+    pub marker: Option<Marker>,
+}
+
+/// MarkerHoverArea's marker: its center, and the distances from it to the marker's outer edges.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Marker {
+    pub cx: f32,
+    pub cy: f32,
+    pub rx: f32,
+    pub ry: f32,
 }
 
 impl HoverArea {
+    /// MarkerHoverArea.SetMarker: `scale` is the series' "Hover" ScaleTransform (absolute), half of the stroke is
+    /// drawn outside; a marker without size is not drawn, the tooltip points at the point itself.
+    pub fn set_marker(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        stroke_thickness: f32,
+        scale: (f32, f32),
+    ) -> &mut HoverArea {
+        let rx = if width == 0.0 { 0.0 } else { (width.abs() + stroke_thickness) * 0.5 * scale.0 };
+        let ry = if height == 0.0 { 0.0 } else { (height.abs() + stroke_thickness) * 0.5 * scale.1 };
+        self.marker = Some(Marker { cx: x, cy: y, rx, ry });
+        self
+    }
+
     pub fn set_dimensions(&mut self, x: f32, y: f32, width: f32, height: f32) -> &mut HoverArea {
         self.x = x;
         self.y = y;
@@ -167,8 +195,46 @@ impl HoverArea {
         }
     }
 
-    /// RectangleHoverArea.SuggestTooltipPlacement.
+    /// RectangleHoverArea.SuggestTooltipPlacement (MarkerHoverArea's when the area has a marker).
     pub fn suggest_tooltip_placement(&self, ctx: &mut PlacementContext, size: (f32, f32)) {
+        if let Some(m) = self.marker {
+            // the same rules as a rectangle, but every side points at its own edge of the marker
+            let top = m.cy - m.ry;
+            let bottom = m.cy + m.ry;
+            let left = m.cx - m.rx;
+            let right = m.cx + m.rx;
+            ctx.are_all_less_than_pivot = self.less_than_pivot && ctx.are_all_less_than_pivot;
+            if top < ctx.markers_top {
+                ctx.markers_top = top;
+            }
+            if bottom > ctx.markers_bottom {
+                ctx.markers_bottom = bottom;
+            }
+            if top < ctx.most_top {
+                ctx.most_top = top;
+            }
+            if bottom > ctx.most_bottom {
+                ctx.most_bottom = bottom;
+            }
+            if right > ctx.most_right {
+                ctx.most_right = right;
+            }
+            if left < ctx.most_left {
+                ctx.most_left = left;
+            }
+            // in auto mode a point under the pivot shows the tooltip below the marker
+            let auto_y = if self.less_than_pivot { bottom + size.1 } else { top };
+            let auto = if ctx.are_all_less_than_pivot { Placement::Bottom } else { Placement::Top };
+            if top < ctx.most_auto_top {
+                ctx.most_auto_top = auto_y;
+                ctx.auto_placement = auto;
+            }
+            if bottom > ctx.most_auto_bottom {
+                ctx.most_auto_bottom = auto_y;
+                ctx.auto_placement = auto;
+            }
+            return;
+        }
         ctx.are_all_less_than_pivot = self.less_than_pivot && ctx.are_all_less_than_pivot;
         let auto_y = (if self.less_than_pivot { 1.0 } else { 0.0 }) * size.1;
         if self.y < ctx.most_top {
@@ -331,6 +397,9 @@ pub struct PlacementContext {
     pub pie_x: f32,
     pub pie_y: f32,
     pub pie_most_r: f32,
+    /// MarkersTop and MarkersBottom: the top of the highest and the bottom of the lowest hovered marker.
+    pub markers_top: f32,
+    pub markers_bottom: f32,
 }
 
 impl PlacementContext {
@@ -347,6 +416,8 @@ impl PlacementContext {
             pie_x: 0.0,
             pie_y: 0.0,
             pie_most_r: 0.0,
+            markers_top: f32::MAX,
+            markers_bottom: f32::MIN,
         }
     }
 }

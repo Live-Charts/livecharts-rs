@@ -298,15 +298,39 @@ fn cartesian_location(
         *placement = Placement::Left;
         return (ctx.most_left - size.0, avrg_y);
     }
+    // a tooltip that does not fit moves to the other side, past every hovered marker (without markers,
+    // markers_bottom and markers_top leave the flip as it was)
     if y < 0.0 {
-        y += size.1;
+        y = net_max(y + size.1, ctx.markers_bottom);
         *placement = Placement::Bottom;
     }
     if y + size.1 > control.1 {
-        y -= size.1;
+        y = net_min(y - size.1, ctx.markers_top - size.1);
         *placement = Placement::Top;
     }
     (x, y)
+}
+
+/// Math.Max(float, float): NaN when either is NaN.
+fn net_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Math.Min(float, float): NaN when either is NaN.
+fn net_min(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a < b {
+        a
+    } else {
+        b
+    }
 }
 
 /// _getPieTooltipLocation: above the furthest slice's anchor, or below it when there is no room.
