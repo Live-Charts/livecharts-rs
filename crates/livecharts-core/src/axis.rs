@@ -653,8 +653,11 @@ impl Axis {
             magnitude
         };
         // rounding the step up to 1, 2 or 5 can leave less than half the labels that fit. While there are fewer than
-        // 3 separators, smaller steps are taken as long as the texts do not touch (MinSeparators is ignored)
+        // 3 separators, smaller steps are taken as long as the texts keep a small gap, half the text size as between
+        // names, when they sit side by side (X); stacked labels (Y) are measured by the height of a line, which
+        // already has room above and below the text (MinSeparators is ignored)
         let length = if self.orientation == Orientation::Y { control_size.1 } else { control_size.0 };
+        let gap = if self.orientation == Orientation::X { 0.5 * self.text_size } else { 0.0 };
         if !self.force_step_to_min && max > min {
             let (mut t, mut m) = (tick, magnitude);
             let mut safety = 0;
@@ -664,7 +667,7 @@ impl Axis {
                 ok
             } {
                 step_down(&mut t, &mut m);
-                if !(t > 0.0) || t / range * (length as f64) < (text as f64) {
+                if !(t > 0.0) || t / range * (length as f64) < text as f64 + gap {
                     break;
                 }
                 tick = t;
