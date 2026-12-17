@@ -73,6 +73,9 @@ pub struct Bounds {
     pub padding_min: f64,
     pub requested_geometry_size: f64,
     pub min_delta: f64,
+    /// HoldsSlots: the positions are slots, one item per unit width (columns, rows, boxes or candles use the axis
+    /// for their positions, or heat cells a whole unit apart). A slot axis never steps by less than one slot.
+    pub holds_slots: bool,
 }
 
 impl Bounds {
@@ -85,6 +88,7 @@ impl Bounds {
             padding_min: 0.0,
             requested_geometry_size: 0.0,
             min_delta: f64::MAX,
+            holds_slots: false,
         }
     }
     pub fn append_value(&mut self, v: f64) {
@@ -114,6 +118,9 @@ impl Bounds {
         }
         if self.padding_max < b.padding_max {
             self.padding_max = b.padding_max;
+        }
+        if b.holds_slots {
+            self.holds_slots = true;
         }
         self.is_empty = false;
     }
@@ -331,6 +338,11 @@ pub struct Chart {
     /// _sharedEvents: the shared-axes group whose charts share this chart's crosshairs and pointer leave (the
     /// last group whose axis this chart measured), until an unload.
     pub shared_events: Option<u32>,
+    /// How many updates were requested (the update throttler's calls): a driver that mirrors LiveCharts' throttle
+    /// tells the requests a call made from an update already pending.
+    pub update_requests: u64,
+    /// The last measure changed the own range of a shared axis: the charts that share the chart's events update.
+    pub shared_range_changed: bool,
     /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
     crosshair_ready: bool,
     /// The events the chart raised since the engine last took them (Chart's DataPointerDown, HoveredPointsChanged
@@ -432,6 +444,8 @@ impl Chart {
             zooming_section: None,
             fit_pending: None,
             shared_events: None,
+            shared_range_changed: false,
+            update_requests: 0,
             crosshair_ready: false,
             events: Vec::new(),
             title_height: 0.0,
@@ -600,6 +614,24 @@ impl Chart {
         }
         // _crosshair.Add(axis) for the axes with a crosshair paint
         self.crosshair_ready = true;
+        // the axes bars use for their positions hold slots; they are marked before any series asks an axis for its
+        // step, so the step does not depend on the order of the series
+        for s in self.series.iter() {
+            if !s.is_visible {
+                continue;
+            }
+            // columns, boxes and candles stand on the X axis, rows on the Y axis; heat cells mark their bounds
+            // when they are a whole unit apart, only their data tells
+            if !matches!(s.kind, SeriesKind::Column | SeriesKind::BoxPlot | SeriesKind::Financial) {
+                continue;
+            }
+            let r = if s.kind == SeriesKind::Column && s.horizontal {
+                AxisRef { x: false, i: if s.scales_y_at > v.y_axes.len() - 1 { 0 } else { s.scales_y_at } }
+            } else {
+                AxisRef { x: true, i: if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at } }
+            };
+            zoom::mark_slots(v, r);
+        }
         self.set_draw_margin(Padding::all(0.0));
         let mut ctx = SeriesContext::new(&self.series);
         let mut are_all_columns = true;
@@ -631,10 +663,19 @@ impl Chart {
                 continue;
             }
             // AppendLimits (and the axes they share them with)
-            zoom::append_limits(v, siblings, AxisRef { x: true, i: xi }, &b.secondary, &b.visible_secondary);
-            zoom::append_limits(v, siblings, AxisRef { x: false, i: yi }, &b.primary, &b.visible_primary);
+            zoom::append_limits(v, AxisRef { x: true, i: xi }, &b.secondary, &b.visible_secondary);
+            zoom::append_limits(v, AxisRef { x: false, i: yi }, &b.primary, &b.visible_primary);
             are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
+        // shared axes: each axis keeps the range of its own chart's data and draws the union with the last range of
+        // the axes it is shared with; the charts that share it update when this chart's range changes
+        let mut shared_range_changed = false;
+        for (x, n) in [(true, v.x_axes.len()), (false, v.y_axes.len())] {
+            for i in 0..n {
+                shared_range_changed |= zoom::union_shared_bounds(v, siblings, AxisRef { x, i });
+            }
+        }
+        self.shared_range_changed |= shared_range_changed;
         for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
                 continue;
@@ -778,7 +819,7 @@ impl Chart {
             if a.min_limit.is_none() {
                 let s = a.next_scaler(&self.st);
                 let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
-                if a.data_bounds.padding_min > p {
+                if a.data_bounds.padding_min > p && !a.data_bounds.holds_slots {
                     p = a.data_bounds.padding_min;
                 }
                 a.data_bounds.min -= p;
@@ -795,7 +836,7 @@ impl Chart {
             if a.max_limit.is_none() {
                 let s = a.next_scaler(&self.st);
                 let mut p = (s.to_chart_values(a.data_bounds.requested_geometry_size) - s.to_chart_values(0.0)).abs();
-                if a.data_bounds.padding_max > p {
+                if a.data_bounds.padding_max > p && !a.data_bounds.holds_slots {
                     p = a.data_bounds.padding_max;
                 }
                 a.data_bounds.max += p;
@@ -811,9 +852,13 @@ impl Chart {
             }
             if a.is_visible {
                 a.invalidate(&mut self.st);
-                let pointer = self.pointer_position;
-                let (orientation, index) = if i < n_x { (Orientation::X, i) } else { (Orientation::Y, i - n_x) };
-                Self::invalidate_crosshair(&mut self.st, &mut self.series, v, orientation, index, pointer);
+                // the crosshair follows the pointer: with no pointer over the chart (it left, or the chart was
+                // unloaded) the last pointer position is stale and the crosshair is not drawn
+                if self.is_pointer_in {
+                    let pointer = self.pointer_position;
+                    let (orientation, index) = if i < n_x { (Orientation::X, i) } else { (Orientation::Y, i - n_x) };
+                    Self::invalidate_crosshair(&mut self.st, &mut self.series, v, orientation, index, pointer);
+                }
             }
             let a = if i < n_x { &mut v.x_axes[i] } else { &mut v.y_axes[i - n_x] };
             a.remove_old_paints(&mut self.st);
@@ -1267,12 +1312,12 @@ impl Chart {
         }
         self.add_title_to_chart();
 
-        // the radius axes, then the angle axes: the padding, then AddVisual (an axis' scaler reads the other
-        // axes as they are when it is measured)
+        // the radius axes, then the angle axes. Every axis is padded before any is drawn: an axis reads the bounds
+        // of the other one (its scaler, and the radius labels go between two spokes of the angle axis)
         let n_radius = v.radius_axes.len();
-        for k in 0..(n_radius + v.angle_axes.len()) {
-            let (is_radius, i) = if k < n_radius { (true, k) } else { (false, k - n_radius) };
-            let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
+        let n_axes = n_radius + v.angle_axes.len();
+        for k in 0..n_axes {
+            let a = if k < n_radius { &mut v.radius_axes[k] } else { &mut v.angle_axes[k - n_radius] };
             if a.data_bounds.max == a.data_bounds.min {
                 let c = a.data_bounds.min * 0.3;
                 a.data_bounds.min -= c;
@@ -1294,26 +1339,35 @@ impl Chart {
                 a.data_bounds.max += p;
                 a.visible_data_bounds.max += p;
             }
-            if a.is_visible {
-                let scaler = if is_radius {
-                    PolarScaler::new(
+        }
+        // AddVisual
+        for k in 0..n_axes {
+            let (is_radius, i) = if k < n_radius { (true, k) } else { (false, k - n_radius) };
+            let is_visible = if is_radius { v.radius_axes[i].is_visible } else { v.angle_axes[i].is_visible };
+            if is_visible {
+                let (scaler, labels_angle) = if is_radius {
+                    let scaler = PolarScaler::new(
                         self.st.draw_margin_location,
                         self.st.draw_margin_size,
                         &v.angle_axes[0],
                         &v.radius_axes[i],
                         ctx,
-                    )
+                    );
+                    let angle =
+                        v.radius_axes[i].radius_labels_angle(&v.angle_axes[0], self.st.control_size, ctx, &scaler);
+                    (scaler, angle)
                 } else {
-                    PolarScaler::new(
+                    let scaler = PolarScaler::new(
                         self.st.draw_margin_location,
                         self.st.draw_margin_size,
                         &v.angle_axes[i],
                         &v.radius_axes[0],
                         ctx,
-                    )
+                    );
+                    (scaler, 0.0)
                 };
                 let a = if is_radius { &mut v.radius_axes[i] } else { &mut v.angle_axes[i] };
-                a.invalidate(&mut self.st, ctx, &scaler);
+                a.invalidate(&mut self.st, ctx, &scaler, labels_angle);
                 // AddVisual: RemoveOldPaints, then the element is measured
                 a.remove_old_paints(&mut self.st);
                 let e = Element::Axis(a.uid);
@@ -1496,6 +1550,12 @@ impl Chart {
                 self.end_zooming_section(x, y, siblings, changes);
                 return Pipelines::default();
             }
+            // apply the pending pan step (up to the release point) before the bounce, so the throttled step does
+            // not run after it and move the view past the data again
+            if self.panning {
+                self.pan_position = (x, y);
+                self.run_panning(siblings, changes);
+            }
             // bounce back on pointer up
             let flags = self.zoom_mode;
             if flags & ZOOM_NO_FIT == 0 {
@@ -1531,6 +1591,11 @@ impl Chart {
             return;
         }
         let (dx, dy) = (self.pan_position.0 - self.pan_previous.0, self.pan_position.1 - self.pan_previous.1);
+        // the step was already applied (on pointer up, before the bounce-back); panning by zero would still move
+        // a view that is past the data
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
         self.pan(self.zoom_mode, (dx, dy), siblings, changes);
         self.pan_previous = self.pan_position;
     }
@@ -1596,7 +1661,7 @@ impl Chart {
         let mut g = Gesture { st: &self.st, v, siblings, changes, updated: false };
         f(&mut g);
         if g.updated {
-            self.pending = true;
+            self.request_update();
         }
     }
 
@@ -1695,7 +1760,7 @@ impl Chart {
         let xy = (((x - start.0) as f64).powf(2.0) + ((y - start.1) as f64).powf(2.0)).sqrt();
         if xy < 15.0 {
             Self::hide_section(&mut self.st.scene, g);
-            self.pending = true; // Update()
+            self.request_update(); // Update()
             self.section_start = None;
             return;
         }
@@ -1724,23 +1789,31 @@ impl Chart {
         }
     }
 
-    /// InvokePointerLeft, up to its event: HoveredPointsChanged with the hovered points as the previous ones (raised
-    /// even when there are none). The engine runs its behaviors, then [`Chart::pointer_left`].
+    /// InvokePointerLeft, up to its event (EndHover): the pointer is out and the hovered points leave their hover
+    /// state. The engine runs its behaviors, then [`Chart::pointer_left`].
     pub fn pointer_leave(&mut self) {
-        let previous = self.points_json(&self.active_points.clone());
-        self.raise(
-            "hoveredPointsChanged",
-            vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
-        );
+        self.end_hover();
     }
 
-    /// InvokePointerLeft, after its event: the hovered points leave, the tooltip closes and the crosshairs clear.
+    /// Chart.EndHover: the pointer is no longer over the chart; the hovered points leave their hover state, and
+    /// HoveredPointsChanged is raised with the points that left, only when there were any.
+    fn end_hover(&mut self) {
+        self.is_pointer_in = false;
+        let (count, removed) = self.clean_hovered_points(&[]);
+        if count > 0 {
+            let previous = self.points_json(&removed);
+            self.raise(
+                "hoveredPointsChanged",
+                vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
+            );
+        }
+    }
+
+    /// InvokePointerLeft, after its event: the tooltip closes and the crosshairs clear.
     pub fn pointer_left(&mut self) {
         // GeoMapChart.InvokePointerLeft, after the base's: its own tooltip and hovered land
         self.with_map(|c, v| c.map_pointer_left(v));
-        let _ = self.clean_hovered_points(&[]);
         self.close_tooltip();
-        self.is_pointer_in = false;
     }
 
     /// GetFindingStrategy over a set of series.
@@ -1893,12 +1966,18 @@ impl Chart {
     }
 
     /// Chart.Unload (a view leaving the visual tree, SourceGenDrawnView's Unloaded): the canvas drops its paint
-    /// tasks (CoreMotionCanvas.Dispose: each paint forgets the canvas' geometries), the visuals collector and the
-    /// hovered points are cleared (without leaving their hover state), and a cartesian chart drops its virtual axes
-    /// and its crosshairs list. Nothing is measured until [`Chart::attach`].
+    /// tasks (CoreMotionCanvas.Dispose: each paint forgets the canvas' geometries), the visuals collector is cleared,
+    /// the hover ends as a pointer leave ends it (the tooltip hides), and a cartesian chart drops its virtual axes and
+    /// its crosshairs list. Nothing is measured until [`Chart::attach`].
     pub fn detach(&mut self) {
         self.loaded = false;
-        self.active_points.clear();
+        // the chart leaves the view: end the hover as a pointer leave does, so it does not come back with the old
+        // tooltip at a pointer position that is no longer over it
+        self.end_hover();
+        if self.is_tooltip_open {
+            self.is_tooltip_open = false;
+            self.tooltip.hide(&mut self.st);
+        }
         // CartesianChartEngine.Unload: _sharedEvents, the zooming section and the debounced fit
         self.shared_events = None;
         self.zooming_section = None;
@@ -1930,10 +2009,16 @@ impl Chart {
         self.st.canvas.dispose(&mut self.st.scene);
     }
 
+    /// Chart.Update: an update is requested (the host's throttle timer measures it).
+    pub fn request_update(&mut self) {
+        self.pending = true;
+        self.update_requests += 1;
+    }
+
     /// Chart.Load (the view is in the visual tree again): an update is requested.
     pub fn attach(&mut self) {
         self.loaded = true;
-        self.pending = true;
+        self.request_update();
     }
 
     /// Chart.DrawToolTip, up to HoveredPointsChanged: the hovered points enter (their hover state) and the ones left
@@ -2310,11 +2395,13 @@ impl Chart {
         let default = if self.is_map() { Color::rgba(0, 0, 0, 0) } else { Color::rgb(255, 255, 255) };
         let bg = self.background.unwrap_or(default);
         self.st.canvas.draw_frame(&mut self.st.scene, rec, bg);
-        // GeoMapChart.OnCanvasValidatedForRotation: a validated frame while the globe rotates asks for a forced update
-        if self.st.canvas.valid && self.loaded {
+        // GeoMapChart.OnCanvasFrameDrawnForRotation: every drawn frame (not only the ones that leave the canvas valid:
+        // another running animation would hold the rotation until it settles) asks for a forced update while the
+        // globe rotates; a pending update already serves the request (one queued measure)
+        if self.loaded {
             if let ChartKind::Map(v) = &self.kind {
                 if v.rotating() {
-                    self.pending = true;
+                    self.request_update();
                     self.forced = true;
                 }
             }

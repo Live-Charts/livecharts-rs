@@ -164,5 +164,16 @@ public sealed unsafe class LvcChart
     public void DebugPointerEvent(LvcPointerKind kind, float x, float y, bool pressed) =>
         LvcException.Check(NativeMethods.DebugPointerEvent(Use(), (int)kind, x, y, pressed ? 1 : 0), "lvc_debug_pointer_event");
 
+    /// <summary>lvc_debug_update_requests: how many updates were requested for the chart so far (conformance driver).</summary>
+    public ulong DebugUpdateRequests
+    {
+        get
+        {
+            ulong n;
+            LvcException.Check(NativeMethods.DebugUpdateRequests(Use(), &n), "lvc_debug_update_requests");
+            return n;
+        }
+    }
+
     public override string ToString() => $"LvcChart({Id})";
 }

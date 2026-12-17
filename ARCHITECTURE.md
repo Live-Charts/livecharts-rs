@@ -99,8 +99,8 @@ object with id", not a dangling pointer.
 ### Shared axes (step 12)
 
 In LiveCharts, `SharedAxes.Set(a, b, ...)` makes each axis of a group hold the others (`CoreAxis.SharedWith`), so one
-chart's code writes into another chart's axis objects: its measure appends its series' bounds to them
-(`AppendLimits`), a zoom, a pan, the zoom's fit, a zooming section and the screen data ratio set their limits
+chart's code reads and writes another chart's axis objects: its measure reads their last own range
+(`UnionSharedBounds`), a zoom, a pan, the zoom's fit, a zooming section and the screen data ratio set their limits
 (`SetLimits`), and `GetLimits` reads all of them. The chart that measures a shared axis also joins a `HashSet` of the
 group's charts (`SubscribeSharedEvents`, `_sharedEvents`) through which it shares its crosshairs and its pointer leave.
 These are references across charts, and two charts that measure on different threads race on them (core issue 4 of
@@ -114,15 +114,17 @@ the spike). Here:
 - **The engine lends a chart the other charts' members, for one call.** `Engine::lend` walks the chart table once
   (`iter_mut`), takes the `&mut Chart` that runs and a `&mut Axis` of every axis of another chart in one of its
   groups (`zoom::Sibling`: the axis, its chart, its group and place), and hands both to the chart's step:
-  `Chart::measure` (`AppendLimits`, the screen data ratio), the pointer up (the pan bounce, a zooming section), a pan
+  `Chart::measure` (`UnionSharedBounds`, the screen data ratio), the pointer up (the pan bounce, a zooming section), a pan
   step, a zoom and the fit. The borrows are disjoint by construction; nothing is shared and nothing is a `RefCell`.
   The members of the group in the chart itself come from its own view. `SharedWith`'s order is the group's order
   without the axis. A chart without shared axes skips the walk.
 - **Measures are sequential, in a defined order.** A host measures one chart after another (the conformance driver in
-  spec order, as the oracle's driver). A chart's measure appends its bounds to its partners' axes, and the partner's
-  next measure starts by resetting them (`OnMeasureStarted`), so between measures the first chart's axis holds both
-  charts' bounds and the second's only its own until the first measures again. That is LiveCharts' output when the
-  measures do not overlap, which is what the references record; the overlap, a race, is not reproduced.
+  spec order, as the oracle's driver). A chart's measure writes only its own axes: each shared axis keeps the range
+  of its own chart's data (`Axis::own_data_bounds`, `own_visible_data_bounds`) and draws the union with the last own
+  range of its partners (`zoom::union_shared_bounds`, LiveCharts #2492); when its own range changed, the charts that
+  share its events get an update (`Chart::shared_range_changed`). So the chart that measures first reads its
+  partners' range of their previous measure until it measures again. That is LiveCharts' output when the measures
+  do not overlap, which is what the references record; the overlap, a race, is not reproduced.
 - **Limits set through the properties** (`SetLimits` with `notify`: zoom, pan, fit, sections) request the update of
   the chart that owns each changed axis (`Sibling::changed`, then its `pending`), and a watched limit raises
   `propertyChanged` (`zoom::LimitChange`: the shared axes first, then the axis; `minLimit` then `maxLimit`), after the

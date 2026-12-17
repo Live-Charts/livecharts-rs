@@ -195,6 +195,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "lvc_debug_pointer_event")]
     public static partial int DebugPointerEvent(nint chart, int kind, float x, float y, int pressed);
 
+    [LibraryImport(Library, EntryPoint = "lvc_debug_update_requests")]
+    public static partial int DebugUpdateRequests(nint chart, ulong* count);
+
     // ----------------------------------------------------------------------------------------------- strings
 
     /// <summary>A UTF-8 string of the library (pointer + length), decoded.</summary>

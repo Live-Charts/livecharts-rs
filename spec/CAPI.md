@@ -65,7 +65,7 @@ The header is the reference; this is the map.
 | input | `lvc_chart_pointer` (move/down/up/leave/wheel, button, wheel delta) |
 | events | `lvc_set_event_callback`, `lvc_dispatch_events`, `lvc_poll_event` (`lvc_event`) |
 | host functions | `lvc_register_function` (`"@name"` in a spec → a host callback, `lvc_function_fn` → `lvc_value`) |
-| debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times), `lvc_debug_hover`, `lvc_debug_pointer_event` (the conformance driver's input) |
+| debug (unstable) | `lvc_debug_chart_stats` (`lvc_debug_stats`: measures, frames, paints, times), `lvc_debug_hover`, `lvc_debug_pointer_event`, `lvc_debug_update_requests` (the conformance driver's input) |
 
 A window host does `lvc_init` → `lvc_document_load` → `lvc_document_chart` → `lvc_chart_resize(w, h, dpr)`, then per
 display frame `lvc_chart_paint` and, when it changed, shows `lvc_chart_pixels`; mouse input goes to
@@ -457,7 +457,8 @@ return `LVC_ERR_UNSUPPORTED` and the library has no C++ dependency. Building, li
   world map (a map spec without `activeMap` fails to load otherwise).
 - `LVC_ERR_INTERNAL` says what a panic does; the painter's text (Open Sans) and surface (transparent) are stated;
   a failing host function is logged as `@name: <message>`.
-- Debug: `lvc_debug_hover` and `lvc_debug_pointer_event`, the conformance driver's input (the oracle's internals).
+- Debug: `lvc_debug_hover`, `lvc_debug_pointer_event` and `lvc_debug_update_requests`, the conformance driver's input
+  (the oracle's internals).
 
 **Decisions.**
 - **One engine, one lock.** The engine lives in a process-wide `Mutex` at the FFI edge (`edge.rs`); the core keeps

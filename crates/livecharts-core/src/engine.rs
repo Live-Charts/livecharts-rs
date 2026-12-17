@@ -215,7 +215,7 @@ impl Engine {
         if c.width != width || c.height != height {
             c.width = width;
             c.height = height;
-            c.pending = true;
+            c.request_update();
         }
         self.collect(h);
         Ok(())
@@ -253,6 +253,13 @@ impl Engine {
         c.forced = false;
         self.subscribe_shared(h);
         let (drawn, _) = self.lend(h, |c, siblings| c.measure(siblings))?;
+        if std::mem::take(&mut self.chart(h)?.shared_range_changed) {
+            for other in self.shared_charts(h) {
+                if let Some(c) = self.charts.get_mut(other) {
+                    c.request_update();
+                }
+            }
+        }
         let mut r = Ok(());
         if drawn && self.chart(h)?.tooltip_open() {
             r = self.run_hover(h);
@@ -285,6 +292,11 @@ impl Engine {
     /// Whether an update was requested since the last measure (a host's throttle timer runs [`Engine::measure`]).
     pub fn pending(&mut self, h: usize) -> Result<bool, Error> {
         self.chart(h).map(|c| c.pending)
+    }
+
+    /// How many updates were requested for the chart so far (the update throttler's calls).
+    pub fn update_requests(&mut self, h: usize) -> Result<u64, Error> {
+        self.chart(h).map(|c| c.update_requests)
     }
 
     /// The charts with an update pending, in handle order.
@@ -511,7 +523,7 @@ impl Engine {
         changed.dedup();
         for &k in &changed {
             if let Some(c) = self.charts.get_mut(k) {
-                c.pending = true;
+                c.request_update();
             }
         }
         Ok((r, changed))
@@ -612,8 +624,9 @@ impl Engine {
     pub fn detach(&mut self, h: usize) -> Result<(), Error> {
         self.enter();
         self.chart(h)?.detach();
+        let r = self.dispatch_chart(h);
         self.collect(h);
-        Ok(())
+        r
     }
 
     /// The view is in the visual tree again (Chart.Load): an update is requested.

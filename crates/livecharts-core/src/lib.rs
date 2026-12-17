@@ -37,6 +37,7 @@ pub mod hover;
 pub mod json;
 pub mod legend;
 pub mod map;
+pub mod markers;
 pub mod motion;
 pub mod netset;
 pub mod netsort;
@@ -169,6 +170,11 @@ pub mod api {
     /// [`Engine::pending`].
     pub fn pending(h: usize) -> Result<bool, Error> {
         with(|e| e.pending(h))?
+    }
+
+    /// [`Engine::update_requests`].
+    pub fn update_requests(h: usize) -> Result<u64, Error> {
+        with(|e| e.update_requests(h))?
     }
 
     /// [`Engine::forced`].

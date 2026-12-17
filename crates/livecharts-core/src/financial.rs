@@ -242,6 +242,8 @@ impl Series {
             let open = primary_scale.to_pixels(point.w);
             let close = primary_scale.to_pixels(point.quaternary());
             let low = primary_scale.to_pixels(point.quinary());
+            // compare values, not pixels: an inverted axis flips the pixels but not the trend
+            let is_bullish = point.quaternary() > point.w;
             let layout = CandleLayout {
                 x: secondary - uwm,
                 y: high,
@@ -250,8 +252,8 @@ impl Series {
                 hover_x: secondary - category_width * 0.5,
                 hover_width: category_width,
             };
-            // AttachVisualToPaints: open > close in pixels is a bullish candle
-            let (add, remove) = if open > close {
+            // AttachVisualToPaints: a bullish candle (close value > open value) takes the up paints
+            let (add, remove) = if is_bullish {
                 ([up_fill, up_stroke], [down_fill, down_stroke])
             } else {
                 ([down_fill, down_stroke], [up_fill, up_stroke])

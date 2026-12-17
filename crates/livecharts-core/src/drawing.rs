@@ -501,6 +501,10 @@ impl Geom {
     pub fn set_opacity(&mut self, v: f32) {
         self.opacity.set(v, self.now, &self.transitions, &mut self.valid)
     }
+    /// CompleteTransition(Opacity).
+    pub fn complete_opacity_transition(&mut self) {
+        self.opacity.finish();
+    }
     pub fn width(&mut self) -> f32 {
         self.width.get(self.now, &self.transitions, &mut self.valid)
     }
@@ -1141,8 +1145,8 @@ impl Scene {
         self.complete_transition_all(g);
     }
 
-    /// LabelGeometry.BlobArray: rebuilt when the (text, size, padding, max width) key or the paint changed, and
-    /// never for an empty text (the previous blobs stay).
+    /// LabelGeometry.BlobArray: rebuilt when the (text, size, padding, max width) key or the paint changed; an empty
+    /// text is cached like any other text (no blobs), so the blobs of the previous text are not drawn or measured.
     pub fn blob_array(&mut self, g: GeomId) -> Rc<BlobArray> {
         let gm = &mut self.geoms[g];
         let text_size = gm.text_size.get(gm.now, &gm.transitions, &mut gm.valid);
@@ -1155,8 +1159,15 @@ impl Scene {
             ls.max_width.to_bits(),
         );
         let changed = ls.blobs.is_none() || ls.key.as_ref() != Some(&key) || ls.prev_paint != ls.paint;
-        if !changed || ls.text.is_empty() {
+        if !changed {
             return ls.blobs.clone().unwrap_or_else(|| Rc::new(BlobArray::default()));
+        }
+        if ls.text.is_empty() {
+            let b = Rc::new(BlobArray::default());
+            ls.blobs = Some(b.clone());
+            ls.key = Some(key);
+            ls.prev_paint = ls.paint;
+            return b;
         }
         let backend = &mut self.text;
         let tf = match ls.paint {

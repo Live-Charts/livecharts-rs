@@ -608,6 +608,16 @@ mod conformance {
         })
     }
 
+    /// How many updates were requested for the chart so far, modulo 2^31 (the driver compares two counts): the
+    /// updates a zoom's fit requested, told from an update already pending, as the oracle counts them.
+    #[no_mangle]
+    pub extern "C" fn lvc_test_update_requests(h: i32) -> i32 {
+        guard(panicked, || match api::update_requests(h as usize) {
+            Ok(n) => (n & 0x7fff_ffff) as i32,
+            Err(e) => fail(e),
+        })
+    }
+
     /// The hover pipeline at a position without the chart's pointer handler (the oracle's Internals.MovePointer).
     #[no_mangle]
     pub extern "C" fn lvc_test_hover(h: i32, x: f32, y: f32) -> i32 {

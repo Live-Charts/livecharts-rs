@@ -125,6 +125,15 @@ pub struct PolarCtx {
     pub initial_rotation: f32,
 }
 
+/// What the step of a radius axis reads besides the control size (Extensions.GetTick): the chart's draw margin,
+/// the size of the axis' largest label (PossibleMaxLabelSize) and the angle its labels are drawn along, in degrees.
+#[derive(Clone, Copy)]
+pub struct RadiusTick {
+    pub draw_margin_size: (f32, f32),
+    pub label_size: (f32, f32),
+    pub labels_angle: f64,
+}
+
 /// Measure/PolarScaler.
 #[derive(Clone, Copy, Debug)]
 pub struct PolarScaler {
@@ -244,6 +253,8 @@ pub struct PolarAxis {
     pub is_visible: bool,
     pub name_paint: Option<PaintId>,
     pub labels_paint: Option<PaintId>,
+    /// PossibleMaxLabelSize, measured once per measure (Initialize clears it).
+    possible_max_label_size: Option<(f32, f32)>,
     pub separators_paint: Option<PaintId>,
     pub user_set: Vec<&'static str>,
     pub themed: bool,
@@ -260,6 +271,44 @@ pub struct PolarAxis {
 }
 
 /// A separator's dictionary key: the value's bits (0 and -0 are the same key, as double equality says).
+/// GetDrawnSeparators: the separators the axis draws, from min to max. On a full circle a value one whole range
+/// after the first separator lands on the same angle as the first one (a closed polar line ends its angle axis
+/// there), so it is skipped: its label would cover the first label.
+struct DrawnSeparators {
+    is_full_circle: bool,
+    min: f64,
+    range: f64,
+    first: Option<f64>,
+}
+
+impl DrawnSeparators {
+    fn new(orientation: PolarOrientation, ctx: PolarCtx, min: f64, max: f64) -> DrawnSeparators {
+        DrawnSeparators {
+            is_full_circle: orientation == PolarOrientation::Angle && ctx.total_angle as f64 >= 360.0,
+            min,
+            range: max - min,
+            first: None,
+        }
+    }
+
+    fn keep(&mut self, i: f64) -> bool {
+        if i < self.min {
+            return false;
+        }
+        if self.is_full_circle {
+            if let Some(first) = self.first {
+                if (i - first - self.range).abs() <= self.range * 1e-9 {
+                    return false;
+                }
+            }
+        }
+        if self.first.is_none() {
+            self.first = Some(i);
+        }
+        true
+    }
+}
+
 fn value_key(v: f64) -> u64 {
     if v == 0.0 {
         0
@@ -281,7 +330,8 @@ impl PolarAxis {
             spec_id: None,
             name: None,
             name_text_size: 20.0,
-            labels_angle: 0.0,
+            // NaN: halfway between the first two spokes of the angle axis (radius_labels_angle)
+            labels_angle: f64::NAN,
             labeler: Labeler::Default,
             labels: None,
             min_step: 0.0,
@@ -302,6 +352,7 @@ impl PolarAxis {
             is_visible: true,
             name_paint: None,
             labels_paint: None,
+            possible_max_label_size: None,
             separators_paint: None,
             user_set: Vec::new(),
             themed: false,
@@ -345,6 +396,7 @@ impl PolarAxis {
         self.orientation = orientation;
         self.data_bounds = Bounds::new();
         self.visible_data_bounds = Bounds::new();
+        self.possible_max_label_size = None;
     }
 
     /// GetActualLabeler: the named labeler of the labels (the step is at least 1 then).
@@ -358,25 +410,84 @@ impl PolarAxis {
         }
     }
 
-    /// Extensions.GetTick(IPolarAxis): separations by the control's size (a 30 px arc per angle step, 90 px per
-    /// radius step).
-    pub fn get_tick(&self, control_size: (f32, f32), ctx: PolarCtx, bounds: Option<&Bounds>) -> f64 {
+    /// Extensions.GetTick(IPolarAxis). An angle axis: a 30 px arc per step. A radius axis: as many steps as its
+    /// largest label fits along the radius (`radius`, what the radius step reads besides the control size).
+    pub fn get_tick(
+        &self,
+        control_size: (f32, f32),
+        ctx: PolarCtx,
+        bounds: Option<&Bounds>,
+        radius: Option<RadiusTick>,
+    ) -> f64 {
         let b = bounds.unwrap_or(&self.visible_data_bounds);
         let max = self.max_limit.unwrap_or(b.max);
         let min = self.min_limit.unwrap_or(b.min);
         let min_d = if control_size.0 < control_size.1 { control_size.0 } else { control_size.1 };
-        let radius = min_d - ctx.inner_radius;
         let c = min_d * ctx.total_angle / 360.0;
         let range = max - min;
         let separations = if self.orientation == PolarOrientation::Angle {
             ((c / 30.0) as f64).round_ties_even()
         } else {
-            ((radius / 90.0) as f64).round_ties_even()
+            // the labels of a radius axis are drawn along one line from the center, the step leaves room for the
+            // largest one: what it takes along that line, its width when the line is horizontal, its height when
+            // it is vertical
+            const MIN_LABEL_SIZE: f32 = 10.0;
+            let rt = radius.unwrap_or(RadiusTick {
+                draw_margin_size: (0.0, 0.0),
+                label_size: (0.0, 0.0),
+                labels_angle: f64::NAN,
+            });
+            // the draw margin once the chart measured it, the angle labels are outside of it
+            let dm = rt.draw_margin_size;
+            let area = if dm.0 > 0.0 && dm.1 > 0.0 { dm } else { control_size };
+            let d = if area.0 < area.1 { area.0 } else { area.1 };
+            let (lw, lh) = rt.label_size;
+            let mut label = MIN_LABEL_SIZE as f64;
+            // nothing to measure while the series are still adding their bounds
+            if lw > 0.0 && lh > 0.0 {
+                let angle = rt.labels_angle * std::f64::consts::PI / 180.0;
+                // the angle axis has no limits yet either, the label could point anywhere: the larger side
+                let along = if angle.is_nan() || angle.is_infinite() {
+                    (if lw > lh { lw } else { lh }) as f64
+                } else {
+                    (lw as f64 * angle.cos()).abs() + (lh as f64 * angle.sin()).abs()
+                };
+                if along > label {
+                    label = along;
+                }
+            }
+            let r = d as f64 * 0.5 - ctx.inner_radius as f64;
+            let radius = if label > r { label } else { r };
+            let separations = (radius / label).round_ties_even();
+            if separations > 1.0 {
+                separations
+            } else {
+                1.0
+            }
         };
+        self.nice_tick(range, separations).0
+    }
+
+    /// Extensions.GetPaddingTick: the step a polar line pads its radius bounds with, 90 px per step on the
+    /// shorter side of the control. The padding sets the scale of the chart, it does not follow the labels.
+    pub fn get_padding_tick(&self, control_size: (f32, f32), ctx: PolarCtx, bounds: &Bounds) -> f64 {
+        let max = self.max_limit.unwrap_or(bounds.max);
+        let min = self.min_limit.unwrap_or(bounds.min);
+        let min_d = if control_size.0 < control_size.1 { control_size.0 } else { control_size.1 };
+        let radius = min_d - ctx.inner_radius;
+        let separations = ((radius / 90.0) as f64).round_ties_even();
+        let (mut tick, mut magnitude) = self.nice_tick(max - min, separations);
+        // the padding keeps the scale it had while MinSeparators (3 by default) applied to it
+        crate::axis::ensure_min_separators(3, self.force_step_to_min, max - min, &mut tick, &mut magnitude);
+        tick
+    }
+
+    /// The round tick for `separations` over `range`: (tick, magnitude).
+    fn nice_tick(&self, range: f64, separations: f64) -> (f64, f64) {
         let minimum = range / separations;
-        let mut magnitude = 10f64.powf((minimum.ln() / 10f64.ln()).floor());
+        let magnitude = 10f64.powf((minimum.ln() / 10f64.ln()).floor());
         let residual = minimum / magnitude;
-        let mut tick = if residual > 5.0 {
+        let tick = if residual > 5.0 {
             10.0 * magnitude
         } else if residual > 2.0 {
             5.0 * magnitude
@@ -385,19 +496,78 @@ impl PolarAxis {
         } else {
             magnitude
         };
-        crate::axis::ensure_min_separators(
-            self.min_separators,
-            self.force_step_to_min,
-            range,
-            &mut tick,
-            &mut magnitude,
-        );
-        tick
+        (tick, magnitude)
+    }
+
+    /// PossibleMaxLabelSize: the size of the largest label the axis could draw with its current limits, kept for
+    /// the rest of the measure once there is something to measure.
+    pub fn possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
+        if let Some(size) = self.possible_max_label_size {
+            return size;
+        }
+        let size = self.measure_possible_max_label_size(sc);
+        // while the series are still adding their bounds there is nothing to measure yet, it is not kept
+        if size.0 > 0.0 || size.1 > 0.0 {
+            self.possible_max_label_size = Some(size);
+        }
+        size
+    }
+
+    /// GetPossibleMaxLabelSize: measures the labels of about 25 values between the limits and keeps the largest
+    /// size; the values are multiples of a round step, like the ones the axis draws.
+    fn measure_possible_max_label_size(&mut self, sc: &mut Scene) -> (f32, f32) {
+        let Some(paint) = self.labels_paint else { return (0.0, 0.0) };
+        if self.visible_data_bounds.is_empty {
+            return (0.0, 0.0);
+        }
+        let labeler = self.actual_labeler();
+        let max = self.max_limit.unwrap_or(self.visible_data_bounds.max);
+        let min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
+        if max - min <= 0.0 {
+            return (0.0, 0.0);
+        }
+        const TEST_SEPARATORS: f64 = 25.0;
+        let raw = (max - min) / TEST_SEPARATORS;
+        let magnitude = 10f64.powf(raw.log10().floor());
+        let residual = raw / magnitude;
+        let mut s = if residual > 5.0 {
+            10.0 * magnitude
+        } else if residual > 2.0 {
+            5.0 * magnitude
+        } else if residual > 1.0 {
+            2.0 * magnitude
+        } else {
+            magnitude
+        };
+        if s < self.min_step {
+            s = self.min_step;
+        }
+        if self.force_step_to_min {
+            s = self.min_step;
+        }
+        let ts = self.text_size as f32;
+        let r = self.labels_rotation as f32;
+        let now = sc.time.now_ticks();
+        let (mut width, mut height) = (0f32, 0f32);
+        let mut i = (min / s).ceil() * s;
+        while i <= max {
+            let text = labeler.label(i, now);
+            let (paints, backend) = (&sc.paints, &mut sc.text);
+            let m = measure_label(backend, &text, ts, self.labels_padding, r, &paints[paint]);
+            if m.0 > width {
+                width = m.0;
+            }
+            if m.1 > height {
+                height = m.1;
+            }
+            i += s;
+        }
+        (width, height)
     }
 
     /// The axis' step: the tick, at least MinStep (MinStep when ForceStepToMin).
-    fn step(&self, control_size: (f32, f32), ctx: PolarCtx) -> f64 {
-        let mut s = self.get_tick(control_size, ctx, None);
+    fn step(&self, control_size: (f32, f32), ctx: PolarCtx, radius: Option<RadiusTick>) -> f64 {
+        let mut s = self.get_tick(control_size, ctx, None, radius);
         if s < self.min_step {
             s = self.min_step;
         }
@@ -418,7 +588,7 @@ impl PolarAxis {
         let Some(paint) = self.labels_paint else { return 0.0 };
         let ts = self.text_size as f32;
         let labeler = self.actual_labeler();
-        let s = self.step(control_size, ctx);
+        let s = self.step(control_size, ctx, None);
         let max = self.max_limit.unwrap_or(self.visible_data_bounds.max);
         let min = self.min_limit.unwrap_or(self.visible_data_bounds.min);
         let start = (min / s).trunc() * s;
@@ -426,8 +596,13 @@ impl PolarAxis {
         // the raw rotation: the tangent flags are not taken out here
         let r = self.labels_rotation as f32;
         let now = sc.time.now_ticks();
+        let mut drawn = DrawnSeparators::new(self.orientation, ctx, min, max);
         let mut i = start;
         while i <= max {
+            if !drawn.keep(i) {
+                i += s;
+                continue;
+            }
             let text = labeler.label(i, now);
             let rotation =
                 r + if self.orientation == PolarOrientation::Angle { scaler.get_angle(i) - 90.0 } else { 0.0 };
@@ -452,11 +627,51 @@ impl PolarAxis {
 
     /// CorePolarAxis.Invalidate: the separators (lines from the center for an angle, circles for a radius) and
     /// their labels, on a white background.
-    pub fn invalidate(&mut self, st: &mut ChartState, ctx: PolarCtx, scaler: &PolarScaler) {
+    /// GetRadiusLabelsAngle: the angle in degrees of the line the radius labels are drawn along. LabelsAngle when it
+    /// is set, otherwise halfway between the first two spokes of the angle axis: a spoke is where the points of the
+    /// series and the angle labels are, the labels there would sit under the points and the last one on top of an
+    /// angle label. (Polar axes take no custom separators in the spec, so only the step's spokes are read.)
+    pub fn radius_labels_angle(
+        &self,
+        angle_axis: &PolarAxis,
+        control_size: (f32, f32),
+        ctx: PolarCtx,
+        scaler: &PolarScaler,
+    ) -> f64 {
+        if !self.labels_angle.is_nan() {
+            return self.labels_angle;
+        }
+        let min = angle_axis.min_limit.unwrap_or(angle_axis.visible_data_bounds.min);
+        let mut step = angle_axis.get_tick(control_size, ctx, None, None);
+        if step < angle_axis.min_step {
+            step = angle_axis.min_step;
+        }
+        if angle_axis.force_step_to_min {
+            step = angle_axis.min_step;
+        }
+        if step <= 0.0 {
+            return scaler.get_angle(min) as f64;
+        }
+        let mut first = (min / step).trunc() * step;
+        if first < min {
+            first += step;
+        }
+        let second = first + step;
+        scaler.get_angle((first + second) * 0.5) as f64
+    }
+
+    /// Invalidate. `labels_angle`: the radius labels' angle (radius_labels_angle), unused by an angle axis.
+    pub fn invalidate(&mut self, st: &mut ChartState, ctx: PolarCtx, scaler: &PolarScaler, labels_angle: f64) {
         let animation = self.animation(st);
         // GetTick, then the labeler (labels make the step at least 1), then MinStep and ForceStepToMin
         let labeler = self.actual_labeler();
-        let s = self.step(st.control_size, ctx);
+        let radius = if self.orientation == PolarOrientation::Radius {
+            let label_size = self.possible_max_label_size(&mut st.scene);
+            Some(RadiusTick { draw_margin_size: st.draw_margin_size, label_size, labels_angle })
+        } else {
+            None
+        };
+        let s = self.step(st.control_size, ctx, radius);
 
         for (paint, zindex) in [
             (self.name_paint, -1.0),       // PaintConstants.AxisNamePaintZIndex
@@ -484,7 +699,7 @@ impl PolarAxis {
             if angle {
                 scaler.to_pixels(v, scaler.max_radius)
             } else {
-                scaler.to_pixels_in_degrees(self.labels_angle, v)
+                scaler.to_pixels_in_degrees(labels_angle, v)
             }
         };
         let circle_radius = |l: (f32, f32)| (((l.0 - cx) as f64).powi(2) + ((l.1 - cy) as f64).powi(2)).sqrt() as f32;
@@ -492,9 +707,10 @@ impl PolarAxis {
         let sc = &mut st.scene;
         let now = sc.time.now_ticks();
         let mut measured: Vec<u64> = Vec::new();
+        let mut drawn = DrawnSeparators::new(self.orientation, ctx, min, max);
         let mut i = start;
         while i <= max {
-            if i < min {
+            if !drawn.keep(i) {
                 i += s;
                 continue;
             }
@@ -621,13 +837,14 @@ impl PolarAxis {
                 }
                 gm.set_opacity(0.0);
                 gm.remove_on_completed = true;
-                if let Some(l) = label_g {
-                    let lm = &mut sc.geoms[l];
-                    lm.set_opacity(0.0);
-                    lm.remove_on_completed = true;
-                }
             }
-            // without a geometry the label stays where it is (LiveCharts returns before it)
+            // the line (or circle) and the label are independent: an axis without separator lines still has
+            // labels to remove
+            if let Some(l) = label_g {
+                let lm = &mut sc.geoms[l];
+                lm.set_opacity(0.0);
+                lm.remove_on_completed = true;
+            }
             self.separators.remove(&k);
         }
     }
@@ -763,15 +980,14 @@ fn polar_spline(
         let xc3 = (next.0 + next2.0) / 2.0f32;
         let yc3 = (next.1 as f64 + nys + next2.1 as f64 + nnys) / 2.0;
 
-        // the `+ pys` (and `+ cys`, `+ nys`) is LiveCharts' own sign, kept
         let dx1 = current.0 - previous.0;
-        let dy1 = current.1 as f64 + cys - previous.1 as f64 + pys;
+        let dy1 = current.1 as f64 + cys - (previous.1 as f64 + pys);
         let len1 = ((dx1 * dx1) as f64 + dy1 * dy1).sqrt() as f32;
         let dx2 = next.0 - current.0;
-        let dy2 = next.1 as f64 + nys - current.1 as f64 + cys;
+        let dy2 = next.1 as f64 + nys - (current.1 as f64 + cys);
         let len2 = ((dx2 * dx2) as f64 + dy2 * dy2).sqrt() as f32;
         let dx3 = next2.0 - next.0;
-        let dy3 = next2.1 as f64 + nnys - next.1 as f64 + nys;
+        let dy3 = next2.1 as f64 + nnys - (next.1 as f64 + nys);
         let len3 = ((dx3 * dx3) as f64 + dy3 * dy3).sqrt() as f32;
 
         let mut k1 = len1 / (len1 + len2);
@@ -863,7 +1079,7 @@ impl Series {
             radius_axis.max_limit.unwrap_or(f64::MAX),
         );
         let raw = self.data_bounds(&mut st.scene, None, limits);
-        let tick_primary = radius_axis.get_tick(st.control_size, ctx, Some(&raw.visible_primary));
+        let tick_primary = radius_axis.get_padding_tick(st.control_size, ctx, &raw.visible_primary);
         let mut tp = tick_primary * self.data_padding.1 as f64;
         let vp = &raw.visible_primary;
         if vp.max - vp.min == 0.0 {
@@ -908,6 +1124,8 @@ impl Series {
         let labels_paint = if self.show_data_labels { self.data_labels_paint } else { None };
         let is_closed = self.polar().is_closed;
         let labels_position = self.polar().labels_position;
+        // MarkerHoverArea: the geometry's stroke and the hover state's scale
+        let marker = (self.paint_thickness(&st.scene, self.geometry_stroke), self.hover_scale());
 
         let mut cleanup = Cleanup::for_points(&self.ever_fetched, &mut st.scene.points);
         let mut fetched = std::mem::take(&mut self.scratch.fetched);
@@ -928,11 +1146,16 @@ impl Series {
             segments.push(current);
         }
 
+        let mode = self.geometry_visibility;
+        self.auto_geometries.begin();
         let mut spline = Vec::new();
         let mut segment_i = 0usize;
         for segment in segments.iter() {
             let mut has_paths = false;
             let mut is_segment_empty = true;
+            // a segment of a single point has no line, see AutoGeometryVisibility::keep_visible
+            let mut segment_points = 0;
+            let mut segment_geometry = None;
             let mut stroke_vector: Option<VectorManager> = None;
             let mut fill_vector: Option<VectorManager> = None;
             polar_spline(&st.scene, segment, scaler, self.line_smoothness, is_closed, &mut spline);
@@ -977,6 +1200,7 @@ impl Series {
                 let point = &sc.points[pid];
                 let (g, s) = (point.visual.unwrap(), point.segment.unwrap());
                 let (point_id, entity_index) = (point.id, point.entity_index);
+                self.auto_geometries.apply(sc, Some(g), mode);
                 self.ever_fetched.add(point_id, pid);
                 if let Some(p) = self.geometry_fill {
                     sc.paints[p].add_geometry(g);
@@ -999,6 +1223,7 @@ impl Series {
                 sm.set_xj(data.x2 as f32);
                 sm.set_yj(data.y2 as f32);
                 let (x, y) = cp;
+                self.auto_geometries.add(x, y, true);
                 let gm = &mut sc.geoms[g];
                 gm.set_x(x - hgs);
                 gm.set_y(y - hgs);
@@ -1008,6 +1233,7 @@ impl Series {
                 let hags = if gs < 16.0 { 16.0 } else { gs };
                 let point = &mut sc.points[pid];
                 let mut ha = crate::hover::Area::rect(point.hover_area);
+                ha.set_marker(x, y, gs, gs, marker.0, marker.1);
                 ha.set_dimensions(x - hags * 0.5, y - hags * 0.5, hags, hags).center_x_tooltip().center_y_tooltip();
                 point.hover_area = Some(crate::hover::Area::Rect(ha));
                 cleanup.clean(point);
@@ -1024,6 +1250,11 @@ impl Series {
                     );
                 }
                 self.on_point_measured(sc, pid);
+                segment_points += 1;
+                segment_geometry = Some((g, None));
+            }
+            if segment_points == 1 {
+                self.keep_segment_geometry_visible(&mut st.scene, segment_geometry);
             }
             if let Some(p) = self.geometry_fill {
                 st.canvas.add_task(p, ZONE_DRAW_MARGIN);
@@ -1049,6 +1280,8 @@ impl Series {
             st.canvas.add_task(p, ZONE_DRAW_MARGIN);
             st.scene.paints[p].zindex = actual_zindex + 0.5;
         }
+        // the geometries that were measured before the visibility changed take the new opacity
+        self.end_auto_geometries(&mut st.scene, true);
         // ChartPointCleanupContext.CollectPoints
         if cleanup.to_delete != 0 {
             let sc = &mut st.scene;

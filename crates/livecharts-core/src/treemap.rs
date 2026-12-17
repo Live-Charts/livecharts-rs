@@ -466,6 +466,7 @@ impl Series {
         }
 
         let nodes = self.top_nodes();
+        let is_visible = self.is_visible;
         let c = Ctx {
             fill: self.fill,
             stroke: self.stroke,
@@ -483,7 +484,10 @@ impl Series {
         props.weights.clear();
         let mut m =
             Measure { sc: &mut st.scene, entities: &self.entities, props, next_point_id: &mut self.next_point_id, c };
-        m.layout_siblings(&nodes, rect);
+        // a hidden series lays out no tile, the reap below collapses the ones it had
+        if is_visible {
+            m.layout_siblings(&nodes, rect);
+        }
 
         let sc = &mut st.scene;
         if props.node_visuals.len() != props.seen.len() {

@@ -70,6 +70,13 @@ pub struct StatesTracker {
     originals: Vec<(Prop, Value)>,
 }
 
+impl StatesTracker {
+    /// ActiveStates.Contains.
+    pub fn is_active(&self, name: &str) -> bool {
+        self.active.iter().any(|a| a == name)
+    }
+}
+
 impl Value {
     fn trace(&self, m: &mut Marker) {
         if let Value::Paint(p) = self {
@@ -124,6 +131,11 @@ impl VisualStates {
     /// The paints the states' setters hold.
     pub fn trace(&self, m: &mut Marker) {
         self.states.iter().for_each(|s| s.trace(m));
+    }
+
+    /// The value a state sets a property to (the state's DrawnPropertiesDictionary.TryGetValue).
+    pub fn setter(&self, name: &str, prop: Prop) -> Option<&Value> {
+        self.get(name)?.setters.iter().find(|(p, _)| *p == prop).map(|(_, v)| v)
     }
 
     fn get(&self, name: &str) -> Option<&State> {
