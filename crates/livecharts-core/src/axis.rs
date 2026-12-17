@@ -108,6 +108,10 @@ pub struct Axis {
     pub name_desired_size: Rect,
     pub data_bounds: Bounds,
     pub visible_data_bounds: Bounds,
+    /// IInternalCartesianAxis.OwnDataBounds and OwnVisibleDataBounds: the bounds of the axis' own chart in its last
+    /// measure, without the data of the axes it is shared with. None until the axis is measured with shared axes.
+    pub own_data_bounds: Option<Bounds>,
+    pub own_visible_data_bounds: Option<Bounds>,
     possible_max_labels_size: Option<(f32, f32)>,
     /// The range PossibleMaxLabelSize was measured over.
     possible_max_labels_range: (f64, f64),
@@ -287,6 +291,8 @@ impl Axis {
             name_desired_size: Rect::default(),
             data_bounds: Bounds::new(),
             visible_data_bounds: Bounds::new(),
+            own_data_bounds: None,
+            own_visible_data_bounds: None,
             possible_max_labels_size: None,
             possible_max_labels_range: (0.0, 0.0),
             animatable_min: None,

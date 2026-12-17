@@ -172,6 +172,11 @@ pub mod api {
         with(|e| e.pending(h))?
     }
 
+    /// [`Engine::update_requests`].
+    pub fn update_requests(h: usize) -> Result<u64, Error> {
+        with(|e| e.update_requests(h))?
+    }
+
     /// [`Engine::forced`].
     pub fn forced(h: usize) -> Result<bool, Error> {
         with(|e| e.forced(h))?

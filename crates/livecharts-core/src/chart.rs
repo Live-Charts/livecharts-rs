@@ -338,6 +338,11 @@ pub struct Chart {
     /// _sharedEvents: the shared-axes group whose charts share this chart's crosshairs and pointer leave (the
     /// last group whose axis this chart measured), until an unload.
     pub shared_events: Option<u32>,
+    /// How many updates were requested (the update throttler's calls): a driver that mirrors LiveCharts' throttle
+    /// tells the requests a call made from an update already pending.
+    pub update_requests: u64,
+    /// The last measure changed the own range of a shared axis: the charts that share the chart's events update.
+    pub shared_range_changed: bool,
     /// _crosshair: the axes with a crosshair paint, filled by a measure (empty after a load or an unload).
     crosshair_ready: bool,
     /// The events the chart raised since the engine last took them (Chart's DataPointerDown, HoveredPointsChanged
@@ -439,6 +444,8 @@ impl Chart {
             zooming_section: None,
             fit_pending: None,
             shared_events: None,
+            shared_range_changed: false,
+            update_requests: 0,
             crosshair_ready: false,
             events: Vec::new(),
             title_height: 0.0,
@@ -623,7 +630,7 @@ impl Chart {
             } else {
                 AxisRef { x: true, i: if s.scales_x_at > v.x_axes.len() - 1 { 0 } else { s.scales_x_at } }
             };
-            zoom::mark_slots(v, siblings, r);
+            zoom::mark_slots(v, r);
         }
         self.set_draw_margin(Padding::all(0.0));
         let mut ctx = SeriesContext::new(&self.series);
@@ -656,10 +663,19 @@ impl Chart {
                 continue;
             }
             // AppendLimits (and the axes they share them with)
-            zoom::append_limits(v, siblings, AxisRef { x: true, i: xi }, &b.secondary, &b.visible_secondary);
-            zoom::append_limits(v, siblings, AxisRef { x: false, i: yi }, &b.primary, &b.visible_primary);
+            zoom::append_limits(v, AxisRef { x: true, i: xi }, &b.secondary, &b.visible_secondary);
+            zoom::append_limits(v, AxisRef { x: false, i: yi }, &b.primary, &b.visible_primary);
             are_all_columns &= s.kind == SeriesKind::Column && !s.horizontal;
         }
+        // shared axes: each axis keeps the range of its own chart's data and draws the union with the last range of
+        // the axes it is shared with; the charts that share it update when this chart's range changes
+        let mut shared_range_changed = false;
+        for (x, n) in [(true, v.x_axes.len()), (false, v.y_axes.len())] {
+            for i in 0..n {
+                shared_range_changed |= zoom::union_shared_bounds(v, siblings, AxisRef { x, i });
+            }
+        }
+        self.shared_range_changed |= shared_range_changed;
         for a in v.x_axes.iter_mut().chain(v.y_axes.iter_mut()) {
             if !a.data_bounds.is_empty {
                 continue;
@@ -1645,7 +1661,7 @@ impl Chart {
         let mut g = Gesture { st: &self.st, v, siblings, changes, updated: false };
         f(&mut g);
         if g.updated {
-            self.pending = true;
+            self.request_update();
         }
     }
 
@@ -1744,7 +1760,7 @@ impl Chart {
         let xy = (((x - start.0) as f64).powf(2.0) + ((y - start.1) as f64).powf(2.0)).sqrt();
         if xy < 15.0 {
             Self::hide_section(&mut self.st.scene, g);
-            self.pending = true; // Update()
+            self.request_update(); // Update()
             self.section_start = None;
             return;
         }
@@ -1993,10 +2009,16 @@ impl Chart {
         self.st.canvas.dispose(&mut self.st.scene);
     }
 
+    /// Chart.Update: an update is requested (the host's throttle timer measures it).
+    pub fn request_update(&mut self) {
+        self.pending = true;
+        self.update_requests += 1;
+    }
+
     /// Chart.Load (the view is in the visual tree again): an update is requested.
     pub fn attach(&mut self) {
         self.loaded = true;
-        self.pending = true;
+        self.request_update();
     }
 
     /// Chart.DrawToolTip, up to HoveredPointsChanged: the hovered points enter (their hover state) and the ones left
@@ -2379,7 +2401,7 @@ impl Chart {
         if self.loaded {
             if let ChartKind::Map(v) = &self.kind {
                 if v.rotating() {
-                    self.pending = true;
+                    self.request_update();
                     self.forced = true;
                 }
             }

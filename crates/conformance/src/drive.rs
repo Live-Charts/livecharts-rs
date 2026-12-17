@@ -246,11 +246,13 @@ pub fn stepped(r: &Reference, json: &str, out: &mut Vec<(String, Vec<f32>)>) -> 
             let Some(due) = fits[i].filter(|&due| due <= time) else { continue };
             fits[i] = None;
             api::set_clock(due as f64).expect("the engine is idle");
+            let calls: Vec<u64> = charts.iter().map(|&h| api::update_requests(h)).collect::<Result<_, _>>()?;
             api::zoom_fit(charts[i])?;
             // the updates the fit requested (its axes' limits, a shared axis' limits in another chart), in chart
-            // order: a measure's behaviors can request the next chart's
-            for &h in &charts {
-                if api::pending(h)? {
+            // order, as the oracle counts the update throttler's calls: an update still pending from an earlier
+            // measure (a shared axis' range) is not the fit's
+            for (k, &h) in charts.iter().enumerate() {
+                if api::update_requests(h)? != calls[k] {
                     api::measure(h)?;
                 }
             }

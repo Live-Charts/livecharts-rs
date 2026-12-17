@@ -110,38 +110,62 @@ fn shared_with(v: &CartesianView, siblings: &[Sibling], r: AxisRef) -> Vec<Membe
     all.into_iter().map(|(_, m)| m).collect()
 }
 
-/// CartesianChartEngine.AppendLimits for one axis: its bounds, and every axis it shares them with.
-pub fn append_limits(v: &mut CartesianView, siblings: &mut [Sibling], r: AxisRef, data: &Bounds, visible: &Bounds) {
+/// CartesianChartEngine.AppendLimits for one axis. A chart writes only its own axes; the shared axes read each
+/// other's last own range in [`union_shared_bounds`].
+pub fn append_limits(v: &mut CartesianView, r: AxisRef, data: &Bounds, visible: &Bounds) {
     let a = r.get_mut(v);
     a.data_bounds.append_bounds(data);
     a.visible_data_bounds.append_bounds(visible);
-    if a.shared.is_none() {
-        return;
-    }
-    for m in shared_with(v, siblings, r) {
-        let a = match m {
-            Member::Own(o) => o.get_mut(v),
-            Member::Lent(k) => &mut *siblings[k].axis,
-        };
-        a.data_bounds.append_bounds(data);
-        a.visible_data_bounds.append_bounds(visible);
-    }
 }
 
-/// CartesianChartEngine.MarkSlots: the axis, and the axes it shares its limits with, hold slots.
-pub fn mark_slots(v: &mut CartesianView, siblings: &mut [Sibling], r: AxisRef) {
+/// CartesianChartEngine.MarkSlots: the axis holds slots.
+pub fn mark_slots(v: &mut CartesianView, r: AxisRef) {
+    r.get_mut(v).data_bounds.holds_slots = true;
+}
+
+/// CartesianChartEngine.UnionSharedBounds: keeps the bounds of this chart's data on a shared axis and appends the
+/// last own bounds of the axes it is shared with. Returns whether this chart's own bounds changed since its last
+/// measure.
+pub fn union_shared_bounds(v: &mut CartesianView, siblings: &[Sibling], r: AxisRef) -> bool {
     let a = r.get_mut(v);
-    a.data_bounds.holds_slots = true;
     if a.shared.is_none() {
-        return;
+        return false;
     }
+    let own = a.data_bounds;
+    let own_visible = a.visible_data_bounds;
+    let changed = !same_bounds(a.own_data_bounds.as_ref(), &own)
+        || !same_bounds(a.own_visible_data_bounds.as_ref(), &own_visible);
+    a.own_data_bounds = Some(own);
+    a.own_visible_data_bounds = Some(own_visible);
     for m in shared_with(v, siblings, r) {
-        let a = match m {
-            Member::Own(o) => o.get_mut(v),
-            Member::Lent(k) => &mut *siblings[k].axis,
+        let s = match m {
+            Member::Own(o) => o.get(v),
+            Member::Lent(k) => &*siblings[k].axis,
         };
-        a.data_bounds.holds_slots = true;
+        let (shared, shared_visible) = (s.own_data_bounds, s.own_visible_data_bounds);
+        let a = r.get_mut(v);
+        if let Some(b) = shared.filter(|b| !b.is_empty) {
+            a.data_bounds.append_bounds(&b);
+        }
+        if let Some(b) = shared_visible.filter(|b| !b.is_empty) {
+            a.visible_data_bounds.append_bounds(&b);
+        }
     }
+    changed
+}
+
+/// CartesianChartEngine.AreSameBounds.
+fn same_bounds(a: Option<&Bounds>, b: &Bounds) -> bool {
+    a.is_some_and(|a| {
+        a.is_empty == b.is_empty
+            && a.min == b.min
+            && a.max == b.max
+            && a.min_delta == b.min_delta
+            && a.padding_min == b.padding_min
+            && a.padding_max == b.padding_max
+            && a.requested_geometry_size == b.requested_geometry_size
+            && a.holds_slots == b.holds_slots
+    })
 }
 
 /// CoreAxis.GetLimits: the axis' limits (MinLimit ?? DataBounds.Min...), widened by the axes it shares them with.

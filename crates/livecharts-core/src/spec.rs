@@ -2487,7 +2487,7 @@ pub fn load(e: &mut Engine, text: &str, animations: bool) -> R<usize> {
             }
         }
         c.loaded = true;
-        c.pending = true; // OnDrawnViewLoaded -> Load -> Update
+        c.request_update(); // OnDrawnViewLoaded -> Load -> Update
         let inserted = e.charts.insert(c);
         debug_assert_eq!(inserted, h);
         doc.charts.push(h);
@@ -2566,7 +2566,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                 return Err(format!("'set {path}' on a visual is not in the Rust port yet"))
             }
         }
-        chart.pending = true;
+        chart.request_update();
         return Ok(Json::Null);
     }
     if let (Target::Element(g), "set") = (t, name) {
@@ -2598,7 +2598,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
         };
         if *slot != value {
             *slot = value;
-            chart.pending = true;
+            chart.request_update();
         }
         return Ok(Json::Null);
     }
@@ -2627,7 +2627,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
         };
         let a = if matches!(t, Target::XAxis(_)) { &mut view.x_axes[ai] } else { &mut view.y_axes[ai] };
         axis_prop(&mut chart.st.scene, a, path, v, fx)?;
-        chart.pending = true; // a property changed -> Update
+        chart.request_update(); // a property changed -> Update
         return Ok(Json::Null);
     }
     match (name, si) {
@@ -2673,7 +2673,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             // the collection changed -> Update; a sankey's values are a List<SankeyNode> (Ext.Hierarchy), which
             // tells nobody
             if s.kind != SeriesKind::Sankey {
-                chart.pending = true;
+                chart.request_update();
             }
             Ok(Json::Null)
         }
@@ -2686,7 +2686,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             let s = &mut chart.series[si];
             let ring = s.pie().ring.unwrap();
             s.entities[ring].model = Model::Value(Some(v));
-            chart.pending = true;
+            chart.request_update();
             Ok(Json::Null)
         }
         ("update", Some(si)) => {
@@ -2765,7 +2765,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                     _ => return Err(format!("'update' of '{f}' is not in the Rust port yet")),
                 }
             }
-            chart.pending = true; // the entity changed -> Update
+            chart.request_update(); // the entity changed -> Update
             Ok(Json::Null)
         }
         ("set", Some(si)) => {
@@ -2831,7 +2831,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                     s.user_set.push(k);
                 }
             }
-            chart.pending = true;
+            chart.request_update();
             Ok(Json::Null)
         }
         ("set", None) if t == Target::Chart && op.get("path").and_then(|x| x.as_str()) == Some("series") => {
@@ -2848,7 +2848,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             // the view's Series property changed: CoreChart.ResetNextSeriesId (themed colors restart)
             chart.reset_next_series_id();
             assign_gauge_slots(chart);
-            chart.pending = true;
+            chart.request_update();
             reindex(e, d, h);
             Ok(Json::Null)
         }
@@ -2860,7 +2860,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             }
             let old = std::mem::replace(&mut chart.visuals, new);
             chart.removed_visuals.extend(old);
-            chart.pending = true;
+            chart.request_update();
             reindex(e, d, h);
             Ok(Json::Null)
         }
@@ -2868,7 +2868,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             let path = op.get("path").and_then(|x| x.as_str()).ok_or("'path' is required")?;
             let v = op.get("value").ok_or("'value' is required")?;
             chart_prop(chart, path, v)?;
-            chart.pending = true; // a property changed -> Update
+            chart.request_update(); // a property changed -> Update
             Ok(Json::Null)
         }
         ("style", Some(si)) => {
@@ -2938,7 +2938,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
                 None => chart.series.push(s),
             }
             assign_gauge_slots(chart);
-            chart.pending = true;
+            chart.request_update();
             reindex(e, d, h);
             Ok(Json::Null)
         }
@@ -2963,7 +2963,7 @@ pub fn apply_one(e: &mut Engine, d: usize, op: &Json) -> R<Json> {
             let s = chart.series.remove(i);
             chart.removed_series.push(s);
             assign_gauge_slots(chart);
-            chart.pending = true;
+            chart.request_update();
             reindex(e, d, h);
             Ok(Json::Null)
         }
@@ -3332,7 +3332,7 @@ fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Op
                 p => p,
             };
             heat_land_prop(&mut view.series[si], key, v)?;
-            chart.pending = true;
+            chart.request_update();
             Ok(Some(Json::Null))
         }
         ("set", Target::Chart) if path == Some("series") => {
@@ -3342,7 +3342,7 @@ fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Op
             }
             let old = std::mem::replace(&mut view.series, new);
             view.removed_series.extend(old);
-            chart.pending = true;
+            chart.request_update();
             Ok(Some(Json::Null))
         }
         ("set", Target::Chart) if path == Some("visualElements") => {
@@ -3353,7 +3353,7 @@ fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Op
             let crate::chart::ChartKind::Map(view) = &mut chart.kind else { unreachable!() };
             let old = std::mem::replace(&mut view.visuals, new);
             view.removed_visuals.extend(old);
-            chart.pending = true;
+            chart.request_update();
             Ok(Some(Json::Null))
         }
         ("set", Target::Chart) => {
@@ -3365,7 +3365,7 @@ fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Op
                 p if MAP_KEYS.contains(&p) => map_chart_from(chart, &Json::Obj(vec![(p.to_string(), v.clone())]), fx)?,
                 p => chart_prop(chart, p, v)?,
             }
-            chart.pending = true;
+            chart.request_update();
             Ok(Some(Json::Null))
         }
         ("command", Target::Chart) => {
@@ -3380,7 +3380,7 @@ fn apply_map(e: &mut Engine, h: usize, t: Target, name: &str, op: &Json) -> R<Op
             let duration = arg("durationMs")?.unwrap_or(800.0) as i32;
             view.rotate_to(lon, lat, duration, now);
             // Update(Throttling = false): a forced update
-            chart.pending = true;
+            chart.request_update();
             chart.forced = true;
             Ok(Some(Json::Null))
         }
