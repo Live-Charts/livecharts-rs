@@ -260,6 +260,44 @@ pub struct PolarAxis {
 }
 
 /// A separator's dictionary key: the value's bits (0 and -0 are the same key, as double equality says).
+/// GetDrawnSeparators: the separators the axis draws, from min to max. On a full circle a value one whole range
+/// after the first separator lands on the same angle as the first one (a closed polar line ends its angle axis
+/// there), so it is skipped: its label would cover the first label.
+struct DrawnSeparators {
+    is_full_circle: bool,
+    min: f64,
+    range: f64,
+    first: Option<f64>,
+}
+
+impl DrawnSeparators {
+    fn new(orientation: PolarOrientation, ctx: PolarCtx, min: f64, max: f64) -> DrawnSeparators {
+        DrawnSeparators {
+            is_full_circle: orientation == PolarOrientation::Angle && ctx.total_angle as f64 >= 360.0,
+            min,
+            range: max - min,
+            first: None,
+        }
+    }
+
+    fn keep(&mut self, i: f64) -> bool {
+        if i < self.min {
+            return false;
+        }
+        if self.is_full_circle {
+            if let Some(first) = self.first {
+                if (i - first - self.range).abs() <= self.range * 1e-9 {
+                    return false;
+                }
+            }
+        }
+        if self.first.is_none() {
+            self.first = Some(i);
+        }
+        true
+    }
+}
+
 fn value_key(v: f64) -> u64 {
     if v == 0.0 {
         0
@@ -426,8 +464,13 @@ impl PolarAxis {
         // the raw rotation: the tangent flags are not taken out here
         let r = self.labels_rotation as f32;
         let now = sc.time.now_ticks();
+        let mut drawn = DrawnSeparators::new(self.orientation, ctx, min, max);
         let mut i = start;
         while i <= max {
+            if !drawn.keep(i) {
+                i += s;
+                continue;
+            }
             let text = labeler.label(i, now);
             let rotation =
                 r + if self.orientation == PolarOrientation::Angle { scaler.get_angle(i) - 90.0 } else { 0.0 };
@@ -492,9 +535,10 @@ impl PolarAxis {
         let sc = &mut st.scene;
         let now = sc.time.now_ticks();
         let mut measured: Vec<u64> = Vec::new();
+        let mut drawn = DrawnSeparators::new(self.orientation, ctx, min, max);
         let mut i = start;
         while i <= max {
-            if i < min {
+            if !drawn.keep(i) {
                 i += s;
                 continue;
             }
