@@ -1530,6 +1530,12 @@ impl Chart {
                 self.end_zooming_section(x, y, siblings, changes);
                 return Pipelines::default();
             }
+            // apply the pending pan step (up to the release point) before the bounce, so the throttled step does
+            // not run after it and move the view past the data again
+            if self.panning {
+                self.pan_position = (x, y);
+                self.run_panning(siblings, changes);
+            }
             // bounce back on pointer up
             let flags = self.zoom_mode;
             if flags & ZOOM_NO_FIT == 0 {
@@ -1565,6 +1571,11 @@ impl Chart {
             return;
         }
         let (dx, dy) = (self.pan_position.0 - self.pan_previous.0, self.pan_position.1 - self.pan_previous.1);
+        // the step was already applied (on pointer up, before the bounce-back); panning by zero would still move
+        // a view that is past the data
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
         self.pan(self.zoom_mode, (dx, dy), siblings, changes);
         self.pan_previous = self.pan_position;
     }
