@@ -3659,8 +3659,7 @@ impl Series {
     }
 }
 
-/// LineSplineMath.ComputeSegment, with the stack offsets of the four points (the `+ pys` in the first length is
-/// LiveCharts' own sign, kept).
+/// LineSplineMath.ComputeSegment, with the stack offsets of the four points.
 fn compute_segment(
     previous: &SplinePoint,
     current: &SplinePoint,
@@ -3679,9 +3678,9 @@ fn compute_segment(
     let yc2 = (cy + cys + ny + nys) / two;
     let xc3 = (nx + ax) / two;
     let yc3 = (ny + nys + ay + nnys) / two;
-    let len1 = ((cx - px) * (cx - px) + (cy + cys - py + pys) * (cy + cys - py + pys)).sqrt() as f32;
-    let len2 = ((nx - cx) * (nx - cx) + (ny + nys - cy + cys) * (ny + nys - cy + cys)).sqrt() as f32;
-    let len3 = ((ax - nx) * (ax - nx) + (ay + nnys - ny + nys) * (ay + nnys - ny + nys)).sqrt() as f32;
+    let len1 = ((cx - px) * (cx - px) + (cy + cys - (py + pys)) * (cy + cys - (py + pys))).sqrt() as f32;
+    let len2 = ((nx - cx) * (nx - cx) + (ny + nys - (cy + cys)) * (ny + nys - (cy + cys))).sqrt() as f32;
+    let len3 = ((ax - nx) * (ax - nx) + (ay + nnys - (ny + nys)) * (ay + nnys - (ny + nys))).sqrt() as f32;
     let mut k1 = len1 / (len1 + len2);
     let mut k2 = len2 / (len2 + len3);
     if k1.is_nan() {

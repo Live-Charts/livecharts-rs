@@ -979,15 +979,14 @@ fn polar_spline(
         let xc3 = (next.0 + next2.0) / 2.0f32;
         let yc3 = (next.1 as f64 + nys + next2.1 as f64 + nnys) / 2.0;
 
-        // the `+ pys` (and `+ cys`, `+ nys`) is LiveCharts' own sign, kept
         let dx1 = current.0 - previous.0;
-        let dy1 = current.1 as f64 + cys - previous.1 as f64 + pys;
+        let dy1 = current.1 as f64 + cys - (previous.1 as f64 + pys);
         let len1 = ((dx1 * dx1) as f64 + dy1 * dy1).sqrt() as f32;
         let dx2 = next.0 - current.0;
-        let dy2 = next.1 as f64 + nys - current.1 as f64 + cys;
+        let dy2 = next.1 as f64 + nys - (current.1 as f64 + cys);
         let len2 = ((dx2 * dx2) as f64 + dy2 * dy2).sqrt() as f32;
         let dx3 = next2.0 - next.0;
-        let dy3 = next2.1 as f64 + nnys - next.1 as f64 + nys;
+        let dy3 = next2.1 as f64 + nnys - (next.1 as f64 + nys);
         let len3 = ((dx3 * dx3) as f64 + dy3 * dy3).sqrt() as f32;
 
         let mut k1 = len1 / (len1 + len2);
