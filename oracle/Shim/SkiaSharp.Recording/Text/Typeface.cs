@@ -96,6 +96,13 @@ public class SKFontManager : SKObject
 
     public static SKFontManager CreateDefault() => Default;
 
+    // SkiaSharp returns the family's typeface, or null when the machine does not have it. The oracle has its
+    // bundled fonts only: the name resolves as in FromFamilyName, and a caller that checks FamilyName (LiveCharts'
+    // theme presets) sees a missing family and falls back, the same on every machine.
+    public SKTypeface? MatchFamily(string familyName) => MatchFamily(familyName, SKFontStyle.Normal);
+
+    public SKTypeface? MatchFamily(string familyName, SKFontStyle style) => SKTypeface.FromFamilyName(familyName, style);
+
     public SKTypeface? MatchCharacter(int character) => MatchCharacter(null, SKFontStyle.Normal, null, character);
 
     public SKTypeface? MatchCharacter(char character) => MatchCharacter((int)character);
