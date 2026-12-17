@@ -837,13 +837,14 @@ impl PolarAxis {
                 }
                 gm.set_opacity(0.0);
                 gm.remove_on_completed = true;
-                if let Some(l) = label_g {
-                    let lm = &mut sc.geoms[l];
-                    lm.set_opacity(0.0);
-                    lm.remove_on_completed = true;
-                }
             }
-            // without a geometry the label stays where it is (LiveCharts returns before it)
+            // the line (or circle) and the label are independent: an axis without separator lines still has
+            // labels to remove
+            if let Some(l) = label_g {
+                let lm = &mut sc.geoms[l];
+                lm.set_opacity(0.0);
+                lm.remove_on_completed = true;
+            }
             self.separators.remove(&k);
         }
     }
