@@ -524,7 +524,8 @@ impl Series {
             st.scene.paints[l].zindex = 1000.0 + actual_zindex + 0.3;
             st.canvas.add_task(l, ZONE_NO_CLIP);
         }
-        if self.values.is_empty() {
+        // a hidden series draws nothing, its visuals collapse like the ones of removed nodes
+        if self.values.is_empty() || !self.is_visible {
             reap_all(self.sankey_mut(), &mut st.scene);
             return;
         }
