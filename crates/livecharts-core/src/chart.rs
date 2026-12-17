@@ -836,9 +836,13 @@ impl Chart {
             }
             if a.is_visible {
                 a.invalidate(&mut self.st);
-                let pointer = self.pointer_position;
-                let (orientation, index) = if i < n_x { (Orientation::X, i) } else { (Orientation::Y, i - n_x) };
-                Self::invalidate_crosshair(&mut self.st, &mut self.series, v, orientation, index, pointer);
+                // the crosshair follows the pointer: with no pointer over the chart (it left, or the chart was
+                // unloaded) the last pointer position is stale and the crosshair is not drawn
+                if self.is_pointer_in {
+                    let pointer = self.pointer_position;
+                    let (orientation, index) = if i < n_x { (Orientation::X, i) } else { (Orientation::Y, i - n_x) };
+                    Self::invalidate_crosshair(&mut self.st, &mut self.series, v, orientation, index, pointer);
+                }
             }
             let a = if i < n_x { &mut v.x_axes[i] } else { &mut v.y_axes[i - n_x] };
             a.remove_old_paints(&mut self.st);
@@ -1769,23 +1773,31 @@ impl Chart {
         }
     }
 
-    /// InvokePointerLeft, up to its event: HoveredPointsChanged with the hovered points as the previous ones (raised
-    /// even when there are none). The engine runs its behaviors, then [`Chart::pointer_left`].
+    /// InvokePointerLeft, up to its event (EndHover): the pointer is out and the hovered points leave their hover
+    /// state. The engine runs its behaviors, then [`Chart::pointer_left`].
     pub fn pointer_leave(&mut self) {
-        let previous = self.points_json(&self.active_points.clone());
-        self.raise(
-            "hoveredPointsChanged",
-            vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
-        );
+        self.end_hover();
     }
 
-    /// InvokePointerLeft, after its event: the hovered points leave, the tooltip closes and the crosshairs clear.
+    /// Chart.EndHover: the pointer is no longer over the chart; the hovered points leave their hover state, and
+    /// HoveredPointsChanged is raised with the points that left, only when there were any.
+    fn end_hover(&mut self) {
+        self.is_pointer_in = false;
+        let (count, removed) = self.clean_hovered_points(&[]);
+        if count > 0 {
+            let previous = self.points_json(&removed);
+            self.raise(
+                "hoveredPointsChanged",
+                vec![("points".into(), crate::json::Json::Arr(Vec::new())), ("previous".into(), previous)],
+            );
+        }
+    }
+
+    /// InvokePointerLeft, after its event: the tooltip closes and the crosshairs clear.
     pub fn pointer_left(&mut self) {
         // GeoMapChart.InvokePointerLeft, after the base's: its own tooltip and hovered land
         self.with_map(|c, v| c.map_pointer_left(v));
-        let _ = self.clean_hovered_points(&[]);
         self.close_tooltip();
-        self.is_pointer_in = false;
     }
 
     /// GetFindingStrategy over a set of series.
@@ -1938,12 +1950,18 @@ impl Chart {
     }
 
     /// Chart.Unload (a view leaving the visual tree, SourceGenDrawnView's Unloaded): the canvas drops its paint
-    /// tasks (CoreMotionCanvas.Dispose: each paint forgets the canvas' geometries), the visuals collector and the
-    /// hovered points are cleared (without leaving their hover state), and a cartesian chart drops its virtual axes
-    /// and its crosshairs list. Nothing is measured until [`Chart::attach`].
+    /// tasks (CoreMotionCanvas.Dispose: each paint forgets the canvas' geometries), the visuals collector is cleared,
+    /// the hover ends as a pointer leave ends it (the tooltip hides), and a cartesian chart drops its virtual axes and
+    /// its crosshairs list. Nothing is measured until [`Chart::attach`].
     pub fn detach(&mut self) {
         self.loaded = false;
-        self.active_points.clear();
+        // the chart leaves the view: end the hover as a pointer leave does, so it does not come back with the old
+        // tooltip at a pointer position that is no longer over it
+        self.end_hover();
+        if self.is_tooltip_open {
+            self.is_tooltip_open = false;
+            self.tooltip.hide(&mut self.st);
+        }
         // CartesianChartEngine.Unload: _sharedEvents, the zooming section and the debounced fit
         self.shared_events = None;
         self.zooming_section = None;

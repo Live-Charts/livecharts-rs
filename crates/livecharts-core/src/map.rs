@@ -1041,6 +1041,15 @@ impl Chart {
             v.is_tooltip_open = false;
         }
         v.hovered_land = None;
+        // the hovered land leaves its hover as on a pointer leave, so the next hover does not report it as the
+        // previous one
+        if let Some(old) = v.hovered_points.take() {
+            let previous = v.points_json(Some(old));
+            self.raise(
+                "hoveredPointsChanged",
+                vec![("points".into(), Json::Arr(Vec::new())), ("previous".into(), previous)],
+            );
+        }
         for p in [v.stroke, v.fill].into_iter().flatten() {
             self.st.canvas.remove_task(p);
         }

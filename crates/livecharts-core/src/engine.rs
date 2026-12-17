@@ -612,8 +612,9 @@ impl Engine {
     pub fn detach(&mut self, h: usize) -> Result<(), Error> {
         self.enter();
         self.chart(h)?.detach();
+        let r = self.dispatch_chart(h);
         self.collect(h);
-        Ok(())
+        r
     }
 
     /// The view is in the visual tree again (Chart.Load): an update is requested.
