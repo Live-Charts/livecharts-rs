@@ -3311,10 +3311,11 @@ impl Series {
             vm.set_height(lh);
             // VerticalBarSeries.MeasureErrorBars
             let xe = c + helper.uw * 0.5;
+            // yi is the top (Y+) error and yj the bottom (Y-) one: convert values, pixel Y grows downwards
             self.measure_error_bars(sc, pid, |[xi, xj, yi, yj]| {
                 let (ps, ss) = (&primary_scale, &secondary_scale);
                 (
-                    (xe, xe, primary + ps.measure_in_pixels(yi), primary - ps.measure_in_pixels(yj)),
+                    (xe, xe, ps.to_pixels(point_y + yi), ps.to_pixels(point_y - yj)),
                     (xe - ss.measure_in_pixels(xi), xe + ss.measure_in_pixels(xj), primary, primary),
                 )
             });
@@ -3592,9 +3593,10 @@ impl Series {
             vm.set_y(data_y - hgs);
             vm.set_width(gs);
             vm.set_height(gs);
+            // yi is the top (Y+) error and yj the bottom (Y-) one: convert values, pixel Y grows downwards
             self.measure_error_bars(sc, pid, |[xi, xj, yi, yj]| {
                 (
-                    (data_x, data_x, data_y + y_scale.measure_in_pixels(yi), data_y - y_scale.measure_in_pixels(yj)),
+                    (data_x, data_x, y_scale.to_pixels(point_y + yi), y_scale.to_pixels(point_y - yj)),
                     (data_x - x_scale.measure_in_pixels(xi), data_x + x_scale.measure_in_pixels(xj), data_y, data_y),
                 )
             });
