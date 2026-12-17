@@ -307,37 +307,27 @@ impl Gesture<'_, '_> {
         // _zoomingSpeed limited to 0.1..0.95 (NaN stays NaN, as the C# conditionals leave it)
         let speed = speed.clamp(0.1, 0.95);
         let speed = 1.0 - speed;
-        let m = if direction == ZoomDirection::ZoomIn { speed } else { 1.0 / speed };
+        let mut m = if direction == ZoomDirection::ZoomIn { speed } else { 1.0 / speed };
         let scale = r.get(self.v).next_scaler(self.st);
         let limits = get_limits(self.v, self.siblings, r);
         let (max, min) = (limits.max, limits.min);
-        let (mut mint, mut maxt);
         let l = max - min;
-        match scale_factor {
-            // the linear scaler (the only one in the spec): value ratios are pixel ratios
-            None => {
-                let pivot_value = scale.to_chart_values(pivot as f64);
-                let r_min = (pivot_value - min) / l;
-                let target = l * m;
-                mint = pivot_value - target * r_min;
-                maxt = pivot_value + target * (1.0 - r_min);
-            }
-            Some(f) => {
-                // a pinch: around the middle of the range (the pivot is not used)
-                let delta = 1.0 - f;
-                let dir;
-                if delta < 0.0 {
-                    dir = -1.0;
-                    direction = ZoomDirection::ZoomIn;
-                } else {
-                    dir = 1.0;
-                    direction = ZoomDirection::ZoomOut;
-                }
-                let ld = l * delta.abs();
-                mint = min - ld * 0.5 * dir;
-                maxt = max + ld * 0.5 * dir;
+        if let Some(f) = scale_factor {
+            // a pinch: the factor sets the new length (l * (2 - f)), and the range is scaled around the pivot
+            // (the fingers) as the wheel does around the pointer
+            let delta = 1.0 - f;
+            direction = if delta < 0.0 { ZoomDirection::ZoomIn } else { ZoomDirection::ZoomOut };
+            m = 1.0 + delta;
+            if m <= 0.0 {
+                return;
             }
         }
+        // the linear scaler (the only one in the spec): value ratios are pixel ratios
+        let pivot_value = scale.to_chart_values(pivot as f64);
+        let r_min = (pivot_value - min) / l;
+        let target = l * m;
+        let mut mint = pivot_value - target * r_min;
+        let mut maxt = pivot_value + target * (1.0 - r_min);
         if direction == ZoomDirection::ZoomIn {
             if maxt - mint < limits.min_delta {
                 return;
