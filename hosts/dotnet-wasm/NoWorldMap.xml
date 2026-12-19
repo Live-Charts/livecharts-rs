@@ -1,0 +1,7 @@
+<!-- LvcNoWorldMap=true: drops LiveCharts' embedded world map. The page registers the map (lvc_file "world"), as it
+     does for the Rust build, so the two builds are compared without the map in either wasm. -->
+<linker>
+  <assembly fullname="LiveChartsCore">
+    <resource name="LiveChartsCore.Geo.world.geojson" action="remove" />
+  </assembly>
+</linker>

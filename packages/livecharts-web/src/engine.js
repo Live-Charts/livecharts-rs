@@ -39,6 +39,8 @@ const cancelFrame = id =>
  *   returns its GeoJSON text); dist/world.geojson by default; null: never fetched.
  * options.scheduler: "animationFrame" (default) or "manual".
  * options.clock: { now, localNow } (tests).
+ * options.runtime: (module, text, clock) => a Runtime (runtime.js) for the instance: another build of the engine with
+ *   the same exports (tests; the default is the wasm module instantiated as it is).
  */
 export async function createEngine(options = {}) {
   const module = await compile(options.wasm ?? DEFAULT_WASM);
@@ -85,7 +87,9 @@ export class Engine {
    */
   async restart() {
     this.#text ??= this.#options.text ?? browserText();
-    const runtime = new Runtime(this.#module, this.#text, this.#options.clock);
+    const runtime = this.#options.runtime
+      ? this.#options.runtime(this.#module, this.#text, this.#options.clock)
+      : new Runtime(this.#module, this.#text, this.#options.clock);
     await runtime.instantiate();
     runtime.onDead = message => this.#died(message);
     this.#stop();

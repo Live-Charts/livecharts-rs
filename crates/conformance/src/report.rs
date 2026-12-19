@@ -10,14 +10,13 @@ use std::fmt::Write;
 pub const GATE_PERCENT: f64 = 15.0;
 pub const GATE_SIGMAS: f64 = 3.0;
 
-/// The .NET wasm engine's size, measured in the spike (NativeAOT-LLVM builds only on Windows, so CI cannot rebuild
-/// it): `brotli -q 11` at LiveCharts e7c930a5e. lite-cartesian is the build with the same chart kinds as the slice.
-/// The last value is the engine's own JS (glue + engine loader, brotli): the page total minus the wasm and minus the
-/// buffer painter, which both engines share (12,355 B).
-pub const DOTNET_WASM: [(&str, u64, u64, u64); 2] = [
-    ("lite-cartesian, cartesian only", 4_631_614, 1_017_588, 25_332),
-    ("default, every chart kind", 8_687_297, 1_726_066, 25_428),
-];
+/// The .NET wasm engine's size: hosts/dotnet-wasm (LiveCharts itself behind the same exports as this engine, every
+/// chart kind) at LiveCharts 39924be49, published as its README says (NativeAOT-LLVM 10.0.0-rc.1.26357.1, emsdk
+/// 3.1.56, size options, emcc -Oz, without the embedded world map, which the page registers for both engines).
+/// NativeAOT-LLVM builds only on a Windows or Linux x64 host with emsdk, so CI does not rebuild it: refresh these
+/// numbers by hand. The values are raw wasm, `brotli -q 11` wasm and the engine's own JS (its Emscripten glue,
+/// brotli), measured with `conformance size` as CI measures this engine.
+pub const DOTNET_WASM: (&str, u64, u64, u64) = ("every chart kind", 7_258_579, 1_780_071, 27_024);
 
 pub struct Inputs {
     pub head: Value,
@@ -369,7 +368,7 @@ pub fn build(i: &Inputs) -> Report {
     let _ = writeln!(md, "### Memory and size\n");
     let _ = writeln!(md, "| | .NET | Rust base | Rust head |\n|---|---:|---:|---:|");
     let sz = |v: Option<&Value>, k: &str| v.and_then(|v| v[k].as_u64()).map(thousands).unwrap_or_else(|| "n/a".into());
-    let (dn, draw, dbr, dglue) = DOTNET_WASM[0];
+    let (dn, draw, dbr, dglue) = DOTNET_WASM;
     let _ = writeln!(
         md,
         "| wasm, raw bytes | {} ({dn}) | {} | {} |",
@@ -391,8 +390,6 @@ pub fn build(i: &Inputs) -> Report {
         sz(i.size_base.as_ref(), "glueBrotli"),
         sz(i.size_head.as_ref(), "glueBrotli")
     );
-    let (dn2, draw2, dbr2, _) = DOTNET_WASM[1];
-    let _ = writeln!(md, "| .NET {dn2} | {} raw, {} brotli | | |", thousands(draw2), thousands(dbr2));
     let rss = |v: Option<&Value>| {
         v.and_then(|v| v["peakRssBytes"].as_f64()).filter(|b| *b > 0.0).map(bytes).unwrap_or_else(|| "n/a".into())
     };

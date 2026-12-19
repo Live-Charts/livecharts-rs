@@ -61,7 +61,7 @@ export class Runtime {
   }
 
   async instantiate() {
-    const instance = await WebAssembly.instantiate(this.module, { lvcjs: this.#imports() });
+    const instance = await WebAssembly.instantiate(this.module, { lvcjs: this.imports() });
     this.exports = instance.exports;
     return this;
   }
@@ -138,7 +138,8 @@ export class Runtime {
 
   // ------------------------------------------------------------------ imports: the engine's host
 
-  #imports() {
+  /** The engine's imports (module "lvcjs"): the text host's four questions and the clocks. */
+  imports() {
     const text = this.text;
     const clock = this.clock;
     return {

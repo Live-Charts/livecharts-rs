@@ -15,6 +15,13 @@ namespace Oracle;
 internal static class Internals
 {
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+    /// <summary>
+    /// How a pipeline's task is waited for. The pipelines queue their work to the thread pool (Task.Run): the oracle
+    /// waits on a pool thread. A single-threaded wasm host has no thread to wait with (the queue runs only when the
+    /// page's event loop gets control back), so it runs the queue itself (hosts/dotnet-wasm).
+    /// </summary>
+    public static Action<Task> WaitFor { get; set; } = task => task.Wait();
     private static readonly FieldInfo s_pointerPosition = typeof(Chart).GetField("_pointerPosition", Any)!;
     private static readonly FieldInfo s_isPointerIn = typeof(Chart).GetField("_isPointerIn", Any)!;
 
@@ -38,7 +45,7 @@ internal static class Internals
     {
         s_pointerPosition.SetValue(chart, point);
         s_isPointerIn.SetValue(chart, true);
-        ((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
+        WaitFor((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!);
     }
 
     private static readonly FieldInfo s_isPanning = typeof(Chart).GetField("_isPanning", Any)!;
@@ -69,12 +76,12 @@ internal static class Internals
     }
 
     /// <summary>The hover pipeline, synchronously, at the chart's last pointer position (the tooltip throttler).</summary>
-    public static void RunHover(Chart chart) => ((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
+    public static void RunHover(Chart chart) => WaitFor((Task)TooltipPipeline(chart.GetType()).Invoke(chart, null)!);
 
     /// <summary>The panning pipeline, synchronously (the panning throttler).</summary>
     [DynamicDependency("PanningThrottlerUnlocked", typeof(Chart))]
     [DynamicDependency("PanningThrottlerUnlocked", typeof(GeoMapChart))]
-    public static void RunPanning(Chart chart) => ((Task)PanningPipeline(chart.GetType()).Invoke(chart, null)!).Wait();
+    public static void RunPanning(Chart chart) => WaitFor((Task)PanningPipeline(chart.GetType()).Invoke(chart, null)!);
 
     /// <summary>The pointer is down and has moved past the pan threshold (Chart._isPanning).</summary>
     [DynamicDependency("_isPanning", typeof(Chart))]
