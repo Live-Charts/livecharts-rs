@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  LiveCharts (C#) as a wasm module: the oracle's engine host (the spec loader, LiveCharts' chart controls and the
+  recorded SkiaSharpView, oracle/Host) compiled with NativeAOT-LLVM, with the Rust wasm build's exports
+  (crates/livecharts-wasm: the lvc_* functions, strings as UTF-16 pointer + length, the "lvcjs" text imports). The
+  JS package's runtime drives either build, so the conformance test runs both through the same driver, and the
+  size table compares like with like. README.md has the build.
+
+  Publish for browser-wasm (NativeAOT-LLVM needs a Windows or Linux x64 host and Emscripten):
+    dotnet publish hosts/dotnet-wasm/LiveChartsWasm.csproj -c Release -r browser-wasm -p:MSBuildEnableWorkloadResolver=false
+  (the resolver on the command line: otherwise the net8.0 projects it references ask for a wasm workload).
+  -p:LvcConformance=true adds the conformance driver's test exports (lvc_test_*), as the Rust feature does.
+  -p:LvcNoWorldMap=false keeps LiveCharts' embedded world map; -p:LvcEmccOz=false links without emcc -Oz.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveChartsWasm</AssemblyName>
+    <RootNamespace>LiveChartsWasm</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- LiveCharts at the pinned commit (the git submodule), as oracle/Directory.Build.props sets it -->
+    <LvcRoot>$(MSBuildThisFileDirectory)../../external/LiveCharts2/</LvcRoot>
+    <UseNuGetForGenerator>false</UseNuGetForGenerator>
+    <!-- the oracle's reflection hooks (Internals.cs) keep their members with DynamicDependency -->
+    <NoWarn>$(NoWarn);IL2026;IL2067;IL2070;IL2072;IL2075;IL2080;IL3050;CS8618</NoWarn>
+    <DefineConstants Condition="'$(LvcConformance)' == 'true'">$(DefineConstants);LVC_CONFORMANCE</DefineConstants>
+  </PropertyGroup>
+
+  <!-- NativeAOT-LLVM (dotnet-experimental feed, nuget.config), size-optimized -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <DebugType>none</DebugType>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <!-- native wasm exceptions, not Emscripten's JS-based ones (calls in try regions through invoke_* trampolines) -->
+    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <IlcLlvmVersion>10.0.0-rc.1.26357.1</IlcLlvmVersion>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+    <!-- the page's text functions: direct calls, resolved by the JS library (Module.lvcjs, set by the host) -->
+    <DirectPInvoke Include="lvcjs" />
+    <LinkerArg Include="--js-library &quot;$(MSBuildThisFileDirectory)lvcjs.lib.js&quot;" />
+    <!-- Emscripten's -Oz at link time: wasm-opt -Oz on the module and a minified glue -->
+    <LinkerArg Include="-Oz" Condition="'$(LvcEmccOz)' != 'false'" />
+    <!-- the page registers the world map (lvc_file "world"); without the map embedded in the wasm -->
+    <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)NoWorldMap.xml" Condition="'$(LvcNoWorldMap)' != 'false'" />
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(IlcLlvmVersion)" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(IlcLlvmVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../oracle/Host/Host.csproj" />
+    <ProjectReference Include="../../oracle/LiveChartsSpec/LiveChartsSpec.csproj" />
+    <ProjectReference Include="$(LvcRoot)src/LiveChartsCore/LiveChartsCore.csproj" />
+    <!-- the oracle's hooks: the pointer pipelines and the update throttler, run where a live control's timers would -->
+    <Compile Include="../../oracle/Oracle/Internals.cs" Link="Oracle/Internals.cs" />
+    <!-- the loader's reflection fallback is off (the generated table only), as in the oracle -->
+    <RuntimeHostConfigurationOption Include="LiveChartsSpec.Reflect.IsReflectionSupported" Value="false" Trim="true" />
+  </ItemGroup>
+
+</Project>
