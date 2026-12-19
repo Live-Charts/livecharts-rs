@@ -10,11 +10,17 @@
 //     --references artifacts/references [--corpus corpus] [--world <world.geojson>] [--tight-bounds conformance/tightbounds.tsv] \
 //     [--tight-bounds-wasm packages/livecharts-web/test/tightbounds-wasm.tsv] [--out results.json] [spec ...]
 // Exits 1 when any suite differs, or a table row differs other than as tightbounds-wasm.tsv lists it.
+//
+// The C# wasm build (hosts/dotnet-wasm, LiveCharts itself with NativeAOT-LLVM; published with -p:LvcConformance=true)
+// has the same exports and runs through the same driver:
+//   node packages/livecharts-web/test/conformance.mjs --engine dotnet --wasm <out>/LiveChartsWasm.wasm \
+//     --glue <out>/LiveChartsWasm.js --references artifacts/references
 
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createEngine, LiveChartsError } from '../src/engine.js';
 import { compile } from '../src/runtime.js';
+import { dotnetRuntime } from './dotnet-runtime.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -30,6 +36,11 @@ const boundsPath = opt('--tight-bounds', null);
 // the rows the wasm build measures differently (test/tightbounds-wasm.tsv): each must give exactly what it lists
 const boundsExpectedPath = opt('--tight-bounds-wasm', new URL('./tightbounds-wasm.tsv', import.meta.url).pathname);
 const outPath = opt('--out', null);
+// 'rust' (crates/livecharts-wasm) or 'dotnet' (hosts/dotnet-wasm, started through its Emscripten glue, --glue)
+const engineKind = opt('--engine', 'rust');
+const gluePath = opt('--glue', null);
+if (engineKind !== 'rust' && engineKind !== 'dotnet') throw new Error(`--engine: rust or dotnet, not ${engineKind}`);
+if (engineKind === 'dotnet' && !gluePath) throw new Error('--engine dotnet needs --glue <LiveChartsWasm.js>');
 
 const WIDTH = 900;
 const HEIGHT = 600;
@@ -395,6 +406,7 @@ const engine = await createEngine({
   worldMap: null,
   // the driver always controls the clock: a read of the wall clock (now()) fails the suite, as natively
   clock: { now: () => 0, localNow: () => (table.miss('now(): the wall clock'), 0) },
+  runtime: engineKind === 'dotnet' ? dotnetRuntime(gluePath) : undefined,
 });
 engine.registerMap('world', readFileSync(worldPath, 'utf8'));
 for (const dir of readdirSync(corpus, { withFileTypes: true })) {
@@ -454,7 +466,7 @@ for (const name of names) {
 }
 const total = Object.values(counts).reduce((a, b) => a + b, 0);
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
-console.log(`\n${names.length} specs, ${total} suites through the wasm build and livecharts-web: ${counts.pass} pass (bit-exact), ` +
+console.log(`\n${names.length} specs, ${total} suites through the ${engineKind === 'dotnet' ? 'C# wasm build' : 'wasm build'} and livecharts-web: ${counts.pass} pass (bit-exact), ` +
   `${counts.FAIL} fail, ${counts['not ported yet']} not ported yet, ${counts['oracle error']} skipped by the oracle (${seconds} s)`);
 for (const f of failures) {
   console.log(`FAIL ${f.spec} ${f.suite}: ${f.detail}`);
@@ -473,7 +485,7 @@ if (boundsPath) {
 }
 
 if (outPath) {
-  writeFileSync(outPath, JSON.stringify({ engine: 'livecharts-wasm', counts, specs: results, tightBounds: bounds }, null, 1) + '\n');
+  writeFileSync(outPath, JSON.stringify({ engine: engineKind === 'dotnet' ? 'dotnet-wasm' : 'livecharts-wasm', counts, specs: results, tightBounds: bounds }, null, 1) + '\n');
 }
 const failed = counts.FAIL + counts['not ported yet'] + (bounds ? bounds.unexpected.length : 0);
 process.exit(failed > 0 ? 1 : 0);
