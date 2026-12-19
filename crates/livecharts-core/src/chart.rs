@@ -1128,16 +1128,15 @@ impl Chart {
         use crate::polar::{Element, PolarCtx, PolarOrientation, PolarScaler};
         self.measures += 1; // Measuring
         self.st.control_size = (self.width, self.height);
-        // a view without angle (radius) axes gets a new default axis on every measure; the previous one is
-        // collected with the visuals
-        let mut retired = Vec::new();
-        if v.default_angle {
+        // a view without angle (radius) axes builds a default axis on its first measure and keeps it
+        // (PolarChartEngine._virtualAngleAxes ??= [GetDefaultAxis()])
+        if v.default_angle && v.angle_axes.is_empty() {
             let a = v.new_axis();
-            retired.extend(std::mem::replace(&mut v.angle_axes, vec![a]));
+            v.angle_axes.push(a);
         }
-        if v.default_radius {
+        if v.default_radius && v.radius_axes.is_empty() {
             let a = v.new_axis();
-            retired.extend(std::mem::replace(&mut v.radius_axes, vec![a]));
+            v.radius_axes.push(a);
         }
         // UpdateAnimation: the view's AnimationsSpeed (800 ms) and EasingFunction (ExponentialOut)
         self.st.animation = Anim::new(800, Easing::ExponentialOut);
@@ -1428,11 +1427,8 @@ impl Chart {
                         self.forget_drawn(id);
                     }
                 }
-                Element::Axis(uid) => {
-                    if let Some(k) = retired.iter().position(|a| a.uid == uid) {
-                        retired[k].remove_from_ui(&mut self.st);
-                    }
-                }
+                // a polar axis never leaves the chart: the spec's axes are fixed and the default ones are kept
+                Element::Axis(_) => {}
             }
             v.ever_measured.remove(&e);
         }

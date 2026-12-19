@@ -2232,7 +2232,7 @@ fn chart_from(v: &Json, index: usize, animations: bool, e: &Engine) -> R<Chart> 
         }
     }
     if let crate::chart::ChartKind::Polar(view) = &mut c.kind {
-        // GetDefaultPolarAxis on every measure for the missing ones
+        // GetDefaultPolarAxis on the first measure for the missing ones, kept after
         view.default_angle = view.angle_axes.is_empty();
         view.default_radius = view.radius_axes.is_empty();
     }
