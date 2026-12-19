@@ -11,6 +11,9 @@ of these projects is packaged or published.
 | `win2d/LiveChartsRs.Win2D.Smoke` | a headless test of the painter on a software Direct3D device |
 | `win2d/LiveChartsRs.Win2D.Sample` | a small WinUI 3 app on the control |
 
+`dotnet-wasm` is a different experiment: LiveCharts (C#) itself as a wasm module behind the same exports as the
+wasm build, for the comparison with it (`dotnet-wasm/README.md`).
+
 CI: `.github/workflows/win2d.yml` (the binding on Windows and Linux, the Win2D projects on Windows).
 
 ## Building
