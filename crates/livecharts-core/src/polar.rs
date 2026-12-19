@@ -49,8 +49,8 @@ pub enum Element {
 pub struct PolarView {
     pub angle_axes: Vec<PolarAxis>,
     pub radius_axes: Vec<PolarAxis>,
-    /// The view had no angle (radius) axes: PolarChartEngine.Measure creates a default axis on every measure
-    /// (LiveCharts' provider GetDefaultPolarAxis), the previous one leaves the UI when the visuals are collected.
+    /// The view had no angle (radius) axes: PolarChartEngine.Measure creates a default axis (LiveCharts' provider
+    /// GetDefaultPolarAxis) on the first measure and keeps it.
     pub default_angle: bool,
     pub default_radius: bool,
     pub fit_to_bounds: bool,
